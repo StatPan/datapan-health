@@ -1,0 +1,628 @@
+package health
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const livenessPageSize = 50
+
+type livenessDashboardData struct {
+	PageTitle        string
+	ReadinessLabel   string
+	ReadinessClass   string
+	Unavailable      bool
+	Summary          LivenessSummary
+	GeneratedAtKST   string
+	SweepDurationSec string
+
+	StatusFilter string
+	SearchQuery  string
+	SortMode     string
+
+	FilteredCount int
+	Page          int
+	TotalPages    int
+	PrevPageURL   string
+	NextPageURL   string
+
+	TabAllURL        string
+	TabDegradedURL   string
+	TabSpecBrokenURL string
+	TabHealthyURL    string
+
+	Rows []livenessTableRow
+}
+
+type livenessTableRow struct {
+	DatasetID     string
+	Title         string
+	Organization  string
+	OperationName string
+	Host          string
+	RequestCount  int
+	StatusClass   string
+	StatusLabel   string
+	TierClass     string
+	TierLabel     string
+	CodeLabel     string
+	LatencyLabel  string
+	LatencyClass  string
+	UptimeLabel   string
+	CheckedRel    string
+	CheckedKST    string
+	DetailURL     string
+	History       []livenessSparkPoint
+}
+
+type livenessSparkPoint struct {
+	Class string
+	Title string
+}
+
+var livenessDashboardTmpl = template.Must(template.New("liveness-dashboard").Funcs(template.FuncMap{
+	"count": formatPublicCount,
+}).Parse(livenessDashboardHTML))
+
+func parseLivenessDashboardQuery(u *url.URL) (statusFilter, searchQuery, sortMode string, page int, err error) {
+	q := u.Query()
+	for key, vals := range q {
+		if len(vals) > 1 {
+			return "", "", "", 0, fmt.Errorf("duplicate query parameter: %s", key)
+		}
+		switch key {
+		case "status", "q", "sort", "page":
+		default:
+			return "", "", "", 0, fmt.Errorf("unsupported query parameter: %s", key)
+		}
+	}
+	statusFilter = strings.TrimSpace(q.Get("status"))
+	switch statusFilter {
+	case "", "all":
+		statusFilter = "all"
+	case LivenessStatusOperational, LivenessStatusSpecBroken, LivenessStatusDegraded:
+	default:
+		return "", "", "", 0, fmt.Errorf("invalid status filter")
+	}
+
+	searchQuery = strings.TrimSpace(q.Get("q"))
+	if len(searchQuery) > maxPublicHTMLSearchBytes {
+		return "", "", "", 0, fmt.Errorf("search query too long")
+	}
+
+	sortMode = strings.TrimSpace(q.Get("sort"))
+	switch sortMode {
+	case "", "issues":
+		sortMode = "issues"
+	case "popular", "slowest":
+	default:
+		return "", "", "", 0, fmt.Errorf("invalid sort mode")
+	}
+
+	page = 1
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		p, convErr := strconv.Atoi(rawPage)
+		if convErr != nil || p < 1 || p > 1000 {
+			return "", "", "", 0, fmt.Errorf("invalid page")
+		}
+		page = p
+	}
+	return statusFilter, searchQuery, sortMode, page, nil
+}
+
+func buildLivenessURL(statusFilter, searchQuery, sortMode string, page int) string {
+	vals := url.Values{}
+	if statusFilter != "" && statusFilter != "all" {
+		vals.Set("status", statusFilter)
+	}
+	if searchQuery != "" {
+		vals.Set("q", searchQuery)
+	}
+	if sortMode != "" && sortMode != "issues" {
+		vals.Set("sort", sortMode)
+	}
+	if page > 1 {
+		vals.Set("page", strconv.Itoa(page))
+	}
+	encoded := vals.Encode()
+	if encoded == "" {
+		return "/datapan/"
+	}
+	return "/datapan/?" + encoded
+}
+
+func statusSortRank(status string) int {
+	switch status {
+	case LivenessStatusDegraded:
+		return 0
+	case LivenessStatusSpecBroken:
+		return 1
+	case LivenessStatusPending:
+		return 2
+	case LivenessStatusOperational:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func formatKSTShort(iso string, now time.Time) (rel string, fullKST string) {
+	if iso == "" {
+		return "-", "-"
+	}
+	ts, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return "-", iso
+	}
+	kst := time.FixedZone("KST", 9*3600)
+	fullKST = ts.In(kst).Format("2006-01-02 15:04:05 KST")
+	diff := now.Sub(ts)
+	switch {
+	case diff < time.Minute:
+		rel = "방금 전"
+	case diff < time.Hour:
+		rel = fmt.Sprintf("%d분 전", int(diff.Minutes()))
+	case diff < 24*time.Hour:
+		rel = fmt.Sprintf("%d시간 전", int(diff.Hours()))
+	default:
+		rel = fmt.Sprintf("%d일 전", int(diff.Hours()/24))
+	}
+	return rel, fullKST
+}
+
+func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writePublicHTMLError(w, r, http.StatusMethodNotAllowed)
+		return
+	}
+	statusFilter, searchQuery, sortMode, page, queryErr := parseLivenessDashboardQuery(r.URL)
+	if queryErr != nil {
+		writePublicHTMLError(w, r, http.StatusBadRequest)
+		return
+	}
+
+	now := time.Now().UTC()
+	data := livenessDashboardData{
+		PageTitle:        "Datapan API 상태",
+		ReadinessLabel:   "관제 정상",
+		ReadinessClass:   "pill-ok",
+		StatusFilter:     statusFilter,
+		SearchQuery:      searchQuery,
+		SortMode:         sortMode,
+		TabAllURL:        buildLivenessURL("all", searchQuery, sortMode, 1),
+		TabDegradedURL:   buildLivenessURL(LivenessStatusDegraded, searchQuery, sortMode, 1),
+		TabSpecBrokenURL: buildLivenessURL(LivenessStatusSpecBroken, searchQuery, sortMode, 1),
+		TabHealthyURL:    buildLivenessURL(LivenessStatusOperational, searchQuery, sortMode, 1),
+	}
+
+	if h.readiness != nil {
+		if sr, err := h.readiness.Snapshot(r.Context()); err != nil || !sr.Ready {
+			data.ReadinessLabel = "관제 점검 중"
+			data.ReadinessClass = "pill-warn"
+		}
+	}
+
+	snap, snapErr := h.liveness.Snapshot(r.Context())
+	if snapErr != nil {
+		data.Unavailable = true
+	} else {
+		data.Summary = snap.Summary
+		_, data.GeneratedAtKST = formatKSTShort(snap.GeneratedAt, now)
+		data.SweepDurationSec = fmt.Sprintf("%.1f", float64(snap.SweepDuration)/1000.0)
+
+		// Overlay L1 canary operational/degraded signals when available
+		canaryByDataset := map[string]PublicOperationStatus{}
+		if h.source != nil {
+			if pubDoc, err := h.source.Snapshot(r.Context()); err == nil {
+				opToDataset := map[string]string{
+					"dpr-op-00000001": "15000480",
+					"dpr-op-00000002": "15000897",
+					"dpr-op-00000003": "15001697",
+					"dpr-op-00000004": "15001839",
+					"dpr-op-00000005": "15000863",
+					"dpr-op-00000006": "15025329",
+					"dpr-op-00000007": "15158782",
+					"dpr-op-00000008": "15052669",
+					"dpr-op-00000009": "15158559",
+					"dpr-op-00000010": "15029006",
+				}
+				for _, op := range pubDoc.Operations {
+					if dsID, ok := opToDataset[op.OperationID]; ok && op.ObservationState == "current" {
+						canaryByDataset[dsID] = op
+					}
+				}
+			}
+		}
+
+		lowerQ := strings.ToLower(searchQuery)
+		filtered := make([]LivenessEntry, 0, len(snap.Entries))
+		for _, e := range snap.Entries {
+			if statusFilter != "all" && e.Status != statusFilter {
+				continue
+			}
+			if lowerQ != "" {
+				if !strings.Contains(strings.ToLower(e.Title), lowerQ) &&
+					!strings.Contains(strings.ToLower(e.Organization), lowerQ) &&
+					!strings.Contains(strings.ToLower(e.DatasetID), lowerQ) &&
+					!strings.Contains(strings.ToLower(e.OperationName), lowerQ) &&
+					!strings.Contains(strings.ToLower(e.Host), lowerQ) {
+					continue
+				}
+			}
+			filtered = append(filtered, e)
+		}
+
+		sort.SliceStable(filtered, func(i, j int) bool {
+			switch sortMode {
+			case "popular":
+				if filtered[i].RequestCount != filtered[j].RequestCount {
+					return filtered[i].RequestCount > filtered[j].RequestCount
+				}
+			case "slowest":
+				if filtered[i].LatencyMS != filtered[j].LatencyMS {
+					return filtered[i].LatencyMS > filtered[j].LatencyMS
+				}
+			default: // issues first, then popular
+				ri, rj := statusSortRank(filtered[i].Status), statusSortRank(filtered[j].Status)
+				if ri != rj {
+					return ri < rj
+				}
+				if filtered[i].RequestCount != filtered[j].RequestCount {
+					return filtered[i].RequestCount > filtered[j].RequestCount
+				}
+			}
+			return filtered[i].DatasetID < filtered[j].DatasetID
+		})
+
+		data.FilteredCount = len(filtered)
+		totalPages := (len(filtered) + livenessPageSize - 1) / livenessPageSize
+		if totalPages < 1 {
+			totalPages = 1
+		}
+		if page > totalPages {
+			page = totalPages
+		}
+		data.Page = page
+		data.TotalPages = totalPages
+		if page > 1 {
+			data.PrevPageURL = buildLivenessURL(statusFilter, searchQuery, sortMode, page-1)
+		}
+		if page < totalPages {
+			data.NextPageURL = buildLivenessURL(statusFilter, searchQuery, sortMode, page+1)
+		}
+
+		startIdx := (page - 1) * livenessPageSize
+		endIdx := startIdx + livenessPageSize
+		if endIdx > len(filtered) {
+			endIdx = len(filtered)
+		}
+
+		rows := make([]livenessTableRow, 0, endIdx-startIdx)
+		for _, e := range filtered[startIdx:endIdx] {
+			row := livenessTableRow{
+				DatasetID:     e.DatasetID,
+				Title:         e.Title,
+				Organization:  e.Organization,
+				OperationName: e.OperationName,
+				Host:          e.Host,
+				RequestCount:  e.RequestCount,
+				TierClass:     "tier-l2",
+				TierLabel:     "L2 생존·경로",
+				UptimeLabel:   fmt.Sprintf("%.1f%%", e.UptimePct),
+				DetailURL:     "https://datapan.statpan.com/datasets/" + url.PathEscape(e.DatasetID),
+			}
+			if _, hasL1 := canaryByDataset[e.DatasetID]; hasL1 {
+				row.TierClass = "tier-l1"
+				row.TierLabel = "L1+L2 검증"
+			}
+			switch e.Status {
+			case LivenessStatusOperational:
+				row.StatusClass = "st-ok"
+				row.StatusLabel = "정상"
+			case LivenessStatusSpecBroken:
+				row.StatusClass = "st-warn"
+				row.StatusLabel = "경로 오류"
+			case LivenessStatusDegraded:
+				row.StatusClass = "st-err"
+				row.StatusLabel = "장애"
+			default:
+				row.StatusClass = "st-muted"
+				row.StatusLabel = "대기"
+			}
+			if e.HTTPStatus > 0 {
+				row.CodeLabel = fmt.Sprintf("%d %s", e.HTTPStatus, e.Reason)
+			} else if e.Reason != "" {
+				row.CodeLabel = e.Reason
+			} else {
+				row.CodeLabel = "-"
+			}
+			if e.LatencyMS > 0 {
+				row.LatencyLabel = fmt.Sprintf("%dms", e.LatencyMS)
+				if e.LatencyMS >= 3000 {
+					row.LatencyClass = "lat-slow"
+				} else if e.LatencyMS >= 1000 {
+					row.LatencyClass = "lat-med"
+				}
+			} else {
+				row.LatencyLabel = "-"
+			}
+			row.CheckedRel, row.CheckedKST = formatKSTShort(e.LastCheckedAt, now)
+
+			pts := make([]livenessSparkPoint, 0, len(e.History))
+			for _, hp := range e.History {
+				cls := "sp-ok"
+				if hp.Status == LivenessStatusSpecBroken {
+					cls = "sp-warn"
+				} else if hp.Status == LivenessStatusDegraded {
+					cls = "sp-err"
+				}
+				_, kst := formatKSTShort(hp.CheckedAt, now)
+				pts = append(pts, livenessSparkPoint{
+					Class: cls,
+					Title: fmt.Sprintf("%s · %s (%dms)", kst, hp.Reason, hp.LatencyMS),
+				})
+			}
+			row.History = pts
+			rows = append(rows, row)
+		}
+		data.Rows = rows
+	}
+
+	var buf bytes.Buffer
+	if err := livenessDashboardTmpl.Execute(&buf, data); err != nil {
+		writePublicHTMLError(w, r, http.StatusServiceUnavailable)
+		return
+	}
+	servePublicHTMLBytes(w, r, buf.Bytes(), searchQuery != "")
+}
+
+const livenessDashboardHTML = `<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{.PageTitle}} — 실시간 한국 공공 API 헬스체크</title>
+  <style>
+    :root {
+      --bg: #f6f8fa; --surface: #ffffff; --subtle: #f1f5f9;
+      --border: #d0d7de; --divider: #e5e9f0;
+      --ink: #0f172a; --ink2: #475569; --muted: #64748b;
+      --blue: #1d4ed8; --blue-bg: #eff6ff; --blue-bd: #bfdbfe;
+      --ok: #047857; --ok-bg: #ecfdf5; --ok-bd: #a7f3d0;
+      --warn: #b45309; --warn-bg: #fffbeb; --warn-bd: #fde68a;
+      --err: #b91c1c; --err-bg: #fef2f2; --err-bd: #fecaca;
+      --sans: "Pretendard Variable", Pretendard, "IBM Plex Sans", "Inter", system-ui, -apple-system, sans-serif;
+      --mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+    .topbar-inner { max-width: 1280px; margin: 0 auto; padding: 0 20px; min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
+    .brand:hover { text-decoration: none; }
+    .nav { display: flex; align-items: center; gap: 4px; }
+    .nav a { color: var(--ink2); font-weight: 600; font-size: 13.5px; padding: 16px 12px; border-bottom: 2px solid transparent; text-decoration: none; }
+    .nav a:hover { color: var(--ink); }
+    .nav a.active { color: var(--ink); border-bottom-color: var(--blue); font-weight: 700; }
+    .pill-ok, .pill-warn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; }
+    .pill-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bd); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
+    .dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; display: inline-block; }
+
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }
+    .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    .head-row h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+    .head-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+    .kpi-label { font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 6px; }
+    .kpi-val { font-family: var(--mono); font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ink); line-height: 1.2; }
+    .kpi-val.c-ok { color: var(--ok); }
+    .kpi-val.c-warn { color: var(--warn); }
+    .kpi-val.c-err { color: var(--err); }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+    .toolbar { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 650; color: var(--ink2); border: 1px solid var(--border); background: var(--surface); text-decoration: none; }
+    .tab:hover { background: var(--subtle); text-decoration: none; color: var(--ink); }
+    .tab.active { background: var(--blue-bg); border-color: var(--blue); color: var(--blue); }
+    .tab .cnt { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; opacity: .85; }
+    .search-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .search-form input[type="search"], .search-form select { height: 34px; border: 1px solid var(--border); border-radius: 6px; padding: 0 10px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); }
+    .search-form input[type="search"] { width: 240px; }
+    .search-form button { height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--blue); background: var(--blue); color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+
+    .table-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 920px; }
+    thead th { text-align: left; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--subtle); padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    thead th.num, tbody td.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    tbody td { padding: 10px 12px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: #f8fafc; }
+
+    .st { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; white-space: nowrap; }
+    .st-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bd); }
+    .st-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
+    .st-err { background: var(--err-bg); color: var(--err); border-color: var(--err-bd); }
+    .st-muted { background: var(--subtle); color: var(--muted); border-color: var(--border); }
+
+    .api-title { font-weight: 700; color: var(--ink); font-size: 13.5px; }
+    .api-id { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-left: 6px; }
+    .api-sub { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .tier { display: inline-block; padding: 2px 7px; border-radius: 4px; font-family: var(--mono); font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .tier-l1 { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+    .tier-l2 { background: var(--subtle); color: var(--ink2); border: 1px solid var(--border); }
+
+    .code-pill { font-family: var(--mono); font-size: 11.5px; color: var(--ink2); background: var(--subtle); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+    .lat-med { color: var(--warn); font-weight: 700; }
+    .lat-slow { color: var(--err); font-weight: 700; }
+
+    .spark { display: inline-flex; align-items: center; gap: 2px; height: 18px; }
+    .sp { width: 5px; height: 16px; border-radius: 2px; display: inline-block; }
+    .sp-ok { background: #10b981; }
+    .sp-warn { background: #f59e0b; }
+    .sp-err { background: #ef4444; }
+
+    .pager { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--ink2); }
+    .pager-btns { display: flex; gap: 8px; }
+    .pager a { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); font-weight: 600; text-decoration: none; }
+    .pager a:hover { background: var(--subtle); }
+
+    .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
+    .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    @media (max-width: 820px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .search-form input[type="search"] { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/datapan/">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="7" height="7" rx="1.5" fill="#0f172a"/>
+          <rect x="11" y="2" width="7" height="7" rx="1.5" fill="#1d4ed8"/>
+          <rect x="2" y="11" width="7" height="7" rx="1.5" fill="#64748b"/>
+          <rect x="11" y="11" width="7" height="7" rx="1.5" fill="#047857"/>
+        </svg>
+        <span>DATAPAN STATUS</span>
+      </a>
+      <nav class="nav" aria-label="상태 메뉴">
+        <a href="/datapan/" class="active">실시간 API 상태</a>
+        <a href="/datapan/dependencies/">L1 실데이터 검증</a>
+        <a href="/datapan/services/">관제 상태</a>
+        <a href="https://datapan.statpan.com/datasets" target="_blank" rel="noreferrer">데이터 탐색기 ↗</a>
+      </nav>
+      <span class="{{.ReadinessClass}}"><span class="dot"></span>{{.ReadinessLabel}}</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="head-row">
+      <h1>한국 공공 API 실시간 상태</h1>
+      {{if not .Unavailable}}
+      <div class="head-meta">최근 점검 {{.GeneratedAtKST}} · 평균 응답 {{.Summary.AvgLatencyMS}}ms · 전체 {{.SweepDurationSec}}초</div>
+      {{end}}
+    </div>
+
+    {{if .Unavailable}}
+    <div class="table-card"><div class="empty">실시간 점검 데이터를 수집 중입니다. 잠시 후 새로고침해 주세요.</div></div>
+    {{else}}
+    <section class="kpi-grid" aria-label="실시간 점검 요약">
+      <div class="kpi">
+        <div class="kpi-label">실시간 감시 대상</div>
+        <div class="kpi-val">{{count .Summary.TotalMonitored}}개</div>
+        <div class="kpi-sub">전체 REST {{count .Summary.TotalRestInCatalog}}개 중 인기 상위</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">정상 응답</div>
+        <div class="kpi-val c-ok">{{count .Summary.Operational}}개</div>
+        <div class="kpi-sub">가용률 {{printf "%.1f" .Summary.OperationalPct}}%</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">경로 오류 · 폐기</div>
+        <div class="kpi-val c-warn">{{count .Summary.SpecBroken}}개</div>
+        <div class="kpi-sub">NO_OPENAPI_SERVICE / HTTP 404</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">서버 장애 · 타임아웃</div>
+        <div class="kpi-val c-err">{{count .Summary.Degraded}}개</div>
+        <div class="kpi-sub">HTTP 5xx / 연결 거부 / 타임아웃</div>
+      </div>
+    </section>
+
+    <section class="toolbar" aria-label="필터 및 검색">
+      <div class="tabs">
+        <a class="tab {{if eq .StatusFilter "all"}}active{{end}}" href="{{.TabAllURL}}">전체 <span class="cnt">{{count .Summary.TotalMonitored}}</span></a>
+        <a class="tab {{if eq .StatusFilter "degraded"}}active{{end}}" href="{{.TabDegradedURL}}">장애 <span class="cnt">{{count .Summary.Degraded}}</span></a>
+        <a class="tab {{if eq .StatusFilter "spec_broken"}}active{{end}}" href="{{.TabSpecBrokenURL}}">경로 오류 <span class="cnt">{{count .Summary.SpecBroken}}</span></a>
+        <a class="tab {{if eq .StatusFilter "operational"}}active{{end}}" href="{{.TabHealthyURL}}">정상 <span class="cnt">{{count .Summary.Operational}}</span></a>
+      </div>
+      <form class="search-form" action="/datapan/" method="get">
+        {{if ne .StatusFilter "all"}}<input type="hidden" name="status" value="{{.StatusFilter}}">{{end}}
+        <input type="search" name="q" value="{{.SearchQuery}}" placeholder="API명 · 기관명 · ID 검색" maxlength="128">
+        <select name="sort" aria-label="정렬">
+          <option value="issues" {{if eq .SortMode "issues"}}selected{{end}}>장애·오류 우선</option>
+          <option value="popular" {{if eq .SortMode "popular"}}selected{{end}}>인기순 (활용신청)</option>
+          <option value="slowest" {{if eq .SortMode "slowest"}}selected{{end}}>느린 응답순</option>
+        </select>
+        <button type="submit">적용</button>
+      </form>
+    </section>
+
+    <section class="table-card" aria-label="실시간 API 상태 표">
+      {{if eq (len .Rows) 0}}
+      <div class="empty">조건에 일치하는 감시 대상 API가 없습니다.</div>
+      {{else}}
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>상태</th>
+              <th>API / 제공기관</th>
+              <th>감시 유형</th>
+              <th>응답 코드</th>
+              <th class="num">응답시간</th>
+              <th class="num">가동률</th>
+              <th>최근 이력</th>
+              <th class="num">최근 점검</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Rows}}
+            <tr>
+              <td><span class="st {{.StatusClass}}"><span class="dot"></span>{{.StatusLabel}}</span></td>
+              <td>
+                <div><a class="api-title" href="{{.DetailURL}}" target="_blank" rel="noreferrer">{{.Title}}</a><span class="api-id">{{.DatasetID}}</span></div>
+                <div class="api-sub">{{.Organization}}{{if .OperationName}} · {{.OperationName}}{{end}} · {{.Host}}</div>
+              </td>
+              <td><span class="tier {{.TierClass}}">{{.TierLabel}}</span></td>
+              <td><span class="code-pill">{{.CodeLabel}}</span></td>
+              <td class="num {{.LatencyClass}}">{{.LatencyLabel}}</td>
+              <td class="num">{{.UptimeLabel}}</td>
+              <td>
+                <div class="spark" aria-label="최근 점검 이력">
+                  {{range .History}}<span class="sp {{.Class}}" title="{{.Title}}"></span>{{end}}
+                </div>
+              </td>
+              <td class="num" title="{{.CheckedKST}}">{{.CheckedRel}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <div>{{count .FilteredCount}}건 중 페이지 {{.Page}} / {{.TotalPages}}</div>
+        <div class="pager-btns">
+          {{if .PrevPageURL}}<a href="{{.PrevPageURL}}">← 이전</a>{{end}}
+          {{if .NextPageURL}}<a href="{{.NextPageURL}}">다음 →</a>{{end}}
+        </div>
+      </div>
+      {{end}}
+    </section>
+    {{end}}
+
+    <footer class="foot">
+      <span>L2 생존·경로 감시: 무인증 HTTP 응답·경로 유효성 · L1 실데이터 검증: 인증키 실응답 · JSON API: <a href="/datapan/v1/liveness">/datapan/v1/liveness</a></span>
+      <span>© 2026 Datapan Health</span>
+    </footer>
+  </main>
+</body>
+</html>
+`

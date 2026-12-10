@@ -20,6 +20,8 @@ func main() {
 	listen := flag.String("listen", env("PUBLIC_STATUS_LISTEN", ":8082"), "private listener for the public status adapter")
 	gatusStatusURL := flag.String("gatus-status-url", env("GATUS_STATUS_URL", "http://gatus:8080/api/v1/endpoints/statuses"), "private Gatus summary URL")
 	selfReadinessURL := flag.String("self-readiness-url", env("HEALTH_SELF_READINESS_URL", "http://scheduler:8081/status"), "private Health scheduler aggregate readiness URL")
+	livenessStatePath := flag.String("liveness-state", os.Getenv("LIVENESS_STATE"), "optional local liveness snapshot JSON file path")
+	livenessURL := flag.String("liveness-url", os.Getenv("LIVENESS_URL"), "private scheduler liveness snapshot URL (defaults to <scheduler>/liveness)")
 	canaryPath := flag.String("canaries", env("CANARY_CONFIG", "config/canaries.json"), "reviewed public canary identity map")
 	registryMetadataPath := flag.String("registry-api-metadata", env("REGISTRY_API_METADATA", "/opt/datapan-health/config/registry/api-metadata.v1.json"), "pinned Registry API purpose and inventory metadata")
 	registryMetadataPinPath := flag.String("registry-api-metadata-pin", env("REGISTRY_API_METADATA_PIN", "/opt/datapan-health/config/registry/api-metadata-source-pin.v1.json"), "pinned Registry API metadata source and artifact identity")
@@ -135,6 +137,17 @@ func main() {
 	handler, err := health.NewPublicStatusHandlerWithOperationDisplay(cachedSource, origins, registryMetadata, cachedReadiness, operationSource, operationDisplay)
 	if err != nil {
 		fatalAt(startupStagePublicHandler)
+	}
+	if strings.TrimSpace(*livenessStatePath) != "" {
+		handler.WithLivenessSource(health.NewFileLivenessSource(*livenessStatePath))
+	} else {
+		resolvedLivenessURL := strings.TrimSpace(*livenessURL)
+		if resolvedLivenessURL == "" && strings.HasSuffix(strings.TrimSpace(*selfReadinessURL), "/status") {
+			resolvedLivenessURL = strings.TrimSuffix(strings.TrimSpace(*selfReadinessURL), "/status") + "/liveness"
+		}
+		if resolvedLivenessURL != "" {
+			handler.WithLivenessSource(health.NewHTTPLivenessSource(resolvedLivenessURL, 2*time.Second, 15*time.Second))
+		}
 	}
 
 	guard, err := health.NewPublicReadGuard(handler, health.PublicReadLimits{RequestsPerSecond: *readRate, Burst: *readBurst, MaxConcurrent: *readConcurrent})
