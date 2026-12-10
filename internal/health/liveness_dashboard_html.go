@@ -328,8 +328,8 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 				row.StatusClass = "st-ok"
 				row.StatusLabel = "정상"
 			case LivenessStatusSpecBroken:
-				row.StatusClass = "st-warn"
-				row.StatusLabel = "경로 오류"
+				row.StatusClass = "st-muted"
+				row.StatusLabel = "스펙 변경 감지"
 			case LivenessStatusDegraded:
 				row.StatusClass = "st-err"
 				row.StatusLabel = "장애"
@@ -528,7 +528,7 @@ const livenessDashboardHTML = `<!doctype html>
       <div class="kpi">
         <div class="kpi-label">실시간 감시 대상</div>
         <div class="kpi-val">{{count .Summary.TotalMonitored}}개</div>
-        <div class="kpi-sub">전체 REST {{count .Summary.TotalRestInCatalog}}개 중 인기 상위</div>
+        <div class="kpi-sub">전체 REST {{count .Summary.TotalRestInCatalog}}개 중 검증된 인기 상위</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">정상 응답</div>
@@ -536,14 +536,14 @@ const livenessDashboardHTML = `<!doctype html>
         <div class="kpi-sub">가용률 {{printf "%.1f" .Summary.OperationalPct}}%</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">경로 오류 · 폐기</div>
-        <div class="kpi-val c-warn">{{count .Summary.SpecBroken}}개</div>
-        <div class="kpi-sub">NO_OPENAPI_SERVICE / HTTP 404</div>
+        <div class="kpi-label">서버 장애 · 타임아웃</div>
+        <div class="kpi-val {{if gt .Summary.Degraded 0}}c-err{{else}}c-ok{{end}}">{{count .Summary.Degraded}}개</div>
+        <div class="kpi-sub">HTTP 5xx / 연결 거부 / 타임아웃</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">서버 장애 · 타임아웃</div>
-        <div class="kpi-val c-err">{{count .Summary.Degraded}}개</div>
-        <div class="kpi-sub">HTTP 5xx / 연결 거부 / 타임아웃</div>
+        <div class="kpi-label">평균 응답속도</div>
+        <div class="kpi-val">{{.Summary.AvgLatencyMS}}ms</div>
+        <div class="kpi-sub">전체 점검 소요 {{.SweepDurationSec}}초{{if gt .Summary.SpecBroken 0}} · 스펙 변경 {{count .Summary.SpecBroken}}건{{end}}</div>
       </div>
     </section>
 
@@ -551,7 +551,7 @@ const livenessDashboardHTML = `<!doctype html>
       <div class="tabs">
         <a class="tab {{if eq .StatusFilter "all"}}active{{end}}" href="{{.TabAllURL}}">전체 <span class="cnt">{{count .Summary.TotalMonitored}}</span></a>
         <a class="tab {{if eq .StatusFilter "degraded"}}active{{end}}" href="{{.TabDegradedURL}}">장애 <span class="cnt">{{count .Summary.Degraded}}</span></a>
-        <a class="tab {{if eq .StatusFilter "spec_broken"}}active{{end}}" href="{{.TabSpecBrokenURL}}">경로 오류 <span class="cnt">{{count .Summary.SpecBroken}}</span></a>
+        {{if gt .Summary.SpecBroken 0}}<a class="tab {{if eq .StatusFilter "spec_broken"}}active{{end}}" href="{{.TabSpecBrokenURL}}">스펙 변경 <span class="cnt">{{count .Summary.SpecBroken}}</span></a>{{end}}
         <a class="tab {{if eq .StatusFilter "operational"}}active{{end}}" href="{{.TabHealthyURL}}">정상 <span class="cnt">{{count .Summary.Operational}}</span></a>
       </div>
       <form class="search-form" action="/datapan/" method="get">

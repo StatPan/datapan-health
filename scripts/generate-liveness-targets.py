@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Generate bounded REST liveness target manifest from canonical datapan-registry."""
+"""Generate live-verified REST liveness target manifest from canonical datapan-registry.
+
+Stale/migrated/deleted Registry URLs (NO_OPENAPI_SERVICE_ERROR, HTTP 404/410) are
+NEVER admitted into public Health monitoring so healthy government APIs are never
+falsely displayed as broken due to an outdated Registry URL.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,10 @@ import argparse
 import hashlib
 import ipaddress
 import json
+import ssl
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -15,18 +24,6 @@ DEFAULT_REGISTRY = Path("/home/statpan/workspace/opensource/datapan-registry/dat
 DEFAULT_OUTPUT = Path("config/liveness-targets.v1.json")
 ALLOWED_PORTS = {None, 80, 443, 8080, 8443}
 FORBIDDEN_QUERY_KEYS = {"servicekey", "apikey", "api_key", "key", "token", "authorization"}
-PINNED_CANARY_DATASET_IDS = {
-    "15000480",
-    "15000897",
-    "15001697",
-    "15001839",
-    "15000863",
-    "15025329",
-    "15158782",
-    "15052669",
-    "15158559",
-    "15029006",
-}
 
 
 def sanitize_public_url(raw_url: str) -> tuple[str, str] | None:
@@ -54,7 +51,6 @@ def sanitize_public_url(raw_url: str) -> tuple[str, str] | None:
     if port not in ALLOWED_PORTS:
         return None
 
-    # Strip any accidental credential query params and fragments
     clean_query = [
         (k, v)
         for k, v in parse_qsl(parsed.query, keep_blank_values=True)
@@ -99,7 +95,6 @@ def pick_best_rest_operation(dataset: dict) -> dict | None:
             continue
         url, host = sanitized
         req_cnt = int(raw.get("request_cnt") or 0)
-        # Prefer https apis.data.go.kr concrete operation paths over bare roots
         score = (
             1 if host == "apis.data.go.kr" else 0,
             1 if url.startswith("https://") else 0,
@@ -119,11 +114,68 @@ def pick_best_rest_operation(dataset: dict) -> dict | None:
     return best
 
 
+def verify_endpoint_not_stale(item: dict) -> tuple[dict, bool, str]:
+    """Return (item, admitted, reason). Rejects stale/missing Registry URLs."""
+    url = item["endpoint_url"]
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "DatapanHealth/1.0 (+https://status.statpan.com/datapan/)",
+            "Accept": "application/xml, application/json, text/xml, */*;q=0.5",
+        },
+    )
+    ctx = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+            status = resp.status
+            body = resp.read(2048).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status = e.code
+        try:
+            body = e.read(2048).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+    except Exception as e:
+        # Network timeout / transient outage is NOT a stale spec, but at pre-admission
+        # we only admit targets that responded with a valid live route.
+        return item, False, f"net_error:{type(e).__name__}"
+
+    upper = body.upper()
+    if "NO_OPENAPI_SERVICE_ERROR" in upper or "SERVICE_IS_NOT_FOUND" in upper:
+        return item, False, "stale_no_openapi_service"
+    if status in (404, 410):
+        return item, False, f"stale_http_{status}"
+    if status in (200, 201, 202, 204):
+        lower = body.lower()
+        if "404 not found" in lower or "page not found" in lower or "존재하지 않는" in body:
+            return item, False, "stale_html_404"
+        return item, True, f"http_{status}"
+    if status in (401, 403, 405):
+        return item, True, f"http_{status}_gate"
+    if any(
+        tok in upper
+        for tok in (
+            "SERVICE_KEY_IS_NULL",
+            "SERVICE_KEY_IS_NOT_REGISTERED",
+            "INVALID_REQUEST_PARAMETER",
+            "INVALID REQUEST PARAMETER",
+            "NO_MANDATORY_REQUEST_PARAMETERS",
+        )
+    ):
+        return item, True, f"http_{status}_gate"
+    if status >= 500:
+        # Real server 5xx on a valid route (admit so outages are tracked)
+        return item, True, f"http_{status}_server_error"
+    return item, False, f"rejected_http_{status}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate liveness targets manifest from canonical registry.")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--limit", type=int, default=500)
+    parser.add_argument("--verify-live", action="store_true", help="Pre-verify live endpoints and exclude stale/migrated Registry URLs")
+    parser.add_argument("--drift-out", type=Path, default=None, help="Optional JSON report of excluded stale Registry URLs")
     args = parser.parse_args()
 
     raw_bytes = args.registry.read_bytes()
@@ -152,21 +204,41 @@ def main() -> int:
                 "request_count": best["request_count"],
                 "endpoint_url": best["endpoint_url"],
                 "host": best["host"],
-                "pinned_canary": dataset_id in PINNED_CANARY_DATASET_IDS,
             }
         )
 
     total_rest = len(candidates)
-    # Sort: pinned canaries + highest request_count first
-    pinned = [c for c in candidates if c["pinned_canary"]]
-    others = [c for c in candidates if not c["pinned_canary"]]
-    others.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
-    selected = pinned + others[: max(0, args.limit - len(pinned))]
-    selected.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
+    candidates.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
 
-    # Strip helper flag before serializing
-    for item in selected:
-        item.pop("pinned_canary", None)
+    excluded_drift = []
+    if args.verify_live:
+        admitted = []
+        cursor = 0
+        batch_size = 64
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            while len(admitted) < args.limit and cursor < len(candidates):
+                batch = candidates[cursor : cursor + batch_size]
+                cursor += len(batch)
+                for item, ok, reason in pool.map(verify_endpoint_not_stale, batch):
+                    if ok:
+                        admitted.append(item)
+                        if len(admitted) >= args.limit:
+                            break
+                    else:
+                        excluded_drift.append(
+                            {
+                                "dataset_id": item["dataset_id"],
+                                "title": item["title"],
+                                "organization": item["organization"],
+                                "endpoint_url": item["endpoint_url"],
+                                "reason": reason,
+                            }
+                        )
+        selected = admitted[: args.limit]
+    else:
+        selected = candidates[: args.limit]
+
+    selected.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
 
     doc = {
         "schema_version": "datapan.health-liveness-targets.v1",
@@ -177,7 +249,27 @@ def main() -> int:
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {args.output} (targets={len(selected)}, total_rest_datasets={total_rest}, bytes={args.output.stat().st_size})")
+
+    if args.drift_out is not None:
+        args.drift_out.parent.mkdir(parents=True, exist_ok=True)
+        args.drift_out.write_text(
+            json.dumps(
+                {
+                    "generated_at": doc["generated_at"],
+                    "excluded_count": len(excluded_drift),
+                    "items": excluded_drift,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    print(
+        f"wrote {args.output} (targets={len(selected)}, excluded_stale={len(excluded_drift)}, "
+        f"total_rest_datasets={total_rest}, bytes={args.output.stat().st_size})"
+    )
     return 0
 
 
