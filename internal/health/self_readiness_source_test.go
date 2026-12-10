@@ -68,6 +68,151 @@ func TestSchedulerHealthSelfReadinessSourceProjectsOnlySafeAggregate(t *testing.
 	}
 }
 
+func TestSchedulerHealthSelfReadinessAcceptsHealthyCanaryWithinHeartbeatWindow(t *testing.T) {
+	config, err := LoadCanaryConfig("../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	report := readySelfReadinessDocument(t, config, now)
+	// Simulate normal production inter-run ages inside each canary's configured heartbeat window
+	// (e.g. 5m-interval/10m-heartbeat canary observed 4m ago; 15m-interval/30m-heartbeat canary observed 14m ago).
+	for i, canary := range config.Canaries {
+		age := time.Duration(canary.IntervalMinutes-1) * time.Minute
+		if age < 2*time.Minute {
+			age = 2 * time.Minute
+		}
+		started := now.Add(-age - 10*time.Second)
+		observed := now.Add(-age - 5*time.Second)
+		accepted := now.Add(-age)
+		delivered := now.Add(-age + 2*time.Second)
+		report.Canaries[i].LastStarted = &started
+		report.Canaries[i].OriginalObservedAt = &observed
+		report.Canaries[i].LastAccepted = &accepted
+		report.Canaries[i].LastDelivered = &delivered
+	}
+	server := readinessHTTPFixture(t, report, http.StatusOK, "application/json")
+	defer server.Close()
+	source, err := NewSchedulerHealthSelfReadinessSource(server.URL+"/status", config, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.now = func() time.Time { return now }
+	value, err := source.Snapshot(context.Background())
+	if err != nil || !value.Ready || value.State != "ready" || value.Reason != "pipeline_current" {
+		t.Fatalf("healthy inter-run canary rejected: value=%+v err=%v", value, err)
+	}
+}
+
+func TestSchedulerToPublicHTMLSelfReadinessAcrossFullCanaryIntervals(t *testing.T) {
+	config, err := LoadCanaryConfig("../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	now := base
+
+	scheduler := &Scheduler{
+		config:   config,
+		progress: make(map[string]CanaryProgress, len(config.Canaries)),
+	}
+	deliverAt := func(opID string, at time.Time) {
+		started := at.Add(-4 * time.Second)
+		observed := at.Add(-3 * time.Second)
+		accepted := at.Add(-1 * time.Second)
+		delivered := at
+		scheduler.progress[opID] = CanaryProgress{
+			OperationID:        opID,
+			LastStarted:        &started,
+			OriginalObservedAt: &observed,
+			LastAccepted:       &accepted,
+			LastDelivered:      &delivered,
+			State:              "ready",
+			Reason:             "delivered",
+		}
+	}
+	for _, canary := range config.Canaries {
+		deliverAt(canary.OperationID, base)
+	}
+
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		cur := now
+		scheduler.lastLoop = cur.Add(-time.Second)
+		report := scheduler.Readiness(cur)
+		mu.Unlock()
+		code := http.StatusOK
+		if !report.Ready {
+			code = http.StatusServiceUnavailable
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(report)
+	}))
+	defer server.Close()
+
+	source, err := NewSchedulerHealthSelfReadinessSource(server.URL+"/status", config, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	handler, err := NewPublicStatusHandlerWithRegistryOperations(
+		staticPublicSource{document: testPublicDocument(t)},
+		[]string{"https://datapan.statpan.com"},
+		testRegistryAPIMetadata(t),
+		source,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate normal production multi-minute cadence across 5m, 10m, and 15m canary intervals.
+	for _, offsetMinutes := range []int{2, 4, 8, 14} {
+		mu.Lock()
+		now = base.Add(time.Duration(offsetMinutes) * time.Minute)
+		for _, canary := range config.Canaries {
+			// Refresh any canary whose scheduled interval has elapsed so every canary remains within its heartbeat.
+			runs := offsetMinutes / canary.IntervalMinutes
+			if runs > 0 {
+				deliverAt(canary.OperationID, base.Add(time.Duration(runs*canary.IntervalMinutes)*time.Minute))
+			}
+		}
+		mu.Unlock()
+
+		for _, path := range []string{"/datapan/", "/datapan/dependencies/", "/datapan/services/"} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("t=+%dm %s status=%d", offsetMinutes, path, rec.Code)
+			}
+			if strings.Contains(body, "확인 실패") {
+				t.Fatalf("t=+%dm %s falsely rendered '확인 실패' during healthy inter-run cadence", offsetMinutes, path)
+			}
+			if !strings.Contains(body, "정상") {
+				t.Fatalf("t=+%dm %s did not render healthy readiness state", offsetMinutes, path)
+			}
+		}
+	}
+
+	// Now advance beyond the shortest heartbeat without new deliveries and verify fail-closed degradation.
+	mu.Lock()
+	now = base.Add(45 * time.Minute)
+	mu.Unlock()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/", nil))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "badge-ok\">정상") {
+		t.Fatalf("stale scheduler remained green after missed heartbeats: status=%d", rec.Code)
+	}
+}
+
 func TestSchedulerHealthSelfReadinessAcceptsBoundedDegradedStatus(t *testing.T) {
 	config, err := LoadCanaryConfig("../../config/canaries.json")
 	if err != nil {
@@ -418,6 +563,16 @@ func TestSchedulerHealthSelfReadinessRejectsInvalidReportsAndSources(t *testing.
 	}{
 		{"ready without delivery", func(v *schedulerReadinessDocument) { v.Canaries[0].LastDelivered = nil }, http.StatusOK},
 		{"stale delivery", func(v *schedulerReadinessDocument) { v.Canaries[0].LastDelivered = &stale }, http.StatusOK},
+		{"stale admission lag", func(v *schedulerReadinessDocument) {
+			oldObs := v.Canaries[0].LastAccepted.Add(-(receiptMaxAge + receiptClockSkew + time.Second))
+			v.Canaries[0].OriginalObservedAt = &oldObs
+		}, http.StatusOK},
+		{"stale observation beyond heartbeat", func(v *schedulerReadinessDocument) {
+			hb := time.Duration(config.Canaries[0].HeartbeatMinutes) * time.Minute
+			oldObs := now.Add(-(hb + receiptMaxAge + receiptClockSkew + time.Second))
+			v.Canaries[0].OriginalObservedAt = &oldObs
+			v.Canaries[0].LastAccepted = &oldObs
+		}, http.StatusOK},
 		{"future timestamp", func(v *schedulerReadinessDocument) { v.Canaries[0].LastAccepted = &future }, http.StatusOK},
 		{"duplicate identity", func(v *schedulerReadinessDocument) { v.Canaries[1].OperationID = v.Canaries[0].OperationID }, http.StatusOK},
 		{"unknown reason", func(v *schedulerReadinessDocument) { v.Reason = "secret_internal_host_token" }, http.StatusOK},
