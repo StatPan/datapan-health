@@ -79,7 +79,17 @@ func main() {
 		}
 		return ""
 	}
-	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: healthSchedulerHandlerWithOperationPlan(scheduler, preflight, planControl.currentStatus), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	livenessStatePath := env("LIVENESS_STATE", filepath.Join(filepath.Dir(env("SCHEDULER_STATE", "data/scheduler-state.json")), "liveness-state.json"))
+	livenessTargetsPath := env("LIVENESS_TARGETS", "/opt/datapan-health/config/liveness-targets.v1.json")
+	if _, statErr := os.Stat(livenessTargetsPath); statErr != nil {
+		if _, localErr := os.Stat("config/liveness-targets.v1.json"); localErr == nil {
+			livenessTargetsPath = "config/liveness-targets.v1.json"
+		}
+	}
+	livenessSource := health.NewFileLivenessSource(livenessStatePath)
+	livenessTargets, livenessTargetsErr := health.LoadLivenessTargets(livenessTargetsPath)
+
+	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: healthSchedulerHandlerWithLiveness(scheduler, preflight, planControl.currentStatus, livenessSource), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
 		log.Fatal("scheduler HTTP listener unavailable")
@@ -96,6 +106,42 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
+
+	if livenessTargetsErr == nil && len(livenessTargets.Targets) > 0 {
+		livenessInterval := 10 * time.Minute
+		if raw := os.Getenv("LIVENESS_INTERVAL"); raw != "" {
+			if parsed, parseErr := time.ParseDuration(raw); parseErr == nil && parsed >= time.Minute {
+				livenessInterval = parsed
+			}
+		}
+		prober := health.NewLivenessProber(health.LivenessProberConfig{
+			Workers:        6,
+			RequestTimeout: 6 * time.Second,
+			GatewayGap:     250 * time.Millisecond,
+			PerHostGap:     600 * time.Millisecond,
+		})
+		go func() {
+			runSweep := func() {
+				prev, _ := health.LoadLivenessSnapshotFile(livenessStatePath)
+				snap := prober.RunSweep(runCtx, livenessTargets, prev)
+				if err := health.SaveLivenessSnapshotAtomic(livenessStatePath, snap); err != nil {
+					log.Print("liveness snapshot save failed")
+				}
+			}
+			runSweep()
+			sweepTicker := time.NewTicker(livenessInterval)
+			defer sweepTicker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-sweepTicker.C:
+					runSweep()
+				}
+			}
+		}()
+	}
+
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -156,7 +202,37 @@ func healthSchedulerHandler(s *health.Scheduler, preflight func() string) http.H
 }
 
 func healthSchedulerHandlerWithOperationPlan(s *health.Scheduler, preflight func() string, operationPlanStatus func(time.Time) health.OperationPlanSchedulerStatus) http.Handler {
-	return healthSchedulerHandlerWithReadiness(s, s.Readiness, preflight, operationPlanStatus)
+	return healthSchedulerHandlerWithLiveness(s, preflight, operationPlanStatus, nil)
+}
+
+func healthSchedulerHandlerWithLiveness(s *health.Scheduler, preflight func() string, operationPlanStatus func(time.Time) health.OperationPlanSchedulerStatus, liveness health.LivenessSnapshotSource) http.Handler {
+	base := healthSchedulerHandlerWithReadiness(s, s.Readiness, preflight, operationPlanStatus)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/liveness" {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if liveness == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			snap, err := liveness.Snapshot(r.Context())
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_ = json.NewEncoder(w).Encode(snap)
+			}
+			return
+		}
+		base.ServeHTTP(w, r)
+	})
 }
 
 // healthSchedulerHandlerWithReadiness keeps route behavior testable with a

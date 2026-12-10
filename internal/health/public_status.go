@@ -689,6 +689,15 @@ type PublicStatusHandler struct {
 	registry   *RegistryAPIMetadata
 	operations PublicRegistryOperationsSource
 	display    *PublicOperationDisplayMetadata
+	liveness   LivenessSnapshotSource
+}
+
+// WithLivenessSource attaches a real broad-coverage HTTP liveness source so
+// /datapan/ serves the table-first status dashboard and /datapan/v1/liveness
+// serves the machine-readable JSON snapshot.
+func (h *PublicStatusHandler) WithLivenessSource(source LivenessSnapshotSource) *PublicStatusHandler {
+	h.liveness = source
+	return h
 }
 
 // PublicRegistryOperationsSource serves a bounded page over the already
@@ -837,6 +846,16 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}
+	case "/datapan/v1/liveness":
+		if h.liveness == nil {
+			err = errors.New("liveness source unavailable")
+		} else {
+			var snap LivenessSnapshot
+			snap, err = h.liveness.Snapshot(r.Context())
+			if err == nil {
+				data, err = json.Marshal(snap)
+			}
+		}
 	case "/datapan/v1/services":
 		var document ServiceStatusDocument
 		document, err = h.services.Snapshot(r.Context())
@@ -901,7 +920,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/liveness" || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {

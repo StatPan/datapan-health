@@ -620,6 +620,10 @@ type publicHTMLTime struct {
 }
 
 func (h *PublicStatusHandler) serveDatapanHTML(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/datapan/" && h.liveness != nil {
+		h.serveLivenessDashboardHTML(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		writePublicHTMLError(w, r, http.StatusMethodNotAllowed)

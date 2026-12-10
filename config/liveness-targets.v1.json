@@ -1,0 +1,5008 @@
+{
+  "schema_version": "datapan.health-liveness-targets.v1",
+  "generated_at": "2026-12-10T12:09:06Z",
+  "source_registry_sha256": "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0",
+  "total_rest_datasets_in_registry": 7311,
+  "targets": [
+    {
+      "dataset_id": "15084084",
+      "title": "기상청_단기예보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "단기예보조회",
+      "request_count": 70680,
+      "endpoint_url": "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073861",
+      "title": "한국환경공단_에어코리아_대기오염정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "대기질 예보통보 조회",
+      "request_count": 58166,
+      "endpoint_url": "https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getMinuDustFrcstDspth",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012690",
+      "title": "한국천문연구원_특일 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "24절기 정보 조회",
+      "request_count": 36966,
+      "endpoint_url": "https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/get24DivisionsInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101578",
+      "title": "한국관광공사_국문 관광정보 서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 20408,
+      "endpoint_url": "https://apis.data.go.kr/B551011/KorService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126469",
+      "title": "국토교통부_아파트 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "아파트 매매 실거래가 공개 자료",
+      "request_count": 19575,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129394",
+      "title": "조달청_나라장터 입찰공고정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터검색조건에 의한 입찰공고 기타조회",
+      "request_count": 17145,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoEtcPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126468",
+      "title": "국토교통부_아파트 매매 실거래가 상세 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "아파트 매매 실거래가 공개 자료(상세)",
+      "request_count": 14892,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000297",
+      "title": "한국문화관광연구원_출입국관광통계서비스",
+      "organization": "한국문화관광연구원",
+      "category": "공공행정",
+      "operation_name": "관광수지조회",
+      "request_count": 14465,
+      "endpoint_url": "http://openapi.tour.go.kr/openapi/service",
+      "host": "openapi.tour.go.kr"
+    },
+    {
+      "dataset_id": "15059468",
+      "title": "기상청_중기예보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "중기기온조회",
+      "request_count": 13716,
+      "endpoint_url": "https://apis.data.go.kr/1360000/MidFcstInfoService/getMidTa",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15134735",
+      "title": "국토교통부_건축HUB_건축물대장정보 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "건축HUB_건축물대장 기본개요 조회",
+      "request_count": 12067,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BldRgstHubService/getBrBasisOulnInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059093",
+      "title": "기상청_지상(종관, ASOS) 일자료 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "기상관측일자료목록조회",
+      "request_count": 11170,
+      "endpoint_url": "http://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrDataList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126474",
+      "title": "국토교통부_아파트 전월세 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "아파트 전월세 실거래가 공개 자료",
+      "request_count": 10814,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073855",
+      "title": "한국환경공단_에어코리아_대기오염통계 현황",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "시군구별 실시간 평균정보 조회",
+      "request_count": 10390,
+      "endpoint_url": "https://apis.data.go.kr/B552584/ArpltnStatsSvc/getCtprvnMesureSidoLIst",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057210",
+      "title": "기상청_지상(종관, ASOS) 시간자료 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "기상관측시간자료목록조회",
+      "request_count": 10322,
+      "endpoint_url": "https://apis.data.go.kr/1360000/AsosHourlyInfoService/getWthrDataList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012005",
+      "title": "소상공인시장진흥공단_상가(상권)정보_API",
+      "organization": "소상공인시장진흥공단",
+      "category": "산업고용",
+      "operation_name": "건물 단위 상가업소 조회",
+      "request_count": 9519,
+      "endpoint_url": "https://apis.data.go.kr/B553077/api/open/sdsc2/storeListInBuilding",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094808",
+      "title": "금융위원회_주식시세정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "수익증권시세",
+      "request_count": 9225,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService/getSecuritiesPriceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3046071",
+      "title": "국민연금공단_국민연금 가입 사업장 내역",
+      "organization": "국민연금공단",
+      "category": "사회복지",
+      "operation_name": "기간별 현황 정보조회",
+      "request_count": 8113,
+      "endpoint_url": "https://apis.data.go.kr/B552015/NpsBplcInfoInqireServiceV2/getPdAcctoSttusInfoSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000124",
+      "title": "과학기술정보통신부 우정사업본부_도로명주소조회서비스",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "교통물류",
+      "operation_name": "새우편번호 도로명주소 조회",
+      "request_count": 8018,
+      "endpoint_url": "http://openapi.epost.go.kr:80/postal/retrieveNewAdressAreaCdService?_wadl=&type=xml",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15129397",
+      "title": "조달청_나라장터 낙찰정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "개찰결과 개찰완료 목록 조회",
+      "request_count": 7847,
+      "endpoint_url": "https://apis.data.go.kr/1230000/as/ScsbidInfoService/getOpengResultListInfoOpengCompt",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073885",
+      "title": "한국환경공단_에어코리아_미세먼지 경보 발령 현황",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "미세먼지 경보 현황 정보 조회",
+      "request_count": 7659,
+      "endpoint_url": "https://apis.data.go.kr/B552584/UlfptcaAlarmInqireSvc/getUlfptcaAlarmInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000415",
+      "title": "기상청_기상특보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "기상속보목록조회",
+      "request_count": 7376,
+      "endpoint_url": "https://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrBrkNewsList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073877",
+      "title": "한국환경공단_에어코리아_측정소정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "TM 기준좌표 조회",
+      "request_count": 7367,
+      "endpoint_url": "https://apis.data.go.kr/B552584/MsrstnInfoInqireSvc/getTMStdrCrdnt",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15077871",
+      "title": "행정안전부_행정표준코드_법정동코드",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "법정동코드 조회",
+      "request_count": 6981,
+      "endpoint_url": "https://apis.data.go.kr/1741000/StanReginCd/getStanReginCdList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15076352",
+      "title": "한국환경공단_전기자동차 충전소 정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "전기자동차 충전소 상태",
+      "request_count": 6771,
+      "endpoint_url": "https://apis.data.go.kr/B552584/EvCharger/getChargerStatus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001698",
+      "title": "건강보험심사평가원_병원정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "병원기본목록",
+      "request_count": 6382,
+      "endpoint_url": "https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098534",
+      "title": "국토교통부_(TAGO)_버스정류소정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "도시코드 목록 조회",
+      "request_count": 5699,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BusSttnInfoInqireService/getCtyCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000576",
+      "title": "국립중앙의료원_전국 약국 정보 조회 서비스",
+      "organization": "국립중앙의료원",
+      "category": "보건의료",
+      "operation_name": "약국 FullData 내려받기",
+      "request_count": 5612,
+      "endpoint_url": "http://apis.data.go.kr/B552657/ErmctInsttInfoInqireService/getParmacyFullDown",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058815",
+      "title": "조달청_나라장터 공공데이터개방표준서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "데이터셋 개방표준에 따른 계약정보",
+      "request_count": 5604,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PubDataOpnStdService/getDataSetOpnStdCntrctInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126467",
+      "title": "국토교통부_연립다세대 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "연립다세대 매매 실거래가 공개 자료",
+      "request_count": 5471,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcRHTrade/getRTMSDataSvcRHTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15075057",
+      "title": "식품의약품안전처_의약품개요정보(e약은요)",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품개요정보 조회",
+      "request_count": 5417,
+      "endpoint_url": "https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000563",
+      "title": "국립중앙의료원_전국 응급의료기관 정보 조회 서비스",
+      "organization": "국립중앙의료원",
+      "category": "보건의료",
+      "operation_name": "외상센터 기본정보 조회",
+      "request_count": 5300,
+      "endpoint_url": "https://apis.data.go.kr/B552657/ErmctInfoInqireService/getStrmBassInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043459",
+      "title": "금융위원회_기업 재무정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "손익계산서조회",
+      "request_count": 5267,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetFinaStatInfoService_V2/getIncoStat_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126464",
+      "title": "국토교통부_오피스텔 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "오피스텔 매매 실거래가 공개 자료",
+      "request_count": 4829,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcOffiTrade/getRTMSDataSvcOffiTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058453",
+      "title": "국토교통부_공동주택 기본 정보제공 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "국토교통부_공동주택 기본 정보조회",
+      "request_count": 4603,
+      "endpoint_url": "http://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126463",
+      "title": "국토교통부_상업업무용 부동산 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "상업업무용 부동산 매매 실거래가 공개 자료",
+      "request_count": 4510,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcNrgTrade/getRTMSDataSvcNrgTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15100475",
+      "title": "관세청_품목별 국가별 수출입실적(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "품목별 국가별 수출입실적 조회",
+      "request_count": 4506,
+      "endpoint_url": "https://apis.data.go.kr/1220000/nitemtrade/getNitemtradeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056971",
+      "title": "과학기술정보통신부 우정사업본부_우편번호 정보조회",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "교통물류",
+      "operation_name": "새우편번호 정보",
+      "request_count": 4471,
+      "endpoint_url": "http://openapi.epost.go.kr:80/postal/retrieveNewAdressAreaCdSearchAllService?_wadl=&type=xml",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15129427",
+      "title": "조달청_나라장터 계약정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "계약현황 정보에 대한 기술용역서비스정보조회",
+      "request_count": 4394,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/CntrctInfoService/getCntrctInfoListTechServcServcInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000332",
+      "title": "서울특별시_버스위치정보조회 서비스",
+      "organization": "서울특별시",
+      "category": "교통물류",
+      "operation_name": "getBusPosByRouteStList",
+      "request_count": 4384,
+      "endpoint_url": "http://ws.bus.go.kr/api/rest/buspos/getBusPosByRouteSt",
+      "host": "ws.bus.go.kr"
+    },
+    {
+      "dataset_id": "15126475",
+      "title": "국토교통부_오피스텔 전월세 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "오피스텔 전월세 실거래가 공개 자료",
+      "request_count": 4329,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcOffiRent/getRTMSDataSvcOffiRent",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126473",
+      "title": "국토교통부_연립다세대 전월세 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "연립다세대 전월세 실거래가 공개 자료",
+      "request_count": 4323,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcRHRent/getRTMSDataSvcRHRent",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098529",
+      "title": "국토교통부_(TAGO)_버스노선정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "노선번호목록 조회",
+      "request_count": 4220,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BusRouteInfoInqireService/getRouteNoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098530",
+      "title": "국토교통부_(TAGO)_버스도착정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "도시코드 목록 조회",
+      "request_count": 4189,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ArvlInfoInqireService/getCtyCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126465",
+      "title": "국토교통부_단독/다가구 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "단독/다가구 매매 실거래가 공개 자료",
+      "request_count": 4101,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcSHTrade/getRTMSDataSvcSHTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101914",
+      "title": "한국관광공사_관광사진 정보_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "관광사진갤러리 동기화 목록 조회",
+      "request_count": 3922,
+      "endpoint_url": "https://apis.data.go.kr/B551011/PhotoGalleryService1/gallerySyncDetailList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129437",
+      "title": "조달청_나라장터 사전규격정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터 검색조건에 의한 사전규격 공사 목록 조회",
+      "request_count": 3918,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/HrcspSsstndrdInfoService/getPublicPrcureThngInfoCnstwkPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000736",
+      "title": "국립중앙의료원_전국 병·의원 찾기 서비스",
+      "organization": "국립중앙의료원",
+      "category": "보건의료",
+      "operation_name": "달빛어린이병원 및 소아전문센터 목록정보 조회",
+      "request_count": 3908,
+      "endpoint_url": "https://apis.data.go.kr/B552657/HsptlAsembySearchService/getBabyListInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080346",
+      "title": "경기도_버스도착정보 조회",
+      "organization": "경기도",
+      "category": "교통물류",
+      "operation_name": "버스도착정보목록조회",
+      "request_count": 3853,
+      "endpoint_url": "https://apis.data.go.kr/6410000/busarrivalservice/v2/getBusArrivalListv2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101972",
+      "title": "한국관광공사_빅데이터_지역별 방문자수_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "광역 지자체 지역방문자수 집계 데이터 정보 조회",
+      "request_count": 3825,
+      "endpoint_url": "https://apis.data.go.kr/B551011/DataLabService/metcoRegnVisitrDDList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043184",
+      "title": "금융위원회_기업기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "계열회사조회",
+      "request_count": 3798,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetCorpBasicInfoService_V2/getAffiliate_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057332",
+      "title": "국토교통부_공동주택 단지 목록제공 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "국토교통부_도로명 아파트 목록",
+      "request_count": 3779,
+      "endpoint_url": "http://apis.data.go.kr/1613000/AptListService3/getRoadnameAptList3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012688",
+      "title": "한국천문연구원_출몰시각 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "위치별 해달 출몰시각 정보조회",
+      "request_count": 3773,
+      "endpoint_url": "https://apis.data.go.kr/B090041/openapi/service/RiseSetInfoService/getLCRiseSetInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101933",
+      "title": "한국관광공사_고캠핑 정보 조회서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "기본 정보 목록 조회",
+      "request_count": 3754,
+      "endpoint_url": "https://apis.data.go.kr/B551011/GoCamping/basedList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126466",
+      "title": "국토교통부_토지 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "토지 매매 실거래가 공개 자료",
+      "request_count": 3677,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcLandTrade/getRTMSDataSvcLandTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012679",
+      "title": "한국천문연구원_음양력 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "양력일정보 조회",
+      "request_count": 3641,
+      "endpoint_url": "http://apis.data.go.kr/B090041/openapi/service/LrsrCldInfoService/getSolCalInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058629",
+      "title": "기상청_단기예보 통보문 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "기상개황조회",
+      "request_count": 3585,
+      "endpoint_url": "https://apis.data.go.kr/1360000/VilageFcstMsgService/getWthrSituation",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098776",
+      "title": "보건복지부_코로나19 시도 발생현황",
+      "organization": "보건복지부",
+      "category": "보건의료",
+      "operation_name": "보건복지부_코로나19 시도 발생현황",
+      "request_count": 3515,
+      "endpoint_url": "https://apis.data.go.kr/1352000/ODMS_COVID_04/callCovid04Api",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000366",
+      "title": "한국문화관광연구원_관광자원통계서비스",
+      "organization": "한국문화관광연구원",
+      "category": "공공행정",
+      "operation_name": "유료관광지방문객수조회",
+      "request_count": 3444,
+      "endpoint_url": "http://openapi.tour.go.kr/openapi/service",
+      "host": "openapi.tour.go.kr"
+    },
+    {
+      "dataset_id": "15126472",
+      "title": "국토교통부_단독/다가구 전월세 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "단독/다가구 전월세 실거래가 공개 자료",
+      "request_count": 3394,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcSHRent/getRTMSDataSvcSHRent",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101609",
+      "title": "관세청_품목별 수출입실적(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "품목별 수출입실적 조회",
+      "request_count": 3204,
+      "endpoint_url": "https://apis.data.go.kr/1220000/Itemtrade/getItemtradeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080662",
+      "title": "경기도_버스노선 조회",
+      "organization": "경기도",
+      "category": "교통물류",
+      "operation_name": "경유정류소목록조회",
+      "request_count": 3168,
+      "endpoint_url": "https://apis.data.go.kr/6410000/busrouteservice/v2/getBusRouteStationListv2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094277",
+      "title": "한국인터넷진흥원_인터넷주소(도메인이름, 아이피) 정보 검색 서비스",
+      "organization": "한국인터넷진흥원",
+      "category": "과학기술",
+      "operation_name": "IP주소/AS번호의 국가코드 조회",
+      "request_count": 3154,
+      "endpoint_url": "http://apis.data.go.kr/B551505/whois/ipas_country_code",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001673",
+      "title": "건강보험심사평가원_약국정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "약국기본목록",
+      "request_count": 3141,
+      "endpoint_url": "https://apis.data.go.kr/B551182/pharmacyInfoService/getParmacyBasisList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15125364",
+      "title": "창업진흥원_K-Startup(사업소개,사업공고,콘텐츠 등)_조회서비스",
+      "organization": "창업진흥원",
+      "category": "산업고용",
+      "operation_name": "지원사업 공고 정보",
+      "request_count": 3113,
+      "endpoint_url": "https://apis.data.go.kr/B552735/kisedKstartupService01/getAnnouncementInformation01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098533",
+      "title": "국토교통부_(TAGO)_버스위치정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "노선별버스위치 목록조회",
+      "request_count": 2760,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BusLcInfoInqireService/getRouteAcctoBusLcList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094775",
+      "title": "금융위원회_KRX상장종목정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "종목정보",
+      "request_count": 2725,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetKrxListedInfoService/getItemInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129462",
+      "title": "조달청_나라장터 발주계획현황서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터 검색조건에 의한 발주계획현황에 대한 공사조회",
+      "request_count": 2707,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/OrderPlanSttusService/getOrderPlanSttusListCnstwkPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126471",
+      "title": "국토교통부_아파트 분양권전매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "아파트 분양권전매 실거래가 공개 자료",
+      "request_count": 2696,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcSilvTrade/getRTMSDataSvcSilvTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15136267",
+      "title": "국토교통부_건축HUB_건축인허가정보 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "건축HUB_건축인허가 가설건축물 조회",
+      "request_count": 2693,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ArchPmsHubService/getApTmpBldInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101753",
+      "title": "한국관광공사_영문 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 2543,
+      "endpoint_url": "https://apis.data.go.kr/B551011/EngService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098931",
+      "title": "농림축산식품부 농림축산검역본부_국가동물보호정보시스템 구조동물 조회 서비스",
+      "organization": "농림축산식품부 농림축산검역본부",
+      "category": "농축수산",
+      "operation_name": "구조동물 조회",
+      "request_count": 2522,
+      "endpoint_url": "https://apis.data.go.kr/1543061/abandonmentPublicService_v2/abandonmentPublic_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15127578",
+      "title": "식품의약품안전처_식품영양성분DB정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "식품 영양성분 조회",
+      "request_count": 2506,
+      "endpoint_url": "http://apis.data.go.kr/1471000/FoodNtrCpntDbInfo02/getFoodNtrCpntDbInq02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001699",
+      "title": "건강보험심사평가원_의료기관별상세정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "간호등급정보",
+      "request_count": 2459,
+      "endpoint_url": "https://apis.data.go.kr/B551182/MadmDtlInfoService2.8/getNursigGrdInfo2.8",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3070842",
+      "title": "산림청_산불발생통계(대국민포털)",
+      "organization": "산림청",
+      "category": "농축수산",
+      "operation_name": "산불 통계 정보 조회",
+      "request_count": 2459,
+      "endpoint_url": "https://apis.data.go.kr/1400000/forestStusService/getfirestatsservice",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000420",
+      "title": "기상청_지진정보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "지진통보문 목록조회",
+      "request_count": 2450,
+      "endpoint_url": "https://apis.data.go.kr/1360000/EqkInfoService/getEqkMsgList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15128560",
+      "title": "한국관광공사_관광지별 연관 관광지 정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "지역기반 관광지별 연관 관광지 정보 목록 조회",
+      "request_count": 2448,
+      "endpoint_url": "https://apis.data.go.kr/B551011/TarRlteTarService1/areaBasedList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095677",
+      "title": "식품의약품안전처_의약품 제품 허가정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품 제품 주성분 상세정보",
+      "request_count": 2420,
+      "endpoint_url": "http://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService07/getDrugPrdtMcpnDtlInq07",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129466",
+      "title": "조달청_나라장터 사용자정보 서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "부정당제재업체정보조회",
+      "request_count": 2408,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/UsrInfoService02/getUnptRsttCorpInfo02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056912",
+      "title": "기상청_관광코스별 관광지 상세 날씨 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "동네예보조회",
+      "request_count": 2326,
+      "endpoint_url": "https://apis.data.go.kr/1360000/TourStnInfoService1/getTourStnVilageFcst1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15085288",
+      "title": "기상청_기상청_생활기상지수 조회서비스(4.0)",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "대기정체지수조회",
+      "request_count": 2326,
+      "endpoint_url": "https://apis.data.go.kr/1360000/LivingWthrIdxServiceV5/getAirDiffusionIdxV5",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15135102",
+      "title": "한국관광공사_반려동물_동반여행_서비스",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통 정보 조회",
+      "request_count": 2243,
+      "endpoint_url": "https://apis.data.go.kr/B551011/KorPetTourService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094807",
+      "title": "금융위원회_지수시세정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "주가지수시세",
+      "request_count": 2219,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetMarketIndexInfoService/getStockMarketIndex",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15090532",
+      "title": "한국사회보장정보원_중앙부처복지서비스",
+      "organization": "한국사회보장정보원",
+      "category": "사회복지",
+      "operation_name": "복지서비스 목록조회",
+      "request_count": 2217,
+      "endpoint_url": "https://apis.data.go.kr/B554287/NationalWelfareInformationsV001/NationalWelfarelistV001",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101897",
+      "title": "한국관광공사_무장애 여행 정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 2113,
+      "endpoint_url": "https://apis.data.go.kr/B551011/KorWithService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063472",
+      "title": "부산광역시_부산맛집정보 서비스",
+      "organization": "부산광역시",
+      "category": "문화관광",
+      "operation_name": "부산맛집 국문 정보",
+      "request_count": 2091,
+      "endpoint_url": "https://apis.data.go.kr/6260000/FoodService/getFoodKr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15016368",
+      "title": "기후에너지환경부 국립환경과학원_미세먼지(금속성분) 실시간 정보",
+      "organization": "기후에너지환경부 국립환경과학원",
+      "category": "환경기상",
+      "operation_name": "중금속 성분 측정 결과",
+      "request_count": 1990,
+      "endpoint_url": "https://apis.data.go.kr/1480523/MetalMeasuringResultService/MetalService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080648",
+      "title": "경기도_버스위치정보 조회",
+      "organization": "경기도",
+      "category": "교통물류",
+      "operation_name": "버스위치정보목록조회",
+      "request_count": 1974,
+      "endpoint_url": "https://apis.data.go.kr/6410000/buslocationservice/v2/getBusLocationListv2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3043385",
+      "title": "한국소비자원_생필품 가격 정보",
+      "organization": "한국소비자원",
+      "category": "공공행정",
+      "operation_name": "상품정보 조회",
+      "request_count": 1960,
+      "endpoint_url": "http://openapi.price.go.kr/openApiImpl/ProductPriceInfoService",
+      "host": "openapi.price.go.kr"
+    },
+    {
+      "dataset_id": "15043565",
+      "title": "기상청_태풍정보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "태풍예상정보조회",
+      "request_count": 1955,
+      "endpoint_url": "https://apis.data.go.kr/1360000/TyphoonInfoService/getTyphoonFcst",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15092750",
+      "title": "부산광역시_부산버스정보시스템",
+      "organization": "부산광역시",
+      "category": "교통물류",
+      "operation_name": "노선 정류소 도착정보 조회",
+      "request_count": 1908,
+      "endpoint_url": "https://apis.data.go.kr/6260000/BusanBIMS/busStopArrByBstopidLineid",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101974",
+      "title": "한국관광공사_두루누비 정보 서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "길 목록 정보 조회",
+      "request_count": 1863,
+      "endpoint_url": "https://apis.data.go.kr/B551011/Durunubi/routeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108347",
+      "title": "한국사회보장정보원_지자체복지서비스",
+      "organization": "한국사회보장정보원",
+      "category": "사회복지",
+      "operation_name": "지자체복지서비스 목록조회",
+      "request_count": 1859,
+      "endpoint_url": "https://apis.data.go.kr/B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080666",
+      "title": "경기도_정류소 조회",
+      "organization": "경기도",
+      "category": "교통물류",
+      "operation_name": "정류소경유노선 목록조회",
+      "request_count": 1793,
+      "endpoint_url": "https://apis.data.go.kr/6410000/busstationservice/v2/getBusStationViaRouteListv2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000115",
+      "title": "법제처 국가법령정보 공유서비스",
+      "organization": "법제처",
+      "category": "공공행정",
+      "operation_name": "법령용어정보 목록 조회",
+      "request_count": 1783,
+      "endpoint_url": "https://apis.data.go.kr/1170000/law/lstrmSearchList.do",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057467",
+      "title": "한국도로교통공단_지자체별 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "지자체별사고 다발지역정보 Rest 조회",
+      "request_count": 1781,
+      "endpoint_url": "https://apis.data.go.kr/B552061/frequentzoneLg/getRestFrequentzoneLg",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15128555",
+      "title": "한국관광공사_관광지 집중률 방문자 추이 예측 정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "관광지 집중률 정보 목록조회",
+      "request_count": 1776,
+      "endpoint_url": "https://apis.data.go.kr/B551011/TatsCnctrRateService/tatsCnctrRatedList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056681",
+      "title": "한국도로교통공단_자전거 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "자전거사고다발지역정보 Rest 조회",
+      "request_count": 1753,
+      "endpoint_url": "https://apis.data.go.kr/B552061/frequentzoneBicycle/getRestFrequentzoneBicycle",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126470",
+      "title": "국토교통부_공장 및 창고 등 부동산 매매 실거래가 자료",
+      "organization": "국토교통부",
+      "category": "공공행정",
+      "operation_name": "공장 및 창고 등 부동산 매매 실거래가 공개 자료",
+      "request_count": 1748,
+      "endpoint_url": "https://apis.data.go.kr/1613000/RTMSDataSvcInduTrade/getRTMSDataSvcInduTrade",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129471",
+      "title": "조달청_나라장터쇼핑몰 품목정보 서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터쇼핑몰 납품요구상세 현황 목록조회",
+      "request_count": 1737,
+      "endpoint_url": "https://apis.data.go.kr/1230000/at/ShoppingMallPrdctInfoService/getDlvrReqDtlInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059256",
+      "title": "근로복지공단_고용/산재보험 현황정보",
+      "organization": "근로복지공단",
+      "category": "사회복지",
+      "operation_name": "고용/산재보험 사업규모별 징수 현황",
+      "request_count": 1716,
+      "endpoint_url": "https://apis.data.go.kr/B490001/gySjbPstateInfoService/getGySjBoheomSaeopGyumoLeyyPstate",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000268",
+      "title": "과학기술정보통신부 우정사업본부_지번주소조회 서비스",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "교통물류",
+      "operation_name": "광역시/도",
+      "request_count": 1700,
+      "endpoint_url": "http://openapi.epost.go.kr:80/postal/retrieveLotNumberAdressService?_wadl=&type=xml",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15098780",
+      "title": "보건복지부_코로나19 감염현황 총괄 통계",
+      "organization": "보건복지부",
+      "category": "보건의료",
+      "operation_name": "보건복지부_코로나19 감염현황 총괄 통계",
+      "request_count": 1679,
+      "endpoint_url": "https://apis.data.go.kr/1352000/ODMS_COVID_02/callCovid02Api",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15003024",
+      "title": "한국산업인력공단_국가자격 종목 목록 정보",
+      "organization": "한국산업인력공단",
+      "category": "공공행정",
+      "operation_name": "국가기술자격 종목 목록조회",
+      "request_count": 1643,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryListNationalQualifcationSVC?_wadl=&_type=xml",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15058410",
+      "title": "국토교통부_토지이용규제정보서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "토지이용규제 행위제한정보",
+      "request_count": 1633,
+      "endpoint_url": "https://apis.data.go.kr/1613000/arLandUseInfoService/DTarLandUseInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058530",
+      "title": "한국토지주택공사_분양임대공고문 조회 서비스",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "분양임대공고문 조회",
+      "request_count": 1633,
+      "endpoint_url": "https://apis.data.go.kr/B552555/lhLeaseNoticeInfo1/lhLeaseNoticeInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101612",
+      "title": "관세청_국가별 수출입실적(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "국가별 수출입실적 조회",
+      "request_count": 1631,
+      "endpoint_url": "https://apis.data.go.kr/1220000/nationtrade/getNationtradeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001700",
+      "title": "건강보험심사평가원_비급여진료비정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "비급여진료비용종별정보",
+      "request_count": 1618,
+      "endpoint_url": "http://apis.data.go.kr/B551182/nonPaymentDamtInfoService/getNonPaymentItemClcdList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000908",
+      "title": "중앙선거관리위원회_후보자 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "예비후보자",
+      "request_count": 1591,
+      "endpoint_url": "https://apis.data.go.kr/9760000/PofelcddInfoInqireService/getPoelpcddRegistSttusInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157207",
+      "title": "한국자산관리공사_차세대 온비드 부동산 물건목록 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "부동산 물건목록 정보조회",
+      "request_count": 1543,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidRlstListSrvc2/getRlstCltrList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129459",
+      "title": "조달청_나라장터 계약과정통합공개서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "계약과정통합공개정보에 대한 공사조회",
+      "request_count": 1541,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/CntrctProcssIntgOpenService/getCntrctProcssIntgOpenCnstwk",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15119055",
+      "title": "건강보험심사평가원_질병정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "질병명칭/코드조회",
+      "request_count": 1507,
+      "endpoint_url": "https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108093",
+      "title": "행정안전부_지역별 인구이동 현황",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "지역별 인구이동 현황 목록 조회",
+      "request_count": 1481,
+      "endpoint_url": "https://apis.data.go.kr/1741000/ppltnDataStus/selectPpltnDataStus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000652",
+      "title": "국립중앙의료원_전국 자동심장충격기(AED) 정보 조회 서비스",
+      "organization": "국립중앙의료원",
+      "category": "보건의료",
+      "operation_name": "응급 의료기관별 자동심장충격기 관리정보",
+      "request_count": 1454,
+      "endpoint_url": "https://apis.data.go.kr/B552657/AEDInfoInqireService/getEgytAedManageInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108065",
+      "title": "행정안전부_행정동별(통반단위) 주민등록 인구 및 세대현황",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "행정동별(통반단위) 주민등록 인구 및 세대현황 목록 조회",
+      "request_count": 1431,
+      "endpoint_url": "https://apis.data.go.kr/1741000/admmPpltnHhStus/selectAdmmPpltnHhStus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058167",
+      "title": "기상청_위성영상 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "천리안위성조회",
+      "request_count": 1408,
+      "endpoint_url": "https://apis.data.go.kr/1360000/SatlitImgInfoService/getInsightSatlit",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012964",
+      "title": "국토교통부_공동주택 에너지 사용 정보",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "단지 공동주택 에너지 사용량 정보조회",
+      "request_count": 1407,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ApHusEnergyUseInfoOfferServiceV2/getHsmpApHusUsgQtyInfoSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15084817",
+      "title": "산림청 국립산림과학원_산불위험예보정보",
+      "organization": "산림청 국립산림과학원",
+      "category": "농축수산",
+      "operation_name": "산불위험지수(시군구) 데이터 정보 조회",
+      "request_count": 1399,
+      "endpoint_url": "https://apis.data.go.kr/1400377/forestPointV2/forestPointListSigunguSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15033307",
+      "title": "한국식품안전관리인증원_HACCP 제품이미지 및 포장지표기정보",
+      "organization": "한국식품안전관리인증원",
+      "category": "식품건강",
+      "operation_name": "HACCP 제품이미지 및 포장지표기정보 조회",
+      "request_count": 1385,
+      "endpoint_url": "https://apis.data.go.kr/B553748/CertImgListServiceV3/getCertImgListServiceV3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15102239",
+      "title": "기상청_전국 해수욕장 날씨 조회서비스",
+      "organization": "기상청",
+      "category": "문화관광",
+      "operation_name": "해수욕장 단기예보조회",
+      "request_count": 1383,
+      "endpoint_url": "https://apis.data.go.kr/1360000/BeachInfoservice/getVilageFcstBeach",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15111774",
+      "title": "식품의약품안전처_화장품 원료성분정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "화장품 원료성분정보 조회",
+      "request_count": 1383,
+      "endpoint_url": "https://apis.data.go.kr/1471000/CsmtcsIngdCpntInfoService01/getCsmtcsIngdCpntInfoService01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15047819",
+      "title": "건강보험심사평가원_의약품사용정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "3단계ATC별상병별사용량목록조회",
+      "request_count": 1369,
+      "endpoint_url": "https://apis.data.go.kr/B551182/msupUserInfoService1.2/getAtcStp3SickList1.2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154916",
+      "title": "행정안전부_식품_일반음식점 조회서비스",
+      "organization": "행정안전부",
+      "category": "식품건강",
+      "operation_name": "식품_일반음식점 데이터 이력조회",
+      "request_count": 1363,
+      "endpoint_url": "https://apis.data.go.kr/1741000/general_restaurants/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057639",
+      "title": "식품의약품안전처_의약품 낱알식별 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품 낱알식별정보조회",
+      "request_count": 1362,
+      "endpoint_url": "https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129415",
+      "title": "조달청_나라장터 가격정보현황서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "공종분류및세부공종",
+      "request_count": 1353,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PriceInfoService/getCnsttyClsfcInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000897",
+      "title": "중앙선거관리위원회_코드 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "구시군코드",
+      "request_count": 1338,
+      "endpoint_url": "https://apis.data.go.kr/9760000/CommonCodeService/getCommonGusigunCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15021027",
+      "title": "건강보험심사평가원_의약품성분약효정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "주성분명칭코드목록조회",
+      "request_count": 1336,
+      "endpoint_url": "https://apis.data.go.kr/B551182/msupCmpnMeftInfoService/getMajorCmpnNmCdList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000830",
+      "title": "외교부_국가별 기본정보",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가별 기본정보 단일조회",
+      "request_count": 1306,
+      "endpoint_url": "https://apis.data.go.kr/1262000/CountryBasicService/getCountryBasicInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15021028",
+      "title": "건강보험심사평가원_수가기준정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "약국수가목록조회",
+      "request_count": 1305,
+      "endpoint_url": "https://apis.data.go.kr/B551182/mdfeeCrtrInfoService/getPharmacyMdfeeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15054445",
+      "title": "건강보험심사평가원_약가기준정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "약가목록조회",
+      "request_count": 1299,
+      "endpoint_url": "https://apis.data.go.kr/B551182/dgamtCrtrInfoService1.2/getDgamtList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056924",
+      "title": "기상청_레이더영상 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "레이더개별영상조회",
+      "request_count": 1278,
+      "endpoint_url": "https://apis.data.go.kr/1360000/RadarImgInfoService/getRadarIndvdlzImg",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043284",
+      "title": "금융위원회_주식배당정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "배당정보조회",
+      "request_count": 1277,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetStocDiviInfoService_V2/getDiviInfo_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043562",
+      "title": "기상청_일기도 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "보조일기도조회",
+      "request_count": 1277,
+      "endpoint_url": "https://apis.data.go.kr/1360000/WthrChartInfoService/getAuxillaryChart",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094805",
+      "title": "금융위원회_일반상품시세정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "금시세",
+      "request_count": 1274,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetGeneralProductInfoService/getGoldPriceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058476",
+      "title": "한국토지주택공사_공공임대주택 단지정보 조회 서비스",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "임대주택목록 조회",
+      "request_count": 1271,
+      "endpoint_url": "https://data.myhome.go.kr:443/rentalHouseList",
+      "host": "data.myhome.go.kr"
+    },
+    {
+      "dataset_id": "15157820",
+      "title": "중소벤처기업부_중소기업 지원사업 공고 조회 서비스",
+      "organization": "중소벤처기업부",
+      "category": "산업고용",
+      "operation_name": "중소기업 지원사업 공고 조회 서비스",
+      "request_count": 1271,
+      "endpoint_url": "https://apis.data.go.kr/1421000/bizinfo/pblancBsnsService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15078057",
+      "title": "농촌진흥청 국립농업과학원_농업기상 기본 관측데이터 조회",
+      "organization": "농촌진흥청 국립농업과학원",
+      "category": "농축수산",
+      "operation_name": "농업기상 조회기간별 반순 기본 관측데이터 조회",
+      "request_count": 1261,
+      "endpoint_url": "https://apis.data.go.kr/1390802/AgriWeather/WeatherObsrInfo/V3/GnrlWeather/getWeatherTermBsunList3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15128559",
+      "title": "한국관광공사_기초지자체 중심 관광지 정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "지역기반 중심 관광지 정보 목록 조회",
+      "request_count": 1260,
+      "endpoint_url": "https://apis.data.go.kr/B551011/LocgoHubTarService1/areaBasedList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043232",
+      "title": "금융위원회_금융회사기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "금융회사기업개요조회",
+      "request_count": 1259,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetFnCoBasiInfoService/getFnCoOutl",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057966",
+      "title": "기상청_CCTV 기반 도로날씨정보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "CCTV지점별도로날씨조회",
+      "request_count": 1246,
+      "endpoint_url": "https://apis.data.go.kr/1360000/RoadWthrInfoService/getCctvStnRoadWthr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15041891",
+      "title": "국토교통부_지하안전정보",
+      "organization": "국토교통부",
+      "category": "재난안전",
+      "operation_name": "소규모지하안전평가 리스트 조회",
+      "request_count": 1237,
+      "endpoint_url": "https://apis.data.go.kr/1613000/undergroundsafetyinfo01/getSmallImpactEvalutionList01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056760",
+      "title": "식품의약품안전처_건강기능식품정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "건강기능식품 목록조회",
+      "request_count": 1229,
+      "endpoint_url": "https://apis.data.go.kr/1471000/HtfsInfoService03/getHtfsList01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094809",
+      "title": "금융위원회_금융투자협회종합통계정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "DLS/DLB발행동향",
+      "request_count": 1198,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetKofiaStatisticsInfoService/getDLSAndDLBInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129456",
+      "title": "조달청_누리장터 민간입찰공고서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터 검색조건에 의한 민간입찰공고정보에 대한 공사조회",
+      "request_count": 1198,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoCnstwkPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15061362",
+      "title": "국토교통부_키스콘 건설업체정보 서비스",
+      "organization": "국토교통부",
+      "category": "산업고용",
+      "operation_name": "국토교통부_건설업체등록",
+      "request_count": 1187,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ConAdminInfoSvc1/GongsiReg",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058822",
+      "title": "축산물품질평가원_축산물등급판정정보",
+      "organization": "축산물품질평가원",
+      "category": "농축수산",
+      "operation_name": "계란 등급판정결과(확인서)정보",
+      "request_count": 1185,
+      "endpoint_url": "http://data.ekape.or.kr/openapi-data/service/user/grade/confirm/egg",
+      "host": "data.ekape.or.kr"
+    },
+    {
+      "dataset_id": "15101760",
+      "title": "한국관광공사_일문 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 1183,
+      "endpoint_url": "https://apis.data.go.kr/B551011/JpnService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15087611",
+      "title": "한국산업단지공단_공장등록생산정보조회서비스",
+      "organization": "한국산업단지공단",
+      "category": "국토관리",
+      "operation_name": "등록공장 목록 생산정보 제공(공장관리번호)",
+      "request_count": 1162,
+      "endpoint_url": "https://apis.data.go.kr/B550624/fctryRegistInfo/getFctryByFctryManageNoService_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15081073",
+      "title": "기후에너지환경부 국립환경과학원_수질 DB",
+      "organization": "기후에너지환경부 국립환경과학원",
+      "category": "환경기상",
+      "operation_name": "물환경 수질측정망 운영결과 DB",
+      "request_count": 1158,
+      "endpoint_url": "http://apis.data.go.kr/1480523/WaterQualityService/getWaterMeasuringList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15040587",
+      "title": "중앙선거관리위원회_선거공약 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "선거공약",
+      "request_count": 1143,
+      "endpoint_url": "https://apis.data.go.kr/9760000/ElecPrmsInfoInqireService/getCnddtElecPrmsInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15028050",
+      "title": "국민건강보험공단 질병예측 정보",
+      "organization": "국민건강보험공단",
+      "category": "보건의료",
+      "operation_name": "예측진료정보조회",
+      "request_count": 1141,
+      "endpoint_url": "https://apis.data.go.kr/B550928/dissForecastInfoSvc/getDissForecastInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073872",
+      "title": "한국환경공단_에어코리아_오존황사 발생정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "오존주의보 발생정보 조회",
+      "request_count": 1135,
+      "endpoint_url": "https://apis.data.go.kr/B552584/OzYlwsndOccrrncInforInqireSvc/getOzAdvsryOccrrncInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157247",
+      "title": "한국자산관리공사_차세대 온비드 부동산 물건상세 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "부동산 물건상세정보 조회",
+      "request_count": 1131,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidRlstDtlSrvc2/getRlstDtlInf2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101903",
+      "title": "국민권익위원회_민원빅데이터_분석정보_API_2022",
+      "organization": "국민권익위원회",
+      "category": "공공행정",
+      "operation_name": "급등 키워드 정보",
+      "request_count": 1128,
+      "endpoint_url": "https://apis.data.go.kr/1140100/minAnalsInfoView5/minRisingKeyword5",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063500",
+      "title": "부산광역시_부산축제정보 서비스",
+      "organization": "부산광역시",
+      "category": "문화관광",
+      "operation_name": "부산축제 국문 정보",
+      "request_count": 1121,
+      "endpoint_url": "https://apis.data.go.kr/6260000/FestivalService/getFestivalKr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15005710",
+      "title": "국민연금공단_국민연금 가입현황",
+      "organization": "국민연금공단",
+      "category": "사회복지",
+      "operation_name": "가입현황 정보조회",
+      "request_count": 1111,
+      "endpoint_url": "https://apis.data.go.kr/B552015/NpsSbscrbInfoProvdServiceV2/getSbscrbSttusInfoSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000900",
+      "title": "중앙선거관리위원회_투·개표 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "개표 결과",
+      "request_count": 1109,
+      "endpoint_url": "https://apis.data.go.kr/9760000/VoteXmntckInfoInqireService2/getXmntckSttusInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15003029",
+      "title": "한국산업인력공단_국가기술자격 종목별 시험정보",
+      "organization": "한국산업인력공단",
+      "category": "공공행정",
+      "operation_name": "기능사 시험 시행일정 조회",
+      "request_count": 1090,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryTestInformationNTQSVC?_wadl=&_type=xml",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15094806",
+      "title": "금융위원회_증권상품시세정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "ELW시세",
+      "request_count": 1089,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetSecuritiesProductInfoService/getELWPriceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15138937",
+      "title": "한국문화정보원_한눈에보는문화정보조회서비스",
+      "organization": "한국문화정보원",
+      "category": "문화관광",
+      "operation_name": "기간별 문화정보목록조회",
+      "request_count": 1078,
+      "endpoint_url": "https://apis.data.go.kr/B553457/cultureinfo/period2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15125273",
+      "title": "재정경제부_공공기관 채용정보 조회서비스",
+      "organization": "재정경제부",
+      "category": "산업고용",
+      "operation_name": "채용공시 목록조회",
+      "request_count": 1056,
+      "endpoint_url": "https://apis.data.go.kr/1051000/recruitment/list",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15003003",
+      "title": "한국산업인력공단_국가자격 종목별 자격정보",
+      "organization": "한국산업인력공단",
+      "category": "공공행정",
+      "operation_name": "국가기술자격의 종목별 자격정보를 조회",
+      "request_count": 1052,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryInformationTradeNTQSVC?_wadl=&_type=xml",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15156018",
+      "title": "해양수산부 국립해양조사원_조석예보(고, 저조)",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "조석예보(고, 저조) 조회 API",
+      "request_count": 1036,
+      "endpoint_url": "https://apis.data.go.kr/1192136/tideFcstHghLw/GetTideFcstHghLwApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15110241",
+      "title": "공정거래위원회_가맹정보_브랜드별 가맹점 현황 제공 서비스",
+      "organization": "공정거래위원회",
+      "category": "산업고용",
+      "operation_name": "브랜드별 가맹점 현황 조회",
+      "request_count": 1034,
+      "endpoint_url": "https://apis.data.go.kr/1130000/FftcBrandFrcsStatsService/getBrandFrcsStats",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098771",
+      "title": "보건복지부_코로나19 확진자 성별 연령별 현황",
+      "organization": "보건복지부",
+      "category": "보건의료",
+      "operation_name": "보건복지부_코로나19 확진자 성별 연령별 현황",
+      "request_count": 1021,
+      "endpoint_url": "https://apis.data.go.kr/1352000/ODMS_COVID_05/callCovid05Api",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058856",
+      "title": "국민건강보험공단_장기요양기관 시설별 상세조회 서비스",
+      "organization": "국민건강보험공단",
+      "category": "사회복지",
+      "operation_name": "기관기타 상세 정보조회",
+      "request_count": 1009,
+      "endpoint_url": "https://apis.data.go.kr/B550928/getLtcInsttDetailInfoService02/getInsttEtcDetailInfoItem02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108171",
+      "title": "금융위원회_개인사업자재무정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "개인사업자매출액정보조회",
+      "request_count": 1008,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetSBFinanceInfoService/getSlsInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15136560",
+      "title": "국토교통부_건축HUB_주택인허가정보 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "건축HUB_주택인허가 관리공동부대복리시설 조회",
+      "request_count": 1005,
+      "endpoint_url": "https://apis.data.go.kr/1613000/HsPmsHubService/getHpMgmCoopSbsdWlfarFcInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057111",
+      "title": "기상청_예보구역정보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "예보구역코드조회",
+      "request_count": 1003,
+      "endpoint_url": "https://apis.data.go.kr/1360000/FcstZoneInfoService/getFcstZoneCd",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095047",
+      "title": "인천국제공항공사_주차 정보",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "인천공항 여객주차장 현황",
+      "request_count": 1002,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfParking/getTrackingParking",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001051",
+      "title": "서울특별시교육청 공공도서관 소장도서정보",
+      "organization": "서울특별시교육청",
+      "category": "교육",
+      "operation_name": "도서 자료 검색",
+      "request_count": 995,
+      "endpoint_url": "http://openapi-lib.sen.go.kr/",
+      "host": "openapi-lib.sen.go.kr"
+    },
+    {
+      "dataset_id": "15059486",
+      "title": "식품의약품안전처_의약품안전사용서비스(DUR)품목정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "DUR품목정보 조회",
+      "request_count": 995,
+      "endpoint_url": "http://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15074408",
+      "title": "한국산업인력공단_국가자격 시험일정 조회 서비스",
+      "organization": "한국산업인력공단",
+      "category": "교육",
+      "operation_name": "국가자격 시험일정 목록 조회",
+      "request_count": 991,
+      "endpoint_url": "https://apis.data.go.kr/B490007/qualExamSchd/getQualExamSchdList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3036708",
+      "title": "문화체육관광부 국립중앙박물관_전국 박물관 유물정보",
+      "organization": "문화체육관광부 국립중앙박물관",
+      "category": "문화관광",
+      "operation_name": "소장품 목록 조회",
+      "request_count": 990,
+      "endpoint_url": "http://www.emuseum.go.kr/openapi/relic/list",
+      "host": "www.emuseum.go.kr"
+    },
+    {
+      "dataset_id": "15063481",
+      "title": "부산광역시_부산명소정보 서비스",
+      "organization": "부산광역시",
+      "category": "문화관광",
+      "operation_name": "부산명소 국문 정보",
+      "request_count": 988,
+      "endpoint_url": "https://apis.data.go.kr/6260000/AttractionService/getAttractionKr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15077644",
+      "title": "소방청_화재정보서비스",
+      "organization": "소방청",
+      "category": "재난안전",
+      "operation_name": "소방청 국가화재정보 건물구조별화재현황 목록조회",
+      "request_count": 988,
+      "endpoint_url": "https://apis.data.go.kr/1661000/FireInformationService/getOcStrcStrcstFpcnd",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15141808",
+      "title": "한국농수산식품유통공사_전국 공영도매시장 실시간 경매정보",
+      "organization": "한국농수산식품유통공사",
+      "category": "농축수산",
+      "operation_name": "전국 공영도매시장 실시간 경매정보 조회",
+      "request_count": 975,
+      "endpoint_url": "https://apis.data.go.kr/B552845/katRealTime2/trades2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101764",
+      "title": "한국관광공사_중문 간체 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 970,
+      "endpoint_url": "https://apis.data.go.kr/B551011/ChsService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001697",
+      "title": "건강보험심사평가원_병원코드정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "의료기관종별코드조회",
+      "request_count": 961,
+      "endpoint_url": "https://apis.data.go.kr/B551182/codeInfoService/getMedicInsttClassesCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043423",
+      "title": "금융위원회_주식발행정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "의무보호예수반환정보조회",
+      "request_count": 959,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetStocIssuInfoService_V3/getLockUpRetuInfo_V3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101230",
+      "title": "관세청_관세환율정보(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "관세환율정보 서비스 조회",
+      "request_count": 955,
+      "endpoint_url": "https://apis.data.go.kr/1220000/retrieveTrifFxrtInfo/getRetrieveTrifFxrtInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15131225",
+      "title": "한국전력거래소_계통한계가격 및 수요예측(하루전 발전계획용)",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "시간별 계통한계가격(smp) 및 수요예측 조회",
+      "request_count": 954,
+      "endpoint_url": "https://apis.data.go.kr/B552115/SmpWithForecastDemand/getSmpWithForecastDemand",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000654",
+      "title": "외교부_사건사고 예방정보",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "사건사고 예방정보 단일조회",
+      "request_count": 953,
+      "endpoint_url": "https://apis.data.go.kr/1262000/AccidentService/getAccidentInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000864",
+      "title": "중앙선거관리위원회_당선인 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "당선인",
+      "request_count": 950,
+      "endpoint_url": "https://apis.data.go.kr/9760000/WinnerInfoInqireService2/getWinnerInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095093",
+      "title": "인천국제공항공사_여객편 운항현황(다국어)",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "여객편 운항 현황-도착",
+      "request_count": 946,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfPassengerFlightsOdp/getPassengerArrivalsOdp",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15152138",
+      "title": "한국관광공사_지역별 관광 자원 수요",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "지역별 관광 서비스 수요 정보 목록 조회",
+      "request_count": 945,
+      "endpoint_url": "https://apis.data.go.kr/B551011/AreaTarResDemService/areaTarSvcDemList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059084",
+      "title": "인천광역시_도착정보 조회",
+      "organization": "인천광역시",
+      "category": "교통물류",
+      "operation_name": "버스도착정보목록조회",
+      "request_count": 936,
+      "endpoint_url": "https://apis.data.go.kr/6280000/busArrivalService/getAllRouteBusArrivalList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012692",
+      "title": "한국천문연구원_태양고도 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "위치별 태양고도 정보조회",
+      "request_count": 933,
+      "endpoint_url": "http://apis.data.go.kr/B090041/openapi/service/SrAltudeInfoService/getLCSrAltudeInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059029",
+      "title": "국민건강보험공단_장기요양기관 검색 서비스",
+      "organization": "국민건강보험공단",
+      "category": "사회복지",
+      "operation_name": "장기요양기관 검색 목록 조회",
+      "request_count": 929,
+      "endpoint_url": "https://apis.data.go.kr/B550928/searchLtcInsttService02/getLtcInsttSeachList02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126315",
+      "title": "공정거래위원회_통신판매사업자 등록상세 제공 서비스",
+      "organization": "공정거래위원회",
+      "category": "재정금융",
+      "operation_name": "통신판매사업자 등록상세 조회",
+      "request_count": 929,
+      "endpoint_url": "https://apis.data.go.kr/1130000/MllBsDtl_3Service/getMllBsInfoDetail_3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095061",
+      "title": "인천국제공항공사_입국장현황 정보 서비스",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "입국장별 혼잡도 현황",
+      "request_count": 927,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfArrivals/getArrivalsCongestion",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058487",
+      "title": "인천광역시_버스노선 조회",
+      "organization": "인천광역시",
+      "category": "교통물류",
+      "operation_name": "경유 정류소 목록 조회",
+      "request_count": 925,
+      "endpoint_url": "https://apis.data.go.kr/6280000/busRouteService/getBusRouteSectionList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15113297",
+      "title": "중소벤처기업부_사업공고",
+      "organization": "중소벤처기업부",
+      "category": "산업고용",
+      "operation_name": "중소벤처기업부 사업공고 정보",
+      "request_count": 922,
+      "endpoint_url": "https://apis.data.go.kr/1421000/mssBizService_v2/getbizList_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098552",
+      "title": "국토교통부_(TAGO)_열차정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "도시코드 목록 조회",
+      "request_count": 920,
+      "endpoint_url": "https://apis.data.go.kr/1613000/TrainInfo/GetCtyCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056780",
+      "title": "식품의약품안전처_의약품안전사용서비스(DUR)성분정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "노인주의 정보조회",
+      "request_count": 916,
+      "endpoint_url": "https://apis.data.go.kr/1471000/DURIrdntInfoService03/getOdsnAtentInfoList02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101971",
+      "title": "한국관광공사_관광지 오디오 가이드정보_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "관광지 기본 정보 목록 조회",
+      "request_count": 913,
+      "endpoint_url": "https://apis.data.go.kr/B551011/Odii/themeBasedList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058311",
+      "title": "한국도로교통공단_어린이보호구역내 어린이 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "스쿨존어린이사고다발지역정보 Rest 조회",
+      "request_count": 912,
+      "endpoint_url": "https://apis.data.go.kr/B552061/schoolzoneChild/getRestSchoolzoneChild",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098554",
+      "title": "국토교통부_(TAGO)_지하철정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "지하철역별 시간표 목록조회",
+      "request_count": 911,
+      "endpoint_url": "https://apis.data.go.kr/1613000/SubwayInfo/GetSubwaySttnAcctoSchdulList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15006353",
+      "title": "해양수산부_선박운항정보",
+      "organization": "해양수산부",
+      "category": "교통물류",
+      "operation_name": "선박입출항신고조회",
+      "request_count": 907,
+      "endpoint_url": "https://apis.data.go.kr/1192000/VsslEtrynd5/Info5",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15102108",
+      "title": "관세청_수출입총괄(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "수출입총괄 서비스",
+      "request_count": 899,
+      "endpoint_url": "https://apis.data.go.kr/1220000/Newtrade/getNewtradeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15092317",
+      "title": "한국사회보장정보원_장애인편의시설 현황",
+      "organization": "한국사회보장정보원",
+      "category": "사회복지",
+      "operation_name": "장애인편의시설 기구표목록",
+      "request_count": 897,
+      "endpoint_url": "https://apis.data.go.kr/B554287/DisabledPersonConvenientFacility/getFacInfoOpenApiJpEvalInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15151868",
+      "title": "한국관광공사_지역별 관광 수요 강도",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "지역별 관광 소비 강도 정보 목록 조회",
+      "request_count": 896,
+      "endpoint_url": "https://apis.data.go.kr/B551011/AreaTarDemDsService/areaTarExpDsList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15035122",
+      "title": "과학기술정보통신부 우정사업본부_우체국 종적 조회",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "과학기술",
+      "operation_name": "우체국통합배송목록조회",
+      "request_count": 890,
+      "endpoint_url": "http://openapi.epost.go.kr/trace/retrieveLongitudinalCombinedService/retrieveLongitudinalCombinedService/getLongitudinalCombinedList",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15059649",
+      "title": "금융위원회_공시정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "감자결정공시정보조회",
+      "request_count": 889,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetDiscInfoService_V2/getReduCapiDiscInfo_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126311",
+      "title": "공정거래위원회_통신판매사업자 등록현황 제공 서비스",
+      "organization": "공정거래위원회",
+      "category": "재정금융",
+      "operation_name": "사업자등록번호별 통신판매사업자 등록현황 조회",
+      "request_count": 889,
+      "endpoint_url": "https://apis.data.go.kr/1130000/MllBs_2Service/getMllBsBiznoInfo_2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059469",
+      "title": "국토교통부_공동주택관리비(개별사용료)정보제공서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "단지별 가스사용료 정보조회",
+      "request_count": 875,
+      "endpoint_url": "http://apis.data.go.kr/1613000/AptIndvdlzManageCostServiceV2/getHsmpGasRentalFeeInfoV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15042355",
+      "title": "국가평생교육진흥원_K-MOOC_강좌정보API",
+      "organization": "국가평생교육진흥원",
+      "category": "교육",
+      "operation_name": "강좌목록조회",
+      "request_count": 874,
+      "endpoint_url": "https://apis.data.go.kr/B552881/kmooc_v2_0/courseList_v2_0",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15084696",
+      "title": "산림청 국립산림과학원_산악기상정보",
+      "organization": "산림청 국립산림과학원",
+      "category": "농축수산",
+      "operation_name": "산악기상정보 조회",
+      "request_count": 872,
+      "endpoint_url": "https://apis.data.go.kr/1400377/mtweather/mountListSearch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15113986",
+      "title": "서울올림픽기념국민체육진흥공단_전국체육시설 정보",
+      "organization": "서울올림픽기념국민체육진흥공단",
+      "category": "문화관광",
+      "operation_name": "체육시설 조회",
+      "request_count": 870,
+      "endpoint_url": "https://apis.data.go.kr/B551014/SRVC_API_SFMS_FACI/TODZ_API_SFMS_FACI",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15085289",
+      "title": "기상청_꽃가루농도위험지수 조회서비스(3.0)",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "꽃가루농도위험지수(소나무)조회",
+      "request_count": 857,
+      "endpoint_url": "https://apis.data.go.kr/1360000/HealthWthrIdxServiceV3/getPinePollenRiskIdxV3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108072",
+      "title": "행정안전부_행정동별(통반단위) 성/연령별 주민등록 인구수",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "행정동별(통반단위) 성/연령별 주민등록 인구수 목록 조회",
+      "request_count": 855,
+      "endpoint_url": "https://apis.data.go.kr/1741000/admmSexdAgePpltn/selectAdmmSexdAgePpltn",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15125762",
+      "title": "한국철도공사_열차운행정보",
+      "organization": "한국철도공사",
+      "category": "교통물류",
+      "operation_name": "여객열차 운행계획",
+      "request_count": 854,
+      "endpoint_url": "https://apis.data.go.kr/B551457/run/v2/travelerTrainRunPlan2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056765",
+      "title": "한국토지주택공사 분양임대공고별 공급정보 조회 서비스",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "분양임대공고별 공급정보 조회",
+      "request_count": 843,
+      "endpoint_url": "https://apis.data.go.kr/B552555/lhLeaseNoticeSplInfo1/getLeaseNoticeSplInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15077093",
+      "title": "공공데이터활용지원센터_목록조회서비스",
+      "organization": "공공데이터활용지원센터",
+      "category": "공공행정",
+      "operation_name": "공공데이터포털 OpenAPI조회",
+      "request_count": 839,
+      "endpoint_url": "https://api.odcloud.kr/api/15077093/v1/open-data-list",
+      "host": "api.odcloud.kr"
+    },
+    {
+      "dataset_id": "15099883",
+      "title": "한국교통안전공단_주차정보 제공 API",
+      "organization": "한국교통안전공단",
+      "category": "재난안전",
+      "operation_name": "주차장 시설정보",
+      "request_count": 835,
+      "endpoint_url": "http://apis.data.go.kr/B553881/Parking/PrkSttusInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154921",
+      "title": "행정안전부_식품_휴게음식점 조회서비스",
+      "organization": "행정안전부",
+      "category": "식품건강",
+      "operation_name": "식품_휴게음식점 데이터 이력조회",
+      "request_count": 834,
+      "endpoint_url": "https://apis.data.go.kr/1741000/rest_cafes/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15144030",
+      "title": "한국관광공사_웰니스관광정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보 조회",
+      "request_count": 833,
+      "endpoint_url": "https://apis.data.go.kr/B551011/WellnessTursmService/detailCommon",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059518",
+      "title": "기상청_작물별 농업주산지 상세날씨 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "순통계조회",
+      "request_count": 830,
+      "endpoint_url": "https://apis.data.go.kr/1360000/FmlandWthrInfoService/getPureStatistics",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15142507",
+      "title": "해양수산부 국립해양조사원_조위관측소 실측·예측 조위 조회",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "조위관측소 실측·예측 조위",
+      "request_count": 830,
+      "endpoint_url": "https://apis.data.go.kr/1192136/surveyTideLevel/GetSurveyTideLevelApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000827",
+      "title": "외교부_여행경보제도",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "여행경보제도 목록조회",
+      "request_count": 828,
+      "endpoint_url": "https://apis.data.go.kr/1262000/TravelWarningServiceV3/getTravelWarningListV3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099762",
+      "title": "한국전력거래소_REC 현물시장 정보",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "REC 현물시장 정보 조회",
+      "request_count": 824,
+      "endpoint_url": "https://apis.data.go.kr/B552115/RecMarketInfo2/getRecMarketInfo2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15025329",
+      "title": "한국산업인력공단_산업인력 국가기술자격 통계 정보",
+      "organization": "한국산업인력공단",
+      "category": "교육",
+      "operation_name": "연도별 등급별 실기 합격률 조회",
+      "request_count": 823,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryStatSVC/getGradSiPassList",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15125467",
+      "title": "공정거래위원회_가맹정보_브랜드 목록 정보 제공 서비스",
+      "organization": "공정거래위원회",
+      "category": "산업고용",
+      "operation_name": "브랜드목록조회",
+      "request_count": 823,
+      "endpoint_url": "https://apis.data.go.kr/1130000/FftcBrandRlsInfo2_Service/getBrandinfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108071",
+      "title": "행정안전부_법정동별(행정동 통반단위) 주민등록 인구 및 세대현황",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "법정동별(행정동 통반단위) 주민등록 인구 및 세대현황 목록 조회",
+      "request_count": 820,
+      "endpoint_url": "https://apis.data.go.kr/1741000/stdgPpltnHhStus/selectStdgPpltnHhStus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098174",
+      "title": "국회 국회도서관_자료검색 서비스",
+      "organization": "국회 국회도서관",
+      "category": "교육",
+      "operation_name": "상세검색 목록조회",
+      "request_count": 818,
+      "endpoint_url": "https://apis.data.go.kr/9720000/searchservice/detail",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15051436",
+      "title": "한국전력거래소_전력수급예보조회",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "전력수급예보조회",
+      "request_count": 817,
+      "endpoint_url": "https://openapi.kpx.or.kr/openapi/forecast1dMaxBaseDate/getForecast1dMaxBaseDate",
+      "host": "openapi.kpx.or.kr"
+    },
+    {
+      "dataset_id": "15094093",
+      "title": "건강보험심사평가원_병원평가정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "병원평가상세등급조회",
+      "request_count": 817,
+      "endpoint_url": "https://apis.data.go.kr/B551182/hospAsmInfoService1/getHospAsmInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15076237",
+      "title": "외교부_국가∙지역별 여행경보",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가∙지역별 여행경보 목록 조회",
+      "request_count": 816,
+      "endpoint_url": "https://apis.data.go.kr/1262000/TravelAlarmService2/getTravelAlarmList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056879",
+      "title": "한국전력거래소_오늘전력수급현황조회",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "오늘전력수급현황조회",
+      "request_count": 808,
+      "endpoint_url": "https://openapi.kpx.or.kr/openapi/sukub5mToday/getSukub5mToday",
+      "host": "openapi.kpx.or.kr"
+    },
+    {
+      "dataset_id": "15098915",
+      "title": "농림축산식품부 농림축산검역본부_동물보호센터 정보 조회서비스",
+      "organization": "농림축산식품부 농림축산검역본부",
+      "category": "농축수산",
+      "operation_name": "동물보호센터 정보조회",
+      "request_count": 806,
+      "endpoint_url": "https://apis.data.go.kr/1543061/animalShelterSrvc_v2/shelterInfo_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057937",
+      "title": "국토교통부_공동주택관리비(공용관리비)정보제공서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "단지별 경비비 정보조회",
+      "request_count": 804,
+      "endpoint_url": "http://apis.data.go.kr/1613000/AptCmnuseManageCostServiceV2/getHsmpGuardCostInfoV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129458",
+      "title": "조달청_누리장터 민간낙찰정보_서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터 검색조건에 의한 민간 개찰결과 목록 조회",
+      "request_count": 802,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PrvtScsbidInfoService/getPrvtOpengResultListInfoPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063979",
+      "title": "한국마사회_경주성적정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경주성적정보",
+      "request_count": 799,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API214_1/RaceDetailResult_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15103243",
+      "title": "한국전력거래소_지역별 시간별 태양광 발전량 정보",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "지역별 시간별 태양광 발전량 조회",
+      "request_count": 783,
+      "endpoint_url": "https://apis.data.go.kr/B552115/PvAmountByLocHr/getPvAmountByLocHr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001848",
+      "title": "한국사회보장정보원_사회복지시설정보서비스 현황",
+      "organization": "한국사회보장정보원",
+      "category": "사회복지",
+      "operation_name": "시설 목록정보 조회",
+      "request_count": 781,
+      "endpoint_url": "http://apis.data.go.kr/B554287/sclWlfrFcltInfoInqirService1/getFcltListInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15077870",
+      "title": "행정안전부_행정표준코드_기관코드",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "기관코드 조회",
+      "request_count": 778,
+      "endpoint_url": "https://apis.data.go.kr/1741000/StanOrgCd2/getStanOrgCdList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15151365",
+      "title": "한국관광공사_지역별 관광 다양성",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "지역별 관광 소비 다양성 정보 목록 조회",
+      "request_count": 778,
+      "endpoint_url": "https://apis.data.go.kr/B551011/AreaTarDivService/areaExpDivList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15051043",
+      "title": "건강보험심사평가원_요양기관개폐업정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "병원약국개폐업목록조회",
+      "request_count": 777,
+      "endpoint_url": "https://apis.data.go.kr/B551182/yadmOpCloInfoService2/getHospPharmacyOpCloList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080336",
+      "title": "외교부_국가·지역별 최신안전소식(코로나관련)",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가·지역별 최신안전소식(코로나관련) 목록조회",
+      "request_count": 775,
+      "endpoint_url": "https://apis.data.go.kr/1262000/CountryCovid19SafetyServiceNew/getCountrySafetyNewsListNew",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057999",
+      "title": "한국토지주택공사_분양임대공고별 상세정보 조회 서비스",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "분양임대공고별 상세정보 조회",
+      "request_count": 771,
+      "endpoint_url": "https://apis.data.go.kr/B552555/lhLeaseNoticeDtlInfo1/getLeaseNoticeDtlInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157252",
+      "title": "한국자산관리공사_차세대 온비드 물건 입찰결과목록 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "물건 입찰결과 목록조회",
+      "request_count": 766,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidCltrBidRsltListSrvc2/getCltrBidRsltList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15034831",
+      "title": "대한무역투자진흥공사_해외시장뉴스",
+      "organization": "대한무역투자진흥공사",
+      "category": "재정금융",
+      "operation_name": "해외시장뉴스 정보조회 서비스",
+      "request_count": 762,
+      "endpoint_url": "https://apis.data.go.kr/B410001/kotra_overseasMarketNews/ovseaMrktNews/ovseaMrktNews",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129467",
+      "title": "조달청_나라장터 업종 및 근거법규서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "업종 및 근거법규 정보 조회",
+      "request_count": 760,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/IndstrytyBaseLawrgltInfoService/getIndstrytyBaseLawrgltInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108420",
+      "title": "국토교통부_마이홈포털 공공주택 모집공고 조회 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "공공분양주택 모집공고 조회",
+      "request_count": 759,
+      "endpoint_url": "https://apis.data.go.kr/1613000/HWSPR02/ltRsdtRcritNtcList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108168",
+      "title": "금융위원회_개인사업자기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "개인사업자개요정보조회",
+      "request_count": 757,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetSBProfileInfoService/getOtlInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15156057",
+      "title": "한국농수산식품유통공사_일별 도,소매 가격정보 조회",
+      "organization": "한국농수산식품유통공사",
+      "category": "농축수산",
+      "operation_name": "일별 도,소매 가격정보",
+      "request_count": 756,
+      "endpoint_url": "https://apis.data.go.kr/B552845/perDay/price",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057666",
+      "title": "한국도로교통공단_보행노인 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "보행노인사고다발지역정보 Rest 조회",
+      "request_count": 754,
+      "endpoint_url": "https://apis.data.go.kr/B552061/frequentzoneOldman/getRestFrequentzoneOldman",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15135963",
+      "title": "국토교통부_건축HUB_건물에너지정보 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "건축HUB_지번별 가스사용량 조회",
+      "request_count": 751,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BldEngyHubService/getBeGasUsgInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098522",
+      "title": "국토교통부_(TAGO)_고속버스정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "고속버스등급 목록 조회",
+      "request_count": 750,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ExpBusInfo/GetExpBusGradList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058925",
+      "title": "한국도로교통공단_보행어린이 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "보행어린이사고다발지역정보 Rest 조회",
+      "request_count": 748,
+      "endpoint_url": "https://apis.data.go.kr/B552061/frequentzoneChild/getRestFrequentzoneChild",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3039508",
+      "title": "건강보험심사평가원_병원진료정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "의원진료상위질병5개목록조회",
+      "request_count": 747,
+      "endpoint_url": "https://apis.data.go.kr/B551182/hospDiagInfoService1/getClinicTop5List1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098913",
+      "title": "농림축산식품부 농림축산검역본부_동물등록 정보조회 서비스",
+      "organization": "농림축산식품부 농림축산검역본부",
+      "category": "농축수산",
+      "operation_name": "동물등록 조회",
+      "request_count": 740,
+      "endpoint_url": "https://apis.data.go.kr/1543061/animalInfoSrvc_v3/animalInfo_v3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129468",
+      "title": "조달청_나라장터 조달요청서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "나라장터검색조건에 의한 조달요청 공사조회",
+      "request_count": 736,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PrcrmntReqInfoService/getPrcrmntReqInfoListCnstwkPPSSrch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056770",
+      "title": "한국도로교통공단_지자체별 대상 교통사고 통계",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "지자체별 대상사고통계정보 Rest 조회",
+      "request_count": 733,
+      "endpoint_url": "https://apis.data.go.kr/B552061/lgStat/getRestLgStat",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057173",
+      "title": "부산광역시_대기질 정보 조회",
+      "organization": "부산광역시",
+      "category": "환경기상",
+      "operation_name": "부산 대기질 측정소별 정보 조회",
+      "request_count": 733,
+      "endpoint_url": "https://apis.data.go.kr/6260000/AirQualityInfoService/getAirQualityInfoClassifiedByStation",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3079345",
+      "title": "부산광역시_신호등 현황",
+      "organization": "부산광역시",
+      "category": "교통물류",
+      "operation_name": "교통신호제어기 정보 조회",
+      "request_count": 733,
+      "endpoint_url": "https://apis.data.go.kr/6260000/BusanTrafficLightInfoService/getWarningLightInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059206",
+      "title": "인천광역시_버스위치정보 조회",
+      "organization": "인천광역시",
+      "category": "교통물류",
+      "operation_name": "버스위치정보 목록 조회",
+      "request_count": 730,
+      "endpoint_url": "https://apis.data.go.kr/6280000/busLocationService/getBusRouteLocation",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15074634",
+      "title": "과학기술정보통신부_사업공고",
+      "organization": "과학기술정보통신부",
+      "category": "공공행정",
+      "operation_name": "과학기술정보통신부 사업공고 현황",
+      "request_count": 728,
+      "endpoint_url": "https://apis.data.go.kr/1721000/msitannouncementinfo/businessAnnouncMentList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056529",
+      "title": "인천광역시_정류소 조회",
+      "organization": "인천광역시",
+      "category": "교통물류",
+      "operation_name": "정류소경유노선 목록 조회",
+      "request_count": 722,
+      "endpoint_url": "https://apis.data.go.kr/6280000/busStationService/getBusStationViaRouteList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095086",
+      "title": "인천국제공항공사_기상 정보",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "여객편 운항현황_날씨(도착)",
+      "request_count": 719,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfPassengerWorldWeatherInfo/getPassengerArrivalsWorldWeather",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157254",
+      "title": "한국자산관리공사_차세대 온비드 물건 입찰결과상세 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "물건 입찰결과상세 조회",
+      "request_count": 718,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidCltrBidRsltDtlSrvc2/getCltrBidRsltDtl2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15091891",
+      "title": "공정거래위원회_기업집단포털_지정된 대규모기업집단 소속회사 조회 서비스",
+      "organization": "공정거래위원회",
+      "category": "공공행정",
+      "operation_name": "지정된 대규모기업집단 소속회사 조회",
+      "request_count": 716,
+      "endpoint_url": "https://apis.data.go.kr/1130000/appnGroupAffiList/appnGroupAffiListApi",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15112968",
+      "title": "인천국제공항공사_여객기 운항 현황 상세 조회 서비스",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "여객기 운항 현황 정보(도착)",
+      "request_count": 716,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfPassengerFlightsDeOdp/getPassengerArrivalsDeOdp",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101769",
+      "title": "한국관광공사_중문 번체 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 715,
+      "endpoint_url": "https://apis.data.go.kr/B551011/ChtService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000302",
+      "title": "과학기술정보통신부 우정사업본부_우편번호 다운로드 서비스",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "교통물류",
+      "operation_name": "우편번호 DB 다운로드 서비스",
+      "request_count": 706,
+      "endpoint_url": "http://openapi.epost.go.kr:80/postal/downloadAreaCodeService?_wadl=&type=xml",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15095066",
+      "title": "인천국제공항공사_승객예고-출·입국장별",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "국문 승객예고-출입국별",
+      "request_count": 704,
+      "endpoint_url": "https://apis.data.go.kr/B551177/passgrAnncmt/getPassgrAnncmt",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101641",
+      "title": "관세청_시도별 품목별 수출입실적(GW)",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "시도별 품목별 수출입실적 조회",
+      "request_count": 704,
+      "endpoint_url": "https://apis.data.go.kr/1220000/sidoitemtrade/getSidoitemtradeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058135",
+      "title": "한국도로교통공단_결빙 교통사고 다발지역",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "결빙사고다발지역정보 Rest 조회",
+      "request_count": 699,
+      "endpoint_url": "https://apis.data.go.kr/B552061/frequentzoneFreezing/getRestFrequentzoneFreezing",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099919",
+      "title": "한국농어촌공사_농촌용수 저수지 수위정보 조회",
+      "organization": "한국농어촌공사",
+      "category": "농축수산",
+      "operation_name": "농업용저수지 수위조회",
+      "request_count": 696,
+      "endpoint_url": "https://apis.data.go.kr/B552149/reserviorWaterLevel/reservoirlevel/",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000799",
+      "title": "경찰청_분실물정보 조회 서비스",
+      "organization": "경찰청",
+      "category": "재난안전",
+      "operation_name": "분류별, 지역별, 기간별 분실물 정보 조회",
+      "request_count": 695,
+      "endpoint_url": "https://apis.data.go.kr/1320000/LostGoodsInfoInqireService/getLostGoodsInfoAccToClAreaPd",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000760",
+      "title": "외교부_국가별 안전정보",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가별 안전정보 단일조회",
+      "request_count": 692,
+      "endpoint_url": "https://apis.data.go.kr/1262000/CountrySafetyService/getCountrySafetyInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15052669",
+      "title": "울산광역시 BIS 정보",
+      "organization": "울산광역시",
+      "category": "교통물류",
+      "operation_name": "교통카드충전소정보 조회",
+      "request_count": 690,
+      "endpoint_url": "http://openapi.its.ulsan.kr/UlsanAPI/TCardStoreInfo.xo",
+      "host": "openapi.its.ulsan.kr"
+    },
+    {
+      "dataset_id": "15058662",
+      "title": "산림청_산정보 서비스(국내 소재 3,368개 설명)",
+      "organization": "산림청",
+      "category": "농축수산",
+      "operation_name": "산 이미지 정보 검색",
+      "request_count": 680,
+      "endpoint_url": "https://apis.data.go.kr/1400000/service/cultureInfoService2/mntInfoImgOpenAPI2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15004683",
+      "title": "부산광역시_공영주차장 정보 조회",
+      "organization": "부산광역시",
+      "category": "공공행정",
+      "operation_name": "부산광역시 공영주차장 정보 조회",
+      "request_count": 679,
+      "endpoint_url": "https://apis.data.go.kr/6260000/BusanPblcPrkngInfoService/getPblcPrkngInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129412",
+      "title": "조달청_공공조달통계정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "계약방법별 현황",
+      "request_count": 672,
+      "endpoint_url": "https://apis.data.go.kr/1230000/at/PubPrcrmntStatInfoService/getCntrctMthdAccotSttus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15092289",
+      "title": "국토교통부_전국 교량 및 터널 현황정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "교량데이터 목록 조회",
+      "request_count": 671,
+      "endpoint_url": "https://apis.data.go.kr/1613000/btiData/getBrdgList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099423",
+      "title": "소방청_구급정보서비스",
+      "organization": "소방청",
+      "category": "재난안전",
+      "operation_name": "구급차량정보 목록조회",
+      "request_count": 671,
+      "endpoint_url": "https://apis.data.go.kr/1661000/EmergencyInformationService/getEmgVehicleInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058305",
+      "title": "한국마사회 경주기록 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "전국 경주기록 정보",
+      "request_count": 667,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API4_3/raceResult_3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15003027",
+      "title": "한국산업인력공단_국가전문자격 시험 시행일정 정보",
+      "organization": "한국산업인력공단",
+      "category": "공공행정",
+      "operation_name": "국가전문자격 시험 시행일정 조회",
+      "request_count": 661,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryTestDatesNationalProfessionalQualificationSVC?_wadl=&_type=xml",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15058677",
+      "title": "한국마사회 출전표 상세정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "출전표 정보",
+      "request_count": 661,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API26_2/entrySheet_2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15076302",
+      "title": "한국전력거래소_계통한계가격조회",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "계통한계가격조회",
+      "request_count": 655,
+      "endpoint_url": "https://openapi.kpx.or.kr/openapi/smp1hToday/getSmp1hToday",
+      "host": "openapi.kpx.or.kr"
+    },
+    {
+      "dataset_id": "15082033",
+      "title": "한국주택금융공사_전세자금대출 금리 정보",
+      "organization": "한국주택금융공사",
+      "category": "재정금융",
+      "operation_name": "리스트(전세자금대출금리정보 리스트)",
+      "request_count": 654,
+      "endpoint_url": "https://apis.data.go.kr/B551408/rent-loan-rate-info/rate-list",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157908",
+      "title": "관세청_수출 주요품목별 10일 단위 잠정치 통계",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "수출 주요품목별 10일 단위 잠정치 통계 조회",
+      "request_count": 652,
+      "endpoint_url": "https://apis.data.go.kr/1220000/prlstMmUtPrviExpAcrs/getPrlstMmUtPrviExpAcrs",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15074658",
+      "title": "한국환경공단_굴뚝자동측정기기 측정결과",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "실시간 측정 결과 조회",
+      "request_count": 651,
+      "endpoint_url": "https://apis.data.go.kr/B552584/cleansys/rltmMesureResult",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15158416",
+      "title": "방위사업청_군수품조달정보 입찰공고_GW",
+      "organization": "방위사업청",
+      "category": "통일외교안보",
+      "operation_name": "국내 경쟁입찰공고 목록",
+      "request_count": 648,
+      "endpoint_url": "https://apis.data.go.kr/1690000/BidPblancInfoService/getDmstcCmpetBidPblancList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012689",
+      "title": "한국천문연구원_월령 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "월령 정보조회",
+      "request_count": 639,
+      "endpoint_url": "https://apis.data.go.kr/B090041/openapi/service/LunPhInfoService/getLunPhInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15134343",
+      "title": "관세청_시군구별 품목별 수출입실적",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "시군구별 품목별 수출입실적",
+      "request_count": 639,
+      "endpoint_url": "https://apis.data.go.kr/1220000/sigunguperprlstperacrs/getSigunguPerPrlstPerAcrs",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058115",
+      "title": "한국마사회 경주마 상세정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경주마 상세정보",
+      "request_count": 638,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API8_2/raceHorseInfo_2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101635",
+      "title": "한국수자원공사_전자조달 입찰공고",
+      "organization": "한국수자원공사",
+      "category": "공공행정",
+      "operation_name": "공사 입찰공고 정보 조회 서비스",
+      "request_count": 628,
+      "endpoint_url": "https://apis.data.go.kr/B500001/ebid/tndr3/cntrwkList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15040343",
+      "title": "건강보험심사평가원_신포괄기준정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "신포괄급여목록조회",
+      "request_count": 621,
+      "endpoint_url": "https://apis.data.go.kr/B551182/NdrgStdInfoService/getNdrgPayList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098541",
+      "title": "국토교통부_(TAGO)_시외버스정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "도시코드 목록 조회",
+      "request_count": 621,
+      "endpoint_url": "https://apis.data.go.kr/1613000/SuburbsBusInfo/GetCtyCodeList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15075346",
+      "title": "외교부_국가·지역별 표준코드",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가·지역별 표준코드 조회",
+      "request_count": 619,
+      "endpoint_url": "https://apis.data.go.kr/1262000/CountryCodeService3/getCountryCodeList3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15091886",
+      "title": "공정거래위원회_기업집단포털_지정된 대규모기업집단 조회 서비스",
+      "organization": "공정거래위원회",
+      "category": "공공행정",
+      "operation_name": "지정된 대규모기업집단 조회",
+      "request_count": 618,
+      "endpoint_url": "https://apis.data.go.kr/1130000/appnGroupSttusList/appnGroupSttusListApi",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056880",
+      "title": "식품의약품안전처_의약품 생산·수입실적현황",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품 생산·수입실적조회",
+      "request_count": 617,
+      "endpoint_url": "https://apis.data.go.kr/1471000/MdcinPrdctnImportAcmsltService02/getMdcinPrdctnImportrstList02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15078194",
+      "title": "농촌진흥청 국립농업과학원_농업기상 상세 관측데이터 조회",
+      "organization": "농촌진흥청 국립농업과학원",
+      "category": "농축수산",
+      "operation_name": "농업기상 조회기간별 반순 상세 관측데이터 조회",
+      "request_count": 616,
+      "endpoint_url": "https://apis.data.go.kr/1390802/AgriWeather/WeatherObsrInfo/V4/InsttWeather/getWeatherTermBsunList4",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059160",
+      "title": "국토교통부_공동주택관리비(장기수선충당금)정보서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "단지별 월부과액 정보조회",
+      "request_count": 614,
+      "endpoint_url": "http://apis.data.go.kr/1613000/AptRepairsCostServiceV2/getHsmpMonthFeeInfoV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157251",
+      "title": "한국자산관리공사_차세대 온비드 물건상세 입찰정보 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "물건 입찰정보 조회",
+      "request_count": 614,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidCltrBidDtlSrvc2/getCltrBidInf2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000836",
+      "title": "중앙선거관리위원회_투표소 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "사전투표소",
+      "request_count": 610,
+      "endpoint_url": "https://apis.data.go.kr/9760000/PolplcInfoInqireService2/getPrePolplcOtlnmapTrnsportInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101908",
+      "title": "한국관광공사_생태 관광 정보_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "생태관광정보 동기화 관광정보 조회",
+      "request_count": 607,
+      "endpoint_url": "http://apis.data.go.kr/B551011/GreenTourService1/areaBasedSyncList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15121001",
+      "title": "한국산업안전보건공단_국내재해사례 게시판 정보 조회서비스",
+      "organization": "한국산업안전보건공단",
+      "category": "산업고용",
+      "operation_name": "국내재해사례 게시판 조회",
+      "request_count": 607,
+      "endpoint_url": "https://apis.data.go.kr/B552468/disaster_api02/getdisaster_api02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129417",
+      "title": "조달청_물품목록정보서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "목록정보(일반검색) 물품안내지도 조회",
+      "request_count": 606,
+      "endpoint_url": "http://apis.data.go.kr/1230000/ao/ThngListInfoService/getThngGuidanceMapInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15134052",
+      "title": "대한무역투자진흥공사_공휴일 정보",
+      "organization": "대한무역투자진흥공사",
+      "category": "재정금융",
+      "operation_name": "공휴일 정보 조회",
+      "request_count": 603,
+      "endpoint_url": "https://apis.data.go.kr/B410001/holiday/getHoliday",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095074",
+      "title": "인천국제공항공사_여객편 주간 운항 현황",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "여객편 주간 운항 현황-도착",
+      "request_count": 602,
+      "endpoint_url": "https://apis.data.go.kr/B551177/StatusOfPassengerFlightsDSOdp/getPassengerArrivalsDSOdp",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15140153",
+      "title": "인천국제공항공사_항공기 운항 현황 상세 조회",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "항공기 운항편 조회 – 도착",
+      "request_count": 596,
+      "endpoint_url": "https://apis.data.go.kr/B551177/statusOfAllFltDeOdp/getFltArrivalsDeOdp",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15106744",
+      "title": "한국전력거래소_발전원별 발전량",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "발전원별 발전량 조회",
+      "request_count": 589,
+      "endpoint_url": "https://apis.data.go.kr/B552115/PvAmountByPwrGen/getPvAmountByPwrGen",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057456",
+      "title": "식품의약품안전처_의료기기 품목허가 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의료기기 품목허가 허가정보 목록조회",
+      "request_count": 580,
+      "endpoint_url": "http://apis.data.go.kr/1471000/MdlpPrdlstPrmisnInfoService05/getMdlpPrdlstPrmisnList04",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15074816",
+      "title": "산림청_과거산사태 정보",
+      "organization": "산림청",
+      "category": "농축수산",
+      "operation_name": "과거산사태 정보 목록 조회",
+      "request_count": 579,
+      "endpoint_url": "https://apis.data.go.kr/1400000/pastLndslInfoService/pastLndslInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057174",
+      "title": "국토교통부_토지이용규제법령정보서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "토지이용규제 법령정보",
+      "request_count": 577,
+      "endpoint_url": "https://apis.data.go.kr/1613000/LuLawInfoService/DTluLawInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15097584",
+      "title": "기획예산처_국고보조금 정보",
+      "organization": "기획예산처",
+      "category": "재정금융",
+      "operation_name": "공모사업",
+      "request_count": 565,
+      "endpoint_url": "https://apis.data.go.kr/1051000/MoefOpenAPI/T_OPD_PBNS",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3082176",
+      "title": "부산광역시_종합병원 현황",
+      "organization": "부산광역시",
+      "category": "보건의료",
+      "operation_name": "의료기관/약국 운영시간 정보",
+      "request_count": 564,
+      "endpoint_url": "https://apis.data.go.kr/6260000/MedicInstitService/MedicalInstitInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15107303",
+      "title": "행정안전부_통계연보_지역별 주민등록인구",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "지역별 주민등록인구 통계 정보",
+      "request_count": 555,
+      "endpoint_url": "https://apis.data.go.kr/1741000/RegistrationPopulationByRegion/getRegistrationPopulationByRegion",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15012691",
+      "title": "한국천문연구원_천문현상 정보",
+      "organization": "한국천문연구원",
+      "category": "과학기술",
+      "operation_name": "천문현상 정보조회",
+      "request_count": 552,
+      "endpoint_url": "https://apis.data.go.kr/B090041/openapi/service/AstroEventInfoService/getAstroEventInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057288",
+      "title": "국립생태원_생태자연도 서비스",
+      "organization": "국립생태원",
+      "category": "환경기상",
+      "operation_name": "생태자연도 WFS조회",
+      "request_count": 550,
+      "endpoint_url": "https://apis.data.go.kr/B553084/ecoapi/EcologyzmpService/wfs/getEcologyzmpWFS",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15124519",
+      "title": "행정안전부_전국어린이놀이시설정보서비스",
+      "organization": "행정안전부",
+      "category": "재난안전",
+      "operation_name": "전국어린이놀이시설정보서비스",
+      "request_count": 550,
+      "endpoint_url": "https://apis.data.go.kr/1741000/pfc3/getPfctInfo3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057101",
+      "title": "축산물품질평가원_축산물등급판정확인서 발급정보",
+      "organization": "축산물품질평가원",
+      "category": "농축수산",
+      "operation_name": "가금산물 등급판정확인서 발급번호정보",
+      "request_count": 549,
+      "endpoint_url": "http://data.ekape.or.kr/openapi-data/service/user/grade/confirm/poultryIssueNo",
+      "host": "data.ekape.or.kr"
+    },
+    {
+      "dataset_id": "15059597",
+      "title": "금융위원회_지배구조정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "대표이사정보조회",
+      "request_count": 549,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetCorpGoveInfoService/getReprDireInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154952",
+      "title": "행정안전부_동물_동물병원 조회서비스",
+      "organization": "행정안전부",
+      "category": "농축수산",
+      "operation_name": "동물_동물병원 데이터 이력조회",
+      "request_count": 549,
+      "endpoint_url": "https://apis.data.go.kr/1741000/animal_hospitals/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15033311",
+      "title": "한국식품안전관리인증원_HACCP 인증업체정보",
+      "organization": "한국식품안전관리인증원",
+      "category": "식품건강",
+      "operation_name": "HACCP 인증업체정보 조회",
+      "request_count": 547,
+      "endpoint_url": "https://apis.data.go.kr/B553748/CertCompanyListService2/getCertCompanyListService2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15142032",
+      "title": "국토교통부_버스정류장",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "버스정류장 조회",
+      "request_count": 547,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BusStop/getBusStop",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15110581",
+      "title": "국토교통부_마이홈포털 공공임대주택 단지정보 조회 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "공공임대주택 단지정보  조회",
+      "request_count": 545,
+      "endpoint_url": "https://apis.data.go.kr/1613000/HWSPR04/rentalHouseGwList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15143913",
+      "title": "한국관광공사_의료관광정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보 조회",
+      "request_count": 545,
+      "endpoint_url": "https://apis.data.go.kr/B551011/MdclTursmService/detailCommon",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154874",
+      "title": "행정안전부_건강_의원 조회서비스",
+      "organization": "행정안전부",
+      "category": "보건의료",
+      "operation_name": "건강_의원 데이터 이력조회",
+      "request_count": 545,
+      "endpoint_url": "https://apis.data.go.kr/1741000/clinics/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154458",
+      "title": "행정안전부_건강_병원 조회서비스",
+      "organization": "행정안전부",
+      "category": "보건의료",
+      "operation_name": "건강_병원 데이터 이력조회",
+      "request_count": 540,
+      "endpoint_url": "https://apis.data.go.kr/1741000/hospitals/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057260",
+      "title": "기상청_지상기상월보 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "월요약자료(2)조회",
+      "request_count": 539,
+      "endpoint_url": "https://apis.data.go.kr/1360000/SfcMtlyInfoService/getMmSumry2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059475",
+      "title": "한국토지주택공사_임대주택단지 조회 서비스",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "임대주택 단지 조회",
+      "request_count": 538,
+      "endpoint_url": "https://apis.data.go.kr/B552555/lhLeaseInfo1/lhLeaseInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15077974",
+      "title": "행정안전부_통계연보_지역별 폭염 인명피해(온열질환자)",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "지역별 폭염 인명피해(온열질환자) 통계 조회",
+      "request_count": 538,
+      "endpoint_url": "https://apis.data.go.kr/1741000/HeatWaveCasualtiesRegion/getHeatWaveCasualtiesRegionList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15141818",
+      "title": "한국농수산식품유통공사_농축수산물 표준코드",
+      "organization": "한국농수산식품유통공사",
+      "category": "농축수산",
+      "operation_name": "단위코드",
+      "request_count": 538,
+      "endpoint_url": "https://apis.data.go.kr/B552845/katCode/units",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15142486",
+      "title": "해양수산부 국립해양조사원_바다낚시지수 조회",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "바다낚시지수",
+      "request_count": 536,
+      "endpoint_url": "https://apis.data.go.kr/1192136/fcstFishingv2/GetFcstFishingApiServicev2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059612",
+      "title": "금융위원회_주식대차정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "내외국인대차거래량조회",
+      "request_count": 532,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetStocLendBorrInfoService_V2/getNatiAndForeLendAndBorrTrad_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15145706",
+      "title": "한국관광공사_관광공모전(사진) 수상작 정보",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "관광공모전(사진) 수상작 정보 동기화 목록 조회",
+      "request_count": 531,
+      "endpoint_url": "https://apis.data.go.kr/B551011/PhokoAwrdService/phokoAwrdSyncList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095335",
+      "title": "문화체육관광부_정책브리핑_정책뉴스_API",
+      "organization": "문화체육관광부",
+      "category": "문화관광",
+      "operation_name": "정책브리핑_정책뉴스기사목록 조회",
+      "request_count": 530,
+      "endpoint_url": "http://apis.data.go.kr/1371000/policyNewsService/policyNewsList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099110",
+      "title": "한국수자원공사_수문 운영 정보",
+      "organization": "한국수자원공사",
+      "category": "국토관리",
+      "operation_name": "수문현황정보(10분)",
+      "request_count": 530,
+      "endpoint_url": "https://apis.data.go.kr/B500001/dam/sluicePresentCondition/mntlist",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094797",
+      "title": "금융위원회_실손보험정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "실손보험정보",
+      "request_count": 528,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetMedicalReimbursementInsuranceInfoService/getInsuranceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15061304",
+      "title": "금융위원회_금융통계국내은행정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "국내은행일반현황조회",
+      "request_count": 525,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetDomeBankInfoService/getDomeBankGeneInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057166",
+      "title": "기상청_레이더관측자료 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "레이더강수량(지역)조회",
+      "request_count": 518,
+      "endpoint_url": "http://apis.data.go.kr/1360000/RadarObsInfoService/getLocalRadarRn",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073274",
+      "title": "농촌진흥청 국립농업과학원_농업기상 관측지점 상세정보",
+      "organization": "농촌진흥청 국립농업과학원",
+      "category": "농축수산",
+      "operation_name": "농업기상 관측지점 상세정보 조회",
+      "request_count": 518,
+      "endpoint_url": "https://apis.data.go.kr/1390802/AgriWeather/getObsrSpotList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058559",
+      "title": "한국마사회_확정배당율 통합 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "확정배당율 통합 정보",
+      "request_count": 517,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API160_1/integratedInfo_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056721",
+      "title": "경찰청_교차로기반정보서비스",
+      "organization": "경찰청",
+      "category": "재난안전",
+      "operation_name": "교차로정보",
+      "request_count": 515,
+      "endpoint_url": "https://apis.data.go.kr/1320000/CrossRoadInfoService/getCrossRoadInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058696",
+      "title": "경찰청_습득물정보 조회 서비스",
+      "organization": "경찰청",
+      "category": "재난안전",
+      "operation_name": "분류별, 지역별, 기간별 습득물 정보 조회",
+      "request_count": 514,
+      "endpoint_url": "https://apis.data.go.kr/1320000/LosfundInfoInqireService/getLosfundInfoAccToClAreaPd",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15076263",
+      "title": "외교부_국가∙지역별 국기 이미지",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "국가∙지역별 국기 이미지 목록 조회",
+      "request_count": 513,
+      "endpoint_url": "https://apis.data.go.kr/1262000/CountryFlagService2/getCountryFlagList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15155124",
+      "title": "행정안전부_문화_숙박업 조회서비스",
+      "organization": "행정안전부",
+      "category": "문화관광",
+      "operation_name": "문화_숙박업 데이터 이력조회",
+      "request_count": 513,
+      "endpoint_url": "https://apis.data.go.kr/1741000/lodgings/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157216",
+      "title": "한국자산관리공사_차세대 온비드 공고목록 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "공고목록 정보조회",
+      "request_count": 513,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidPbancListSrvc2/getPbancList2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15142030",
+      "title": "국토교통부_버스노선",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "버스노선 조회",
+      "request_count": 512,
+      "endpoint_url": "https://apis.data.go.kr/1613000/BusRoute/getBusRoute",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063951",
+      "title": "한국마사회_경마경주정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경마경주정보",
+      "request_count": 506,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API187/HorseRaceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098516",
+      "title": "국토교통부_(TAGO)_고속버스도착정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "고속버스 도착예정정보 조회",
+      "request_count": 500,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ExpBusArrInfo/GetExpBusArrPrdtInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157220",
+      "title": "한국자산관리공사_차세대 온비드 공고상세 물건정보 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "공고 물건정보 조회",
+      "request_count": 500,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidPbancCltrDtlSrvc2/getPbancCltrInf2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15110302",
+      "title": "공정거래위원회_가맹정보_지역별 업종별 평균 매출액 현황 제공 서비스",
+      "organization": "공정거래위원회",
+      "category": "산업고용",
+      "operation_name": "지역별 도소매별 평균매출액 현황 조회",
+      "request_count": 497,
+      "endpoint_url": "https://apis.data.go.kr/1130000/FftcAreaIndutyAvrStatsService/getAreaIndutyAvrWhrtStats",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15123696",
+      "title": "한국산업안전보건공단_안전보건법령 스마트검색",
+      "organization": "한국산업안전보건공단",
+      "category": "재난안전",
+      "operation_name": "스마트검색(smartSearch)",
+      "request_count": 497,
+      "endpoint_url": "https://apis.data.go.kr/B552468/srch/smartSearch",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094792",
+      "title": "금융위원회_펀드상품기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "펀드표준코드",
+      "request_count": 495,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetFundProductInfoService/getStandardCodeInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15111772",
+      "title": "식품의약품안전처_화장품 사용제한 원료정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "화장품 사용제한 원료정보 조회",
+      "request_count": 495,
+      "endpoint_url": "https://apis.data.go.kr/1471000/CsmtcsUseRstrcInfoService/getCsmtcsUseRstrcInfoService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15020628",
+      "title": "식품의약품안전처_화장품 관련 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "화장품 제조(판매)업 정보조회",
+      "request_count": 494,
+      "endpoint_url": "http://apis.data.go.kr/1471000/CsmtcsMfcrtrInfoService01/getCsmtcsMfcrtrInfoList01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058779",
+      "title": "한국마사회 경주마 성적 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경주마 성적 정보",
+      "request_count": 492,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API15_2/raceHorseResult_2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000935",
+      "title": "국립농산물품질관리원 친환경인증정보",
+      "organization": "농림축산식품부 국립농산물품질관리원",
+      "category": "농축수산",
+      "operation_name": "친환경인증정보",
+      "request_count": 491,
+      "endpoint_url": "http://data.naqs.go.kr/openapi/service/rest/naqsenv/envparam",
+      "host": "data.naqs.go.kr"
+    },
+    {
+      "dataset_id": "15155252",
+      "title": "행정안전부_식품_제과점영업 조회서비스",
+      "organization": "행정안전부",
+      "category": "식품건강",
+      "operation_name": "식품_제과점영업 데이터 이력조회",
+      "request_count": 490,
+      "endpoint_url": "https://apis.data.go.kr/1741000/bakeries/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000577",
+      "title": "축산물품질평가원_축산물유통정보",
+      "organization": "축산물품질평가원",
+      "category": "농축수산",
+      "operation_name": "계란 검수(소비)확인정보",
+      "request_count": 489,
+      "endpoint_url": "http://data.ekape.or.kr/openapi-data/service/user/confirm/eggCoustomer",
+      "host": "data.ekape.or.kr"
+    },
+    {
+      "dataset_id": "15142506",
+      "title": "해양수산부 국립해양조사원_조위관측소 실측 수온 조회",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "조위관측소 실측 수온",
+      "request_count": 489,
+      "endpoint_url": "https://apis.data.go.kr/1192136/surveyWaterTemp/GetSurveyWaterTempApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15156022",
+      "title": "해양수산부 국립해양조사원_조석예보(시계열)",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "조석예보(시계열) 조회 API",
+      "request_count": 487,
+      "endpoint_url": "https://apis.data.go.kr/1192136/tideFcstTime/GetTideFcstTimeApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15055851",
+      "title": "해양수산부_선박제원정보 서비스",
+      "organization": "해양수산부",
+      "category": "교통물류",
+      "operation_name": "선박제원정보 조회",
+      "request_count": 483,
+      "endpoint_url": "https://apis.data.go.kr/1192000/SicsVsslManp3/Info3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15021183",
+      "title": "한국토지주택공사 입찰공고정보",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "입찰정보 조회",
+      "request_count": 482,
+      "endpoint_url": "http://openapi.ebid.lh.or.kr/ebid.com.openapi.service.OpenBidInfoList.dev",
+      "host": "openapi.ebid.lh.or.kr"
+    },
+    {
+      "dataset_id": "15155516",
+      "title": "해양수산부 국립해양조사원_해양관측부이 최신 관측데이터",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "해양관측부이 최신 관측데이터 조회 API",
+      "request_count": 482,
+      "endpoint_url": "https://apis.data.go.kr/1192136/twRecent/GetTWRecentApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094784",
+      "title": "금융위원회_채권시세정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "채권시세",
+      "request_count": 481,
+      "endpoint_url": "http://apis.data.go.kr/1160100/service/GetBondSecuritiesInfoService/getBondPriceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101811",
+      "title": "한국관광공사_서어 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 480,
+      "endpoint_url": "https://apis.data.go.kr/B551011/SpnService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15155508",
+      "title": "해양수산부 국립해양조사원_조위관측소 최신 관측데이터",
+      "organization": "해양수산부 국립해양조사원",
+      "category": "농축수산",
+      "operation_name": "조위관측소 최신 관측데이터 조회 API",
+      "request_count": 480,
+      "endpoint_url": "https://apis.data.go.kr/1192136/dtRecent/GetDTRecentApiService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059081",
+      "title": "과학기술정보통신부 우정사업본부_우편접수용 우편번호조회",
+      "organization": "과학기술정보통신부 우정사업본부",
+      "category": "교통물류",
+      "operation_name": "우편접수용 우편번호조회",
+      "request_count": 477,
+      "endpoint_url": "http://openapi.epost.go.kr/postal/retrieveNewZipCdService/retrieveNewZipCdService/getNewZipCdList",
+      "host": "openapi.epost.go.kr"
+    },
+    {
+      "dataset_id": "15000504",
+      "title": "외교부_여행금지제도",
+      "organization": "외교부",
+      "category": "통일외교안보",
+      "operation_name": "여행금지제도 단일조회",
+      "request_count": 476,
+      "endpoint_url": "https://apis.data.go.kr/1262000/TravelBanService/getTravelBanInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15141809",
+      "title": "한국농수산식품유통공사_전국 공영도매시장 정산정보",
+      "organization": "한국농수산식품유통공사",
+      "category": "농축수산",
+      "operation_name": "전국 공영도매시장 정산정보 조회",
+      "request_count": 475,
+      "endpoint_url": "https://apis.data.go.kr/B552845/katSale/trades",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157601",
+      "title": "행정안전부 한국지역정보개발원_(전국 통합데이터) 초정밀버스 위치 실시간 정보",
+      "organization": "행정안전부 한국지역정보개발원",
+      "category": "교통물류",
+      "operation_name": "노선 경유지 정보",
+      "request_count": 475,
+      "endpoint_url": "https://apis.data.go.kr/B551982/rte/ps_info",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15034830",
+      "title": "대한무역투자진흥공사_국가정보",
+      "organization": "대한무역투자진흥공사",
+      "category": "재정금융",
+      "operation_name": "국가정보 정보조회 서비스",
+      "request_count": 474,
+      "endpoint_url": "https://apis.data.go.kr/B410001/kotra_nationalInformation/natnInfo/natnInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108074",
+      "title": "행정안전부_법정동별(행정동 통반단위) 성/연령별 주민등록 인구수",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "법정동별(행정동 통반단위) 성/연령별 주민등록 인구수 목록 조회",
+      "request_count": 474,
+      "endpoint_url": "https://apis.data.go.kr/1741000/stdgSexdAgePpltn/selectStdgSexdAgePpltn",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058665",
+      "title": "식품의약품안전처_식품 원재료 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "식품 원재료 정보조회",
+      "request_count": 473,
+      "endpoint_url": "https://apis.data.go.kr/1471000/FoodRwmatrInfoService01/getFoodRwmatrList01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15083717",
+      "title": "대전광역시_실시간 주차장 정보",
+      "organization": "대전광역시",
+      "category": "교통물류",
+      "operation_name": "주차장정보",
+      "request_count": 472,
+      "endpoint_url": "https://apis.data.go.kr/6300000/pis/parkinglotIF",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15062581",
+      "title": "주식회사한국중소벤처기업유통원_공공구매종합정보망 인증서 정보 제공 서비스",
+      "organization": "주식회사한국중소벤처기업유통원",
+      "category": "산업고용",
+      "operation_name": "여성기업확인 상세조회",
+      "request_count": 471,
+      "endpoint_url": "https://apis.data.go.kr/B550598/smppCertInfo/getFnrssList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15158417",
+      "title": "방위사업청_군수품조달정보 입찰결과_GW",
+      "organization": "방위사업청",
+      "category": "통일외교안보",
+      "operation_name": "국내 경쟁입찰결과 목록",
+      "request_count": 470,
+      "endpoint_url": "https://apis.data.go.kr/1690000/BidResultInfoService/getDmstcCmpetBidResultList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154822",
+      "title": "행정안전부_건강_약국 조회서비스",
+      "organization": "행정안전부",
+      "category": "보건의료",
+      "operation_name": "건강_약국 데이터 이력조회",
+      "request_count": 467,
+      "endpoint_url": "https://apis.data.go.kr/1741000/pharmacies/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101831",
+      "title": "한국관광공사_노어 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 465,
+      "endpoint_url": "https://apis.data.go.kr/B551011/RusService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15010381",
+      "title": "국민연금공단_수급현황",
+      "organization": "국민연금공단",
+      "category": "사회복지",
+      "operation_name": "수급현황 정보조회",
+      "request_count": 463,
+      "endpoint_url": "https://apis.data.go.kr/B552015/NpsReciptInfoProvdServiceV2/getReciptSttusInfoSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15046035",
+      "title": "국토안전관리원_공공시설물 안전관리 정보조회 서비스",
+      "organization": "국토안전관리원",
+      "category": "재난안전",
+      "operation_name": "공공시설물 안전관리 정보",
+      "request_count": 463,
+      "endpoint_url": "http://apis.data.go.kr/B552016/PublicFacilSafetyMngService/getPublicFacilSafetyMngList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059609",
+      "title": "금융위원회_주식권리일정정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "권리행사사유별일정조회",
+      "request_count": 462,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetStocRighScheService_V2/getRighExerReasSche_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15087615",
+      "title": "한국산업단지공단_공장등록필지정보조회서비스",
+      "organization": "한국산업단지공단",
+      "category": "국토관리",
+      "operation_name": "등록공장 목록 필지정보 제공",
+      "request_count": 462,
+      "endpoint_url": "https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3054892",
+      "title": "대구광역시_관광지",
+      "organization": "대구광역시",
+      "category": "문화관광",
+      "operation_name": "대구관광지 목록",
+      "request_count": 462,
+      "endpoint_url": "https://apis.data.go.kr/6270000/getTourKorAttract/getTourKorAttractList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3045421",
+      "title": "한국환경공단_RFID기반 음식물쓰레기 배출정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "공통코드 정보 목록 조회",
+      "request_count": 459,
+      "endpoint_url": "https://apis.data.go.kr/B552584/RfidFoodWasteServiceNew/getCommonList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15129469",
+      "title": "조달청_누리장터 민간계약정보 서비스",
+      "organization": "조달청",
+      "category": "공공행정",
+      "operation_name": "계약현황 민간조회",
+      "request_count": 458,
+      "endpoint_url": "https://apis.data.go.kr/1230000/ao/PrvtCntrctInfoService/getPrvtCntrctInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15139134",
+      "title": "대구광역시_대구버스정보시스템",
+      "organization": "대구광역시",
+      "category": "교통물류",
+      "operation_name": "기초종합 정보 조회 서비스",
+      "request_count": 457,
+      "endpoint_url": "https://apis.data.go.kr/6270000/dbmsapi02/getBasic02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080757",
+      "title": "국가데이터처_온라인 수집 가격 정보",
+      "organization": "국가데이터처",
+      "category": "공공행정",
+      "operation_name": "가격정보 조회",
+      "request_count": 456,
+      "endpoint_url": "https://apis.data.go.kr/1240000/bpp_openapi/getPriceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15117668",
+      "title": "국토교통부_(TAGO)_공유 퍼스널모빌리티정보 서비스",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "지역별 공유전동킥보드 운영사 목록 조회",
+      "request_count": 455,
+      "endpoint_url": "https://apis.data.go.kr/1613000/PersonalMobilityInfo/GetPMProvider",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15155031",
+      "title": "행정안전부_기타_담배소매업 조회서비스",
+      "organization": "행정안전부",
+      "category": "식품건강",
+      "operation_name": "기타_담배소매업 데이터 이력조회",
+      "request_count": 451,
+      "endpoint_url": "https://apis.data.go.kr/1741000/tobacco_retailers/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15097923",
+      "title": "한국에너지공단_전기차 급속충전기 지역별 충전 정보",
+      "organization": "한국에너지공단",
+      "category": "산업고용",
+      "operation_name": "전기차 급속충전기 지역별 정보 서비스",
+      "request_count": 450,
+      "endpoint_url": "https://apis.data.go.kr/B553530/TRANSPORTATION/ELECTRIC_CHARGING",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057912",
+      "title": "축산물품질평가원_축산물경락가격정보",
+      "organization": "축산물품질평가원",
+      "category": "농축수산",
+      "operation_name": "쇠고기 부분육 경락가격 조회",
+      "request_count": 449,
+      "endpoint_url": "http://data.ekape.or.kr/openapi-data/service/user/grade/auct/beefGrade",
+      "host": "data.ekape.or.kr"
+    },
+    {
+      "dataset_id": "15058166",
+      "title": "국토교통부_공동주택 입찰공고 정보제공 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "단지명 조회",
+      "request_count": 449,
+      "endpoint_url": "http://apis.data.go.kr/1613000/ApHusBidPblAncInfoOfferServiceV2/getHsmpNmSearchV2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3075741",
+      "title": "부산광역시_부동산중개업 정보",
+      "organization": "부산광역시",
+      "category": "국토관리",
+      "operation_name": "부동산 중개업 사무소 정보 조회",
+      "request_count": 449,
+      "endpoint_url": "https://apis.data.go.kr/6260000/BusanRealtydealerInfoService/getRealtydealerListInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15154918",
+      "title": "행정안전부_생활_미용업 조회서비스",
+      "organization": "행정안전부",
+      "category": "보건의료",
+      "operation_name": "생활_미용업 데이터 이력조회",
+      "request_count": 447,
+      "endpoint_url": "https://apis.data.go.kr/1741000/beauty_salons/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063879",
+      "title": "한국산업인력공단_NCS 관련 정보 서비스",
+      "organization": "한국산업인력공단",
+      "category": "공공행정",
+      "operation_name": "Ncs 관련 정보",
+      "request_count": 446,
+      "endpoint_url": "https://c.q-net.or.kr/openapi/Ncs1info/ncsinfo.do",
+      "host": "c.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15122367",
+      "title": "보건복지부_보건·복지현황_전국 장례식장 현황",
+      "organization": "보건복지부",
+      "category": "사회복지",
+      "operation_name": "전국 장례식장 조회",
+      "request_count": 445,
+      "endpoint_url": "https://apis.data.go.kr/1352000/ODMS_DATA_04_1/callData04_1Api",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3074384",
+      "title": "건강보험심사평가원_치료재료정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "급여비급여목록조회",
+      "request_count": 445,
+      "endpoint_url": "https://apis.data.go.kr/B551182/mcatInfoService1.2/getPaymentNonPaymentList1.2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157604",
+      "title": "행정안전부 한국지역정보개발원_(전국 통합데이터) 교통안전 신호등 실시간 정보",
+      "organization": "행정안전부 한국지역정보개발원",
+      "category": "교통물류",
+      "operation_name": "교차로 맵 정보",
+      "request_count": 443,
+      "endpoint_url": "https://apis.data.go.kr/B551982/rti/crsrd_map_info",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15041878",
+      "title": "근로복지공단_산재보험 판례 판결문 조회 서비스",
+      "organization": "근로복지공단",
+      "category": "산업고용",
+      "operation_name": "사건유형 조회",
+      "request_count": 442,
+      "endpoint_url": "https://apis.data.go.kr/B490001/sjbPrecedentInfoService/getSjbSageonYuhyeongPstate",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3036596",
+      "title": "전북특별자치도 전주시_전주음식",
+      "organization": "전북특별자치도 전주시",
+      "category": "문화관광",
+      "operation_name": "막걸리집 목록",
+      "request_count": 439,
+      "endpoint_url": "http://openapi.jeonju.go.kr/rest/jeonjufood",
+      "host": "openapi.jeonju.go.kr"
+    },
+    {
+      "dataset_id": "15094967",
+      "title": "중앙선거관리위원회_선거인수 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "구시군별 선거인수",
+      "request_count": 437,
+      "endpoint_url": "https://apis.data.go.kr/9760000/ElcntInfoInqireService/getGsigElcntInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101808",
+      "title": "한국관광공사_불어 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 435,
+      "endpoint_url": "https://apis.data.go.kr/B551011/FreService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15141810",
+      "title": "한국농수산식품유통공사_전국 공영도매시장 경매원천정보",
+      "organization": "한국농수산식품유통공사",
+      "category": "농축수산",
+      "operation_name": "전국 공영도매시장 경매원천정보 조회",
+      "request_count": 432,
+      "endpoint_url": "https://apis.data.go.kr/B552845/katOrigin/trades",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058519",
+      "title": "해양수산부_해수욕장정보 서비스",
+      "organization": "해양수산부",
+      "category": "환경기상",
+      "operation_name": "해수욕장 정보조회",
+      "request_count": 430,
+      "endpoint_url": "https://apis.data.go.kr/1192000/service/OceansBeachInfoService1/getOceansBeachInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15113384",
+      "title": "한국전력거래소_발전원별 발전량(계통기준)",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "발전원별 발전량 조회",
+      "request_count": 428,
+      "endpoint_url": "https://apis.data.go.kr/B552115/PwrAmountByGen/getPwrAmountByGen",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15101805",
+      "title": "한국관광공사_독어 관광정보서비스_GW",
+      "organization": "한국관광공사",
+      "category": "문화관광",
+      "operation_name": "공통정보조회",
+      "request_count": 425,
+      "endpoint_url": "https://apis.data.go.kr/B551011/GerService2/detailCommon2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15089492",
+      "title": "한국마사회_경주별상세성적표",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경주별상세성적표",
+      "request_count": 423,
+      "endpoint_url": "https://apis.data.go.kr/B551015/racedetailresult/getracedetailresult",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000017",
+      "title": "한국문화관광연구원_관광실태조사서비스",
+      "organization": "한국문화관광연구원",
+      "category": "공공행정",
+      "operation_name": "관광사업체매출액조회",
+      "request_count": 421,
+      "endpoint_url": "http://openapi.tour.go.kr/openapi/service",
+      "host": "openapi.tour.go.kr"
+    },
+    {
+      "dataset_id": "15016646",
+      "title": "대전광역시 유기동물공고 현황",
+      "organization": "대전광역시",
+      "category": "사회복지",
+      "operation_name": "유기동물공고현황 목록조회",
+      "request_count": 421,
+      "endpoint_url": "https://apis.data.go.kr/6300000/animalDaejeonService/animalDaejeonList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15091894",
+      "title": "공정거래위원회_기업집단포털_대규모기업집단 소속회사 개요 정보 조회 서비스",
+      "organization": "공정거래위원회",
+      "category": "공공행정",
+      "operation_name": "소속회사 개요 정보 조회",
+      "request_count": 421,
+      "endpoint_url": "https://apis.data.go.kr/1130000/affiliationCompSttusList/affiliationCompSttusListApi",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15080658",
+      "title": "경기도_기반정보 관리",
+      "organization": "경기도",
+      "category": "교통물류",
+      "operation_name": "기반정보항목조회",
+      "request_count": 420,
+      "endpoint_url": "https://apis.data.go.kr/6410000/baseinfoservice/v2/getBaseInfoItemv2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056569",
+      "title": "경찰청_교차로계획정보서비스",
+      "organization": "경찰청",
+      "category": "재난안전",
+      "operation_name": "교차로예약계획정보",
+      "request_count": 419,
+      "endpoint_url": "https://apis.data.go.kr/1320000/PlanCrossRoadInfoService/getPlanCRRSInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058480",
+      "title": "국토교통부_(도시계획)개발행위허가정보서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "개발행위허가정보조회",
+      "request_count": 419,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ipss/prmisn/selectPrmisnPrjct",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15139178",
+      "title": "질병관리청_전수신고 감염병 발생현황",
+      "organization": "질병관리청",
+      "category": "보건의료",
+      "operation_name": "감염병별 감염병 발생 현황",
+      "request_count": 418,
+      "endpoint_url": "https://apis.data.go.kr/1790387/EIDAPIService/Disease",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15149420",
+      "title": "한국환경공단_화학물질 정보 조회 서비스",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "화학물질 정보 목록 조회",
+      "request_count": 418,
+      "endpoint_url": "https://apis.data.go.kr/B552584/kecoapi/ncissbstn/chemSbstnList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15085348",
+      "title": "한국연구재단_KCI 논문정보서비스",
+      "organization": "한국연구재단",
+      "category": "과학기술",
+      "operation_name": "Full-Text 논문 조회",
+      "request_count": 417,
+      "endpoint_url": "https://apis.data.go.kr/B552540/KCIOpenApi/artiInfo/openApiD218List",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15015153",
+      "title": "한국노인인력개발원 노인 구인정보",
+      "organization": "한국노인인력개발원",
+      "category": "사회복지",
+      "operation_name": "100세누리 구인정보 목록 검색",
+      "request_count": 416,
+      "endpoint_url": "http://apis.data.go.kr/B552474/SenuriService/getJobList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057985",
+      "title": "한국마사회 마필종합 상세정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "마필종합정보",
+      "request_count": 416,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API42_1/totalHorseInfo_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099428",
+      "title": "소방청_구급통계서비스",
+      "organization": "소방청",
+      "category": "재난안전",
+      "operation_name": "119구급상황관리센터운영현황 목록조회",
+      "request_count": 416,
+      "endpoint_url": "https://apis.data.go.kr/1661000/EmergencyStatisticsService/get119EmgMngCenterOprStats",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094089",
+      "title": "건강보험심사평가원_우수기관병원평가정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "우수기관평가정보상세조회",
+      "request_count": 415,
+      "endpoint_url": "https://apis.data.go.kr/B551182/exclInstHospAsmInfoService1/getExclInstHospAsmInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157218",
+      "title": "한국자산관리공사_차세대 온비드 공고상세 조회서비스",
+      "organization": "한국자산관리공사",
+      "category": "재정금융",
+      "operation_name": "공고상세 정보조회",
+      "request_count": 415,
+      "endpoint_url": "https://apis.data.go.kr/B010003/OnbidPbancDtlnfSrvc2/getPbancDtlInf2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057075",
+      "title": "식품의약품안전처_원료의약품등록(DMF)현황",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "DMF현황",
+      "request_count": 412,
+      "endpoint_url": "http://apis.data.go.kr/1471000/MdcDmfInfoService01/getMdcDmfList01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000881",
+      "title": "대전광역시 문화관광(관광지)",
+      "organization": "대전광역시",
+      "category": "문화관광",
+      "operation_name": "문화시설 여행지 상세 정보를 조회",
+      "request_count": 411,
+      "endpoint_url": "https://apis.data.go.kr/6300000/openapi2022/tourspot/gettourspot",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073906",
+      "title": "식품의약품안전처_의료기기 품목정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의료기기품목정보조회",
+      "request_count": 410,
+      "endpoint_url": "https://apis.data.go.kr/1471000/MdeqPrdlstInfoService02/getMdeqPrdlstInfoInq02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15075918",
+      "title": "한국에너지공단_에너지사용 및 온실가스배출량 통계-마이크로데이터",
+      "organization": "한국에너지공단",
+      "category": "산업고용",
+      "operation_name": "분석보고서 결과분석통계 현황 서비스",
+      "request_count": 410,
+      "endpoint_url": "https://apis.data.go.kr/B553530/GHG_LIST_040/GHG_LIST_04_05_20220831_VIEW01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15073875",
+      "title": "식품의약품안전처_의료기기 표준코드별 제품정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의료기기 표준코드별 제품정보 조회",
+      "request_count": 407,
+      "endpoint_url": "https://apis.data.go.kr/1471000/MdeqStdCdPrdtInfoService03/getMdeqStdCdPrdtInfoInq03",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15158625",
+      "title": "한국공항공사_실시간 항공기 운항정보 조회_GW",
+      "organization": "한국공항공사",
+      "category": "교통물류",
+      "operation_name": "면세점용 여객기 실시간 운항조회",
+      "request_count": 407,
+      "endpoint_url": "https://apis.data.go.kr/B551178/flight-status/taxfree",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15125451",
+      "title": "행정안전부_정부 공문서 AI 학습데이터 조회 서비스",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "5가지 문서 유형의 공문서 기반으로 생성한 LLM 학습데이터 전체 정보 조회 서비스",
+      "request_count": 404,
+      "endpoint_url": "https://apis.data.go.kr/1741000/publicDoc/getDocAll",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095680",
+      "title": "식품의약품안전처_기능성화장품 보고품목정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "보고품목업체정보 조회",
+      "request_count": 403,
+      "endpoint_url": "http://apis.data.go.kr/1471000/FtnltCosmRptPrdlstInfoService/getRptEntpInq",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098095",
+      "title": "식품의약품안전처_의약품 성분별 1일 최대투여량 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품 성분별 1일 최대투여량 정보 조회",
+      "request_count": 403,
+      "endpoint_url": "https://apis.data.go.kr/1471000/DayMaxDosgQyByIngdService/getDayMaxDosgQyByIngdInq",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108292",
+      "title": "한국조폐공사_지역사랑상품권_결제정보",
+      "organization": "한국조폐공사",
+      "category": "재정금융",
+      "operation_name": "지역사랑상품권_결제정보",
+      "request_count": 403,
+      "endpoint_url": "https://apis.data.go.kr/B190001/localGiftsPaymentV3/paymentsV3",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15144225",
+      "title": "농촌진흥청 국립농업과학원_토양도 기반 토양특성 상세 정보 V3",
+      "organization": "농촌진흥청 국립농업과학원",
+      "category": "농축수산",
+      "operation_name": "토양도 기반 토양특성 상세정보 조회",
+      "request_count": 403,
+      "endpoint_url": "https://apis.data.go.kr/1390802/SoilEnviron/SoilCharac/V3/getSoilCharacter",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095059",
+      "title": "인천국제공항공사_여객기 정기운항편 일정 정보",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "여객편 정기운항편 일정 -도착",
+      "request_count": 402,
+      "endpoint_url": "https://apis.data.go.kr/B551177/PaxFltSched/getPaxFltSchedArrivals",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15106208",
+      "title": "서민금융진흥원_대출상품한눈에 정보 서비스",
+      "organization": "서민금융진흥원",
+      "category": "재정금융",
+      "operation_name": "서민 대출상품한눈에 정보조회 서비스",
+      "request_count": 400,
+      "endpoint_url": "https://apis.data.go.kr/B553701/LoanProductSearchingInfo/LoanProductSearchingInfo/getLoanProductSearchingInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000480",
+      "title": "국립중앙의료원_전국 명절 비상 진료기관 정보 조회 서비스",
+      "organization": "국립중앙의료원",
+      "category": "보건의료",
+      "operation_name": "명절 비상진료기관 FullData 내려받기목록정보 조회",
+      "request_count": 398,
+      "endpoint_url": "https://apis.data.go.kr/B552657/HolidyEmgncClnicInsttInfoInqireService/getHolidyClnicPosblEgytFullDown",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15091909",
+      "title": "공정거래위원회_기업집단포털_지주회사 자회사 및 손자회사 현황 정보 조회 서비스",
+      "organization": "공정거래위원회",
+      "category": "공공행정",
+      "operation_name": "지주회사 자회사 및 손자회사 현황 정보 조회",
+      "request_count": 398,
+      "endpoint_url": "https://apis.data.go.kr/1130000/holdingProgCompSttusList/holdingProgCompStusListApi",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063506",
+      "title": "부산광역시_부산테마여행정보 서비스",
+      "organization": "부산광역시",
+      "category": "문화관광",
+      "operation_name": "부산테마여행 국문 정보",
+      "request_count": 397,
+      "endpoint_url": "https://apis.data.go.kr/6260000/RecommendedService/getRecommendedKr",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056828",
+      "title": "한국마사회 기수 상세정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "기수 정보",
+      "request_count": 396,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API12_1/jockeyInfo_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057368",
+      "title": "농림수산식품교육문화정보원_팜 맵 조회 서비스",
+      "organization": "농림수산식품교육문화정보원",
+      "category": "농축수산",
+      "operation_name": "PNU 기반 팜 맵 상세조회",
+      "request_count": 396,
+      "endpoint_url": "https://apis.data.go.kr/B552895/getFarmmapService/getPnuBasedFarmmapInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15108092",
+      "title": "행정안전부_도로명별 주민등록 인구 및 세대현황",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "도로명별 주민등록 인구 및 세대현황 목록 조회",
+      "request_count": 396,
+      "endpoint_url": "https://apis.data.go.kr/1741000/rnPpltnHhStus/selectRnPpltnHhStus",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059592",
+      "title": "금융위원회_채권기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "채권기본정보조회",
+      "request_count": 394,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetBondIssuInfoService_V2/getBondBasiInfo_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15134045",
+      "title": "대한무역투자진흥공사_미국 글로벌 이슈 모니터링 정보",
+      "organization": "대한무역투자진흥공사",
+      "category": "재정금융",
+      "operation_name": "미국 글로벌 이슈 모니터링 정보 조회",
+      "request_count": 394,
+      "endpoint_url": "https://apis.data.go.kr/B410001/usaGlobalIssueMonitoring/getUsaGlobalIssueMonitoring",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15043421",
+      "title": "금융위원회_채권발행정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "발행자별발행종목현황조회",
+      "request_count": 393,
+      "endpoint_url": "https://apis.data.go.kr/1160100/GetBondTradInfoService_V2/getIssuIssuItemStat_V2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095045",
+      "title": "인천국제공항공사_버스정보",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "인천국제공항 버스 정보",
+      "request_count": 393,
+      "endpoint_url": "https://apis.data.go.kr/B551177/BusInformation/getBusInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056835",
+      "title": "식품의약품안전처_의약품 임상시험 정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "의약품 임상시험 정보조회",
+      "request_count": 392,
+      "endpoint_url": "https://apis.data.go.kr/1471000/MdcinClincTestInfoService02/getMdcinClincTestInfoList02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15063908",
+      "title": "식품의약품안전처_묶음의약품정보서비스",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "묶음의약품정보 조회",
+      "request_count": 392,
+      "endpoint_url": "https://apis.data.go.kr/1471000/DrbBundleInfoService02/getDrbBundleList02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15137093",
+      "title": "국토교통부_건축HUB_폐쇄말소대장정보 서비스",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "건축HUB_폐쇄말소대장 기본개요 조회",
+      "request_count": 392,
+      "endpoint_url": "https://apis.data.go.kr/1613000/ShtRgstHubService/getSrBasisOulnInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15041600",
+      "title": "한국산업인력공단_국가기술자격 종목 정보",
+      "organization": "한국산업인력공단",
+      "category": "교육",
+      "operation_name": "국가기술자격 종목 정보",
+      "request_count": 389,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryQualInfo/getList",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15059401",
+      "title": "한국교통안전공단_자동차종합정보 신규등록정보 서비스",
+      "organization": "한국교통안전공단",
+      "category": "교통물류",
+      "operation_name": "신규등록 통계조회",
+      "request_count": 389,
+      "endpoint_url": "https://apis.data.go.kr/B553881/newRegistlnfoService_02/getnewRegistlnfoService02",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15155058",
+      "title": "행정안전부_공중화장실정보 조회서비스",
+      "organization": "행정안전부",
+      "category": "환경기상",
+      "operation_name": "공중화장실정보 데이터 이력조회",
+      "request_count": 389,
+      "endpoint_url": "https://apis.data.go.kr/1741000/public_restroom_info_v2/history_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3064321",
+      "title": "병무청 병역판정 신체검사 정보",
+      "organization": "병무청",
+      "category": "통일외교안보",
+      "operation_name": "징병검사 수검자의 신장, 체중 등 신체정보 조회",
+      "request_count": 389,
+      "endpoint_url": "https://apis.data.go.kr/1300000/jBGSSCJeongBo2/getlist",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15094787",
+      "title": "금융위원회_서민금융상품기본정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "서민금융한눈에",
+      "request_count": 388,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetSmallLoanFinanceInstituteInfoService/getOrdinaryFinanceInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15111773",
+      "title": "식품의약품안전처_화장품 규제정보",
+      "organization": "식품의약품안전처",
+      "category": "식품건강",
+      "operation_name": "화장품 규제정보 조회",
+      "request_count": 388,
+      "endpoint_url": "https://apis.data.go.kr/1471000/CsmtcsReglMaterialInfoService/getCsmtcsReglMaterialInfoService",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001019",
+      "title": "부산교통공사_부산도시철도 운행 정보",
+      "organization": "부산교통공사",
+      "category": "교통물류",
+      "operation_name": "부산 도시철도 운행 정보",
+      "request_count": 386,
+      "endpoint_url": "http://data.humetro.busan.kr/voc/api/open_api_distance.tnn",
+      "host": "data.humetro.busan.kr"
+    },
+    {
+      "dataset_id": "15157612",
+      "title": "한국산업안전보건공단_물질안전보건자료 조회 서비스",
+      "organization": "한국산업안전보건공단",
+      "category": "재난안전",
+      "operation_name": "1. 화학제품과 회사에 관한 정보",
+      "request_count": 384,
+      "endpoint_url": "http://apis.data.go.kr/B552468/msdschem/getChemDetail01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15099767",
+      "title": "한국전력거래소_전력시장 발전설비 정보",
+      "organization": "한국전력거래소",
+      "category": "산업고용",
+      "operation_name": "전력시장 발전설비 정보 조회",
+      "request_count": 383,
+      "endpoint_url": "https://apis.data.go.kr/B552115/PowerMarketGenInfo/getPowerMarketGenInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15124865",
+      "title": "금융위원회_주식대차거래정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "﻿주식 대차거래내역",
+      "request_count": 383,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetCMStckLnbInfoService/getStckLnbDetail",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057256",
+      "title": "기상청_낙뢰분포도 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "낙뢰분포도조회",
+      "request_count": 379,
+      "endpoint_url": "https://apis.data.go.kr/1360000/LgtDistrbInfoService/getLgtDistrb",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15155090",
+      "title": "행정안전부_문화_관광숙박업 조회서비스",
+      "organization": "행정안전부",
+      "category": "문화관광",
+      "operation_name": "문화_관광숙박업 데이터 이력조회",
+      "request_count": 379,
+      "endpoint_url": "https://apis.data.go.kr/1741000/tourist_accommodations/history",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15034029",
+      "title": "부산광역시_구군 모범음식점 현황",
+      "organization": "부산광역시",
+      "category": "문화관광",
+      "operation_name": "모범음식점 현황 조회",
+      "request_count": 376,
+      "endpoint_url": "https://apis.data.go.kr/6260000/BusanTblFnrstrnStusService/getTblFnrstrnStusInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058222",
+      "title": "한국토지주택공사 청약센터 공지사항 목록 조회",
+      "organization": "한국토지주택공사",
+      "category": "국토관리",
+      "operation_name": "공지사항 목록 조회",
+      "request_count": 376,
+      "endpoint_url": "https://apis.data.go.kr/B552555/lhNoticeInfo1/getNoticeInfo1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15107316",
+      "title": "행정안전부_통계연보_지역별 자연재난 피해",
+      "organization": "행정안전부",
+      "category": "공공행정",
+      "operation_name": "지역별 자연재난 피해 통계 정보",
+      "request_count": 376,
+      "endpoint_url": "https://apis.data.go.kr/1741000/RegionalNaturalDisasterDamage/getRegionalNaturalDisasterDamage",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057323",
+      "title": "한국마사회 경주마 레이팅 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경주마 레이팅 정보",
+      "request_count": 374,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API77/raceHorseRating",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058591",
+      "title": "국토교통부_쇠퇴진단 등급(시군구/읍면동/집계구)",
+      "organization": "국토교통부",
+      "category": "국토관리",
+      "operation_name": "국토교통부_시군구 등급 조회",
+      "request_count": 371,
+      "endpoint_url": "https://apis.data.go.kr/1611000/DceDgnssGradeService/getGradeSigngu",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059244",
+      "title": "기상청_위성자료(경량화) 조회서비스",
+      "organization": "기상청",
+      "category": "과학기술",
+      "operation_name": "천리안위성2A호가시한반도조회",
+      "request_count": 371,
+      "endpoint_url": "https://apis.data.go.kr/1360000/WthrSatlitInfoService/getGk2aViAll",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15119524",
+      "title": "한국마사회_경마시행당일_경주결과종합",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "경마시행당일_경주결과종합",
+      "request_count": 371,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API299/Race_Result_total",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15038044",
+      "title": "한국환경공단_다중이용시설 실내공기질 자동측정망 실시간정보",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "다중이용시설 지점별 시간 측정데이터",
+      "request_count": 370,
+      "endpoint_url": "https://apis.data.go.kr/B552584/InairQualityMonitoringService01/getInairHourData01",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15075624",
+      "title": "한국환경공단_에어코리아_사용자 지원",
+      "organization": "한국환경공단",
+      "category": "환경기상",
+      "operation_name": "트래픽 정보 조회",
+      "request_count": 370,
+      "endpoint_url": "https://apis.data.go.kr/B552584/UserSportSvc/getSvckeyDalyStats",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057896",
+      "title": "한국마사회 경마 매출액 및 확정배당율",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "매출액 및 배당률 정보",
+      "request_count": 369,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API179_1/salesAndDividendRate_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15091895",
+      "title": "공정거래위원회_기업집단포털_대규모기업집단 소속회사 재무현황 정보 조회 서비스",
+      "organization": "공정거래위원회",
+      "category": "공공행정",
+      "operation_name": "대규모기업집단 소속회사 재무현황 정보 조회",
+      "request_count": 369,
+      "endpoint_url": "https://apis.data.go.kr/1130000/financeCompSttusList/financeCompSttusListApi",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058257",
+      "title": "한국도로교통공단_고속도로 구간별 도로위험지수",
+      "organization": "한국도로교통공단",
+      "category": "재난안전",
+      "operation_name": "고속도로구간별 도로위험도지수정보 Rest 조회",
+      "request_count": 368,
+      "endpoint_url": "https://apis.data.go.kr/B552061/roadDgdgrHighway/getRestRoadDgdgrHighway",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15058782",
+      "title": "한국마사회 일별훈련 상세정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "일일 훈련현황 정보",
+      "request_count": 367,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API18_1/dailyTraining_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15095072",
+      "title": "인천국제공항공사_항공사별 항공 통계 서비스",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "항공사 별 항공통계 - 운항편 전체",
+      "request_count": 367,
+      "endpoint_url": "https://apis.data.go.kr/B551177/AviationStatsByAirline/getTotalNumberOfFlight",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15098526",
+      "title": "국토교통부_(TAGO)_국내항공운항정보",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "공항 목록 조회",
+      "request_count": 366,
+      "endpoint_url": "https://apis.data.go.kr/1613000/DmstcFlightNvgInfo/GetArprtList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15017291",
+      "title": "국토안전관리원_노후화된 공공시설물현황",
+      "organization": "국토안전관리원",
+      "category": "재난안전",
+      "operation_name": "30년이상 노후화된 공공시설물현황",
+      "request_count": 365,
+      "endpoint_url": "https://apis.data.go.kr/B552016/OldFacilService/getFacil30YearsOldList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15126639",
+      "title": "행정안전부 한국지역정보개발원_(전국 통합데이터) 전국 공영자전거 실시간 정보",
+      "organization": "행정안전부 한국지역정보개발원",
+      "category": "교통물류",
+      "operation_name": "자치단체 공영자전거 대여소 정보",
+      "request_count": 365,
+      "endpoint_url": "https://apis.data.go.kr/B551982/pbdo_v2/inf_101_00010001_v2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057498",
+      "title": "한국마사회 출전마 체중 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "출전마 체중 정보",
+      "request_count": 364,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API25_1/entryHorseWeightInfo_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15074800",
+      "title": "산림청_산사태예측정보",
+      "organization": "산림청",
+      "category": "농축수산",
+      "operation_name": "예측정보 목록 조회",
+      "request_count": 364,
+      "endpoint_url": "https://apis.data.go.kr/1400000/predictionInfoService/predictionInfoList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15100521",
+      "title": "한국에너지공단_건축물 에너지 효율등급 정보",
+      "organization": "한국에너지공단",
+      "category": "산업고용",
+      "operation_name": "건축물 에너지효율등급 정보",
+      "request_count": 364,
+      "endpoint_url": "https://apis.data.go.kr/B553530/BEEC/BEEC_01_LIST",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15040586",
+      "title": "중앙선거관리위원회_사전투표 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "사전투표결과",
+      "request_count": 363,
+      "endpoint_url": "https://apis.data.go.kr/9760000/ErVotingSttusInfoInqireService/getErVotingSttusInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056499",
+      "title": "한국마사회 경주계획표",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "전국 경마공원 경주계획표",
+      "request_count": 363,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API72_2/racePlan_2",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15040588",
+      "title": "중앙선거관리위원회_정당정책 정보",
+      "organization": "중앙선거관리위원회",
+      "category": "공공행정",
+      "operation_name": "정당정책",
+      "request_count": 361,
+      "endpoint_url": "https://apis.data.go.kr/9760000/PartyPlcInfoInqireService/getPartyPlcInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15048854",
+      "title": "기후에너지환경부 국립환경과학원_먹는샘물 수질검사결과 정보",
+      "organization": "기후에너지환경부 국립환경과학원",
+      "category": "환경기상",
+      "operation_name": "유통제품수거 수질검사결과",
+      "request_count": 361,
+      "endpoint_url": "https://apis.data.go.kr/1480523/Dwqualityservice/getDrinkWaterTKAWY",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3033869",
+      "title": "질병관리청_임상연구 DB",
+      "organization": "질병관리청",
+      "category": "보건의료",
+      "operation_name": "임상연구정보 목록 조회",
+      "request_count": 361,
+      "endpoint_url": "https://apis.data.go.kr/1352159/crisinfodataview/list",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15001674",
+      "title": "건강보험심사평가원_특수진료병원정보서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "소아야간진료",
+      "request_count": 359,
+      "endpoint_url": "https://apis.data.go.kr/B551182/spclMdlrtHospInfoService1/getChildNightMdlrtList1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15157901",
+      "title": "관세청_수입 주요품목별 10일  단위 잠정치 통계",
+      "organization": "관세청",
+      "category": "재정금융",
+      "operation_name": "수입 주요품목별 10일 단위 잠정치 통계 조회",
+      "request_count": 359,
+      "endpoint_url": "https://apis.data.go.kr/1220000/prlstMmUtPrviImpAcrs/getPrlstMmUtPrviImpAcrs",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "3057770",
+      "title": "울산광역시 교통정보",
+      "organization": "울산광역시",
+      "category": "교통물류",
+      "operation_name": "AVNI통행패턴(동별)",
+      "request_count": 355,
+      "endpoint_url": "http://openapi.its.ulsan.kr/UlsanAPI/AvniPattern.xo",
+      "host": "openapi.its.ulsan.kr"
+    },
+    {
+      "dataset_id": "15076407",
+      "title": "국토교통부_한국건설기술연구원 상시/수시 교통량 정보조회서비스",
+      "organization": "국토교통부",
+      "category": "교통물류",
+      "operation_name": "교통량 측정 지점 조회",
+      "request_count": 354,
+      "endpoint_url": "https://apis.data.go.kr/1613000/KictTms/spotlist",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15128648",
+      "title": "국민권익위원회_민원빅데이터_분석정보_API_2024",
+      "organization": "국민권익위원회",
+      "category": "공공행정",
+      "operation_name": "키워드 기반 민원 발생지별 정보",
+      "request_count": 354,
+      "endpoint_url": "https://apis.data.go.kr/1140100/minAnalsInfoView7/minPttnStstAddrInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15148225",
+      "title": "인천국제공항공사_출국장 혼잡도 조회",
+      "organization": "인천국제공항공사",
+      "category": "교통물류",
+      "operation_name": "출국장 혼잡도",
+      "request_count": 353,
+      "endpoint_url": "https://apis.data.go.kr/B551177/statusOfDepartureCongestion/getDepartureCongestion",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15047817",
+      "title": "중소기업은행_월평균&연평균 환율 정보",
+      "organization": "중소기업은행",
+      "category": "재정금융",
+      "operation_name": "중소기업은행 월평균 연평균 환율 정보",
+      "request_count": 348,
+      "endpoint_url": "https://apis.data.go.kr/B190021/mmavXrtInfoInq/getmmavXrtInfoInq",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15059653",
+      "title": "건강보험심사평가원_의료영상진료정보조회서비스",
+      "organization": "건강보험심사평가원",
+      "category": "보건의료",
+      "operation_name": "의원영상진료정보목록조회",
+      "request_count": 347,
+      "endpoint_url": "https://apis.data.go.kr/B551182/medImgInfoService/getMedImgList",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056591",
+      "title": "한국마사회 기수 성적 정보",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "기수 성적 정보",
+      "request_count": 345,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API11_1/jockeyResult_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15056670",
+      "title": "농림수산식품교육문화정보원_팜맵기반 병해충발생 조회 서비스",
+      "organization": "농림수산식품교육문화정보원",
+      "category": "농축수산",
+      "operation_name": "PNU기반 년단위 병해충발생 상세조회",
+      "request_count": 345,
+      "endpoint_url": "https://apis.data.go.kr/B552895/rest/farmmap/getFarmmapDbyhsService/getFarmmapDbyhsService/getPnuBasedYearDbyhsInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15075912",
+      "title": "한국에너지공단_에너지사용 및 온실가스배출량 통계-산업부문",
+      "organization": "한국에너지공단",
+      "category": "산업고용",
+      "operation_name": "공정별 세분화 통계 Rest 조회",
+      "request_count": 345,
+      "endpoint_url": "https://apis.data.go.kr/B553530/GHG_LIST_01/GHG_LIST_01_07_VIEW",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15143803",
+      "title": "한국마사회_AI학습용_경주결과",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "AI학습용_경주결과내역조회",
+      "request_count": 345,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API155/raceResult",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15057859",
+      "title": "한국마사회 마필 구간별 경주기록",
+      "organization": "한국마사회",
+      "category": "농축수산",
+      "operation_name": "마필구간별최고/최저/평균기록",
+      "request_count": 344,
+      "endpoint_url": "https://apis.data.go.kr/B551015/API37_1/sectionRecord_1",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15061307",
+      "title": "금융위원회_금융통계손해보험정보",
+      "organization": "금융위원회",
+      "category": "재정금융",
+      "operation_name": "손해보험일반현황조회",
+      "request_count": 344,
+      "endpoint_url": "https://apis.data.go.kr/1160100/service/GetNonlInsuCompInfoService/getNonlInsuCompGeneInfo",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15084296",
+      "title": "질병관리청_예방접종(대상 감염병 관련) 정보",
+      "organization": "질병관리청",
+      "category": "보건의료",
+      "operation_name": "예방접종 대상 감염병 기준 목록 조회",
+      "request_count": 343,
+      "endpoint_url": "https://apis.data.go.kr/1790387/vcninfo/getCondVcnCd",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15000863",
+      "title": "대전광역시 문화관광(모범음식점)",
+      "organization": "대전광역시",
+      "category": "문화관광",
+      "operation_name": "문화시설 식당 상세 정보를 조회",
+      "request_count": 190,
+      "endpoint_url": "https://apis.data.go.kr/6300000/openapi2022/restrnt/getrestrnt",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15029006",
+      "title": "한국산업인력공단_국가기술자격 대학별 학과 데이터",
+      "organization": "한국산업인력공단",
+      "category": "교육",
+      "operation_name": "대학별 학과정보 조회",
+      "request_count": 170,
+      "endpoint_url": "http://openapi.q-net.or.kr/api/service/rest/InquiryUnivUdeptSVC/getList",
+      "host": "openapi.q-net.or.kr"
+    },
+    {
+      "dataset_id": "15001839",
+      "title": "한국사회보장정보원_자원정보서비스 현황",
+      "organization": "한국사회보장정보원",
+      "category": "사회복지",
+      "operation_name": "민간 자원별 제공서비스 정보 조회",
+      "request_count": 121,
+      "endpoint_url": "http://apis.data.go.kr/B554287/resrceInfoInqireService/getPrvateResrcByProvdServiceInfoInqire",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15158559",
+      "title": "서울시설공단_버스 공영 차고지 현황_GW",
+      "organization": "서울시설공단",
+      "category": "공공행정",
+      "operation_name": "버스 차고지 현황 정보",
+      "request_count": 22,
+      "endpoint_url": "https://apis.data.go.kr/B553774/Publicgarage/getPublicgarageQry",
+      "host": "apis.data.go.kr"
+    },
+    {
+      "dataset_id": "15158782",
+      "title": "한국원자력환경공단_방사성폐기물처분장 기상데이터_정보_GW",
+      "organization": "한국원자력환경공단",
+      "category": "산업고용",
+      "operation_name": "주변지역 기상정보 실시간 데이터 조회",
+      "request_count": 21,
+      "endpoint_url": "https://apis.data.go.kr/B553023/weatherMoniterSvc/getWeatherMoniterDataList",
+      "host": "apis.data.go.kr"
+    }
+  ]
+}
