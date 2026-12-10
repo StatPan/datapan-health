@@ -115,7 +115,7 @@ class RuntimeBuildReceiptTest(unittest.TestCase):
             'Verify local OCI identity and write build-only evidence',
             'Preserve verified build before registry access',
             'Log in to GHCR with workflow-scoped authority',
-            'Publish the exact runtime target once',
+            'Publish the verified OCI archive without rebuilding',
             'Verify promoted digest and runtime identity', 'Write secret-free release receipt',
             'Upload release evidence')]
         self.assertEqual(positions, sorted(positions))
