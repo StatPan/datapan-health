@@ -126,6 +126,7 @@ class RuntimeBuildReceiptTest(unittest.TestCase):
         self.assertNotIn('runtime-release-receipt.json', step)
         self.assertIn('if-no-files-found: error', step)
         self.assertIn('retention-days: 30', step)
+        self.assertIn('{{index .Config.Labels "org.opencontainers.image.revision"}}', workflow)
 
 
 if __name__ == '__main__':

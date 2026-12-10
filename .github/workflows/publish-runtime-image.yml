@@ -147,7 +147,7 @@ jobs:
           image="$IMAGE@$registry_digest"
           docker pull --platform linux/arm64 "$image"
           test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
-          test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$image")" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$SOURCE_SHA"
           ./scripts/verify-runtime-dependencies.sh "$image"
           printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
 
