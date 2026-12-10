@@ -97,33 +97,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Install OCI registry copy tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
       - name: Refuse a conflicting immutable source marker
         id: existing
         shell: bash
         run: |
           set -euo pipefail
           marker="$IMAGE:sha-$SOURCE_SHA"
-          if digest="$(docker buildx imagetools inspect "$marker" --format '{{.Digest}}' 2>/dev/null)"; then
+          if digest="$(skopeo inspect --authfile "$HOME/.docker/config.json" --format '{{.Digest}}' "docker://$marker" 2>/dev/null)"; then
             test "$digest" = "$local_runtime_digest"
             printf 'publish=false\nimage_digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           else
             printf 'publish=true\n' >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish the exact runtime target once
+      - name: Publish the verified OCI archive without rebuilding
         id: build
         if: steps.existing.outputs.publish == 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          target: runtime
-          platforms: linux/arm64
-          push: true
-          provenance: false
-          build-args: |
-            VCS_REF=${{ inputs.source_sha }}
-            CREATED=${{ env.SOURCE_CREATED }}
-          tags: ${{ env.IMAGE }}:sha-${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          skopeo copy --all --preserve-digests --authfile "$HOME/.docker/config.json" \
+            "oci-archive:dist/images/runtime.oci.tar" "docker://$IMAGE:sha-$SOURCE_SHA"
+          digest="$(skopeo inspect --authfile "$HOME/.docker/config.json" --format '{{.Digest}}' "docker://$IMAGE:sha-$SOURCE_SHA")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$digest" = "$local_runtime_digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
       - name: Verify promoted digest and runtime identity
         id: promoted
@@ -137,7 +142,9 @@ jobs:
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           test "$digest" = "$local_runtime_digest"
-          image="$IMAGE@$digest"
+          registry_digest="$(skopeo inspect --authfile "$HOME/.docker/config.json" --format '{{.Digest}}' "docker://$IMAGE@$digest")"
+          test "$registry_digest" = "$digest"
+          image="$IMAGE@$registry_digest"
           docker pull --platform linux/arm64 "$image"
           test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
           test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$image")" = "$SOURCE_SHA"
