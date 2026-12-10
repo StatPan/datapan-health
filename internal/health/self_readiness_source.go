@@ -174,7 +174,7 @@ func (s *SchedulerHealthSelfReadinessSource) validReport(report schedulerReadine
 		heartbeat := time.Duration(configured.HeartbeatMinutes) * time.Minute
 		switch canary.State {
 		case "ready":
-			if canary.Reason != "delivered" || canary.LastDelivered == nil || now.Sub(*canary.LastDelivered) > heartbeat || canary.LastAccepted == nil || canary.OriginalObservedAt == nil || now.Sub(*canary.OriginalObservedAt) > receiptMaxAge+receiptClockSkew {
+			if canary.Reason != "delivered" || canary.LastDelivered == nil || now.Sub(*canary.LastDelivered) > heartbeat || canary.LastAccepted == nil || canary.OriginalObservedAt == nil || canary.LastAccepted.Sub(*canary.OriginalObservedAt) > receiptMaxAge+receiptClockSkew || now.Sub(*canary.OriginalObservedAt) > heartbeat+receiptMaxAge+receiptClockSkew {
 				return false
 			}
 		case "startup":
