@@ -176,6 +176,11 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=500)
     parser.add_argument("--verify-live", action="store_true", help="Pre-verify live endpoints and exclude stale/migrated Registry URLs")
     parser.add_argument("--drift-out", type=Path, default=None, help="Optional JSON report of excluded stale Registry URLs")
+    parser.add_argument(
+        "--registry-snapshot-date",
+        default="",
+        help="ISO-8601 UTC timestamp of canonical registry snapshot (defaults to registry file mtime UTC)",
+    )
     args = parser.parse_args()
 
     raw_bytes = args.registry.read_bytes()
@@ -240,9 +245,15 @@ def main() -> int:
 
     selected.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
 
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    snapshot_date = args.registry_snapshot_date.strip()
+    if not snapshot_date:
+        snapshot_date = datetime.fromtimestamp(args.registry.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     doc = {
         "schema_version": "datapan.health-liveness-targets.v1",
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at": now_utc,
+        "registry_snapshot_date": snapshot_date,
         "source_registry_sha256": registry_sha256,
         "total_rest_datasets_in_registry": total_rest,
         "targets": selected,

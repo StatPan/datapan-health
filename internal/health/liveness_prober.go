@@ -23,6 +23,7 @@ import (
 const (
 	LivenessTargetsSchemaVersion  = "datapan.health-liveness-targets.v1"
 	LivenessSnapshotSchemaVersion = "datapan.health-liveness.v1"
+	LivenessProberVersion         = "liveness-prober/v1.1"
 
 	LivenessStatusOperational = "operational"
 	LivenessStatusSpecBroken  = "spec_broken"
@@ -39,6 +40,7 @@ const (
 type LivenessTargetsDocument struct {
 	SchemaVersion               string           `json:"schema_version"`
 	GeneratedAt                 string           `json:"generated_at"`
+	RegistrySnapshotDate        string           `json:"registry_snapshot_date,omitempty"`
 	SourceRegistrySHA256        string           `json:"source_registry_sha256"`
 	TotalRestDatasetsInRegistry int              `json:"total_rest_datasets_in_registry"`
 	Targets                     []LivenessTarget `json:"targets"`
@@ -95,11 +97,13 @@ type LivenessSummary struct {
 }
 
 type LivenessSnapshot struct {
-	SchemaVersion string          `json:"schema_version"`
-	GeneratedAt   string          `json:"generated_at"`
-	SweepDuration int             `json:"sweep_duration_ms"`
-	Summary       LivenessSummary `json:"summary"`
-	Entries       []LivenessEntry `json:"entries"`
+	SchemaVersion        string          `json:"schema_version"`
+	ProberVersion        string          `json:"prober_version"`
+	RegistrySnapshotDate string          `json:"registry_snapshot_date,omitempty"`
+	GeneratedAt          string          `json:"generated_at"`
+	SweepDuration        int             `json:"sweep_duration_ms"`
+	Summary              LivenessSummary `json:"summary"`
+	Entries              []LivenessEntry `json:"entries"`
 }
 
 type LivenessSnapshotSource interface {
@@ -584,7 +588,13 @@ func (p *LivenessProber) RunSweep(ctx context.Context, targetsDoc LivenessTarget
 		}
 	}
 
-	return BuildLivenessSnapshot(results, targetsDoc.TotalRestDatasetsInRegistry, int(time.Since(start).Milliseconds()), time.Now().UTC())
+	snap := BuildLivenessSnapshot(results, targetsDoc.TotalRestDatasetsInRegistry, int(time.Since(start).Milliseconds()), time.Now().UTC())
+	snapDate := strings.TrimSpace(targetsDoc.RegistrySnapshotDate)
+	if snapDate == "" {
+		snapDate = strings.TrimSpace(targetsDoc.GeneratedAt)
+	}
+	snap.RegistrySnapshotDate = snapDate
+	return snap
 }
 
 func buildLivenessEntry(target LivenessTarget, history []LivenessHistoryPoint) LivenessEntry {
@@ -679,6 +689,7 @@ func BuildLivenessSnapshot(entries []LivenessEntry, totalRestCatalog int, sweepD
 
 	return LivenessSnapshot{
 		SchemaVersion: LivenessSnapshotSchemaVersion,
+		ProberVersion: LivenessProberVersion,
 		GeneratedAt:   generatedAt.UTC().Format(time.RFC3339),
 		SweepDuration: sweepDurationMS,
 		Summary:       summary,

@@ -116,6 +116,8 @@ func TestLivenessProberSweepAndAtomicPersistence(t *testing.T) {
 
 	targets := LivenessTargetsDocument{
 		SchemaVersion:               LivenessTargetsSchemaVersion,
+		GeneratedAt:                 "2026-12-11T06:00:00Z",
+		RegistrySnapshotDate:        "2026-12-11T05:50:00Z",
 		TotalRestDatasetsInRegistry: 7311,
 		Targets: []LivenessTarget{
 			{DatasetID: "15084084", Title: "기상청 단기예보", Organization: "기상청", RequestCount: 70680, EndpointURL: srv.URL + "/ok", Host: "example-ok.kr"},
@@ -136,6 +138,15 @@ func TestLivenessProberSweepAndAtomicPersistence(t *testing.T) {
 	if snap1.Summary.TotalMonitored != 3 || snap1.Summary.Operational != 1 || snap1.Summary.SpecBroken != 1 || snap1.Summary.Degraded != 1 {
 		t.Fatalf("unexpected sweep1 summary: %+v", snap1.Summary)
 	}
+	if snap1.ProberVersion != LivenessProberVersion {
+		t.Fatalf("expected prober_version=%q, got %q", LivenessProberVersion, snap1.ProberVersion)
+	}
+	if snap1.RegistrySnapshotDate != "2026-12-11T05:50:00Z" {
+		t.Fatalf("expected registry_snapshot_date=%q, got %q", "2026-12-11T05:50:00Z", snap1.RegistrySnapshotDate)
+	}
+	if _, err := time.Parse(time.RFC3339, snap1.RegistrySnapshotDate); err != nil {
+		t.Fatalf("registry_snapshot_date not RFC3339: %v", err)
+	}
 
 	// Second sweep appends history and updates rolling metrics
 	snap2 := prober.RunSweep(context.Background(), targets, &snap1)
@@ -155,7 +166,7 @@ func TestLivenessProberSweepAndAtomicPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FileLivenessSource.Snapshot failed: %v", err)
 	}
-	if loaded.Summary.TotalMonitored != 3 || loaded.Entries[0].DatasetID != "15084084" {
-		t.Fatalf("loaded snapshot mismatch: %+v", loaded.Summary)
+	if loaded.Summary.TotalMonitored != 3 || loaded.Entries[0].DatasetID != "15084084" || loaded.ProberVersion != LivenessProberVersion || loaded.RegistrySnapshotDate != "2026-12-11T05:50:00Z" {
+		t.Fatalf("loaded snapshot mismatch: %+v (prober=%q snap_date=%q)", loaded.Summary, loaded.ProberVersion, loaded.RegistrySnapshotDate)
 	}
 }
