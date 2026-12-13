@@ -24,6 +24,7 @@ const (
 	LivenessTargetsSchemaVersion  = "datapan.health-liveness-targets.v1"
 	LivenessSnapshotSchemaVersion = "datapan.health-liveness.v1"
 	LivenessProberVersion         = "liveness-prober/v1.1"
+	MinLivenessHostGap            = time.Second
 
 	LivenessStatusOperational = "operational"
 	LivenessStatusSpecBroken  = "spec_broken"
@@ -203,7 +204,14 @@ func ValidateLivenessEndpointURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("endpoint URL must not contain userinfo")
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := livenessDestinationHost(u)
+	// Require the ASCII spelling so the transport's IDNA conversion cannot
+	// send two differently keyed names to the same destination.
+	for _, c := range u.Hostname() {
+		if c <= ' ' || c >= 127 || c == '%' {
+			return nil, errors.New("endpoint host must use an ASCII hostname or IP")
+		}
+	}
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || !strings.Contains(host, ".") {
 		return nil, errors.New("endpoint host must be a public domain")
 	}
@@ -217,6 +225,14 @@ func ValidateLivenessEndpointURL(raw string) (*url.URL, error) {
 		}
 	}
 	return u, nil
+}
+
+func livenessDestinationHost(u *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return host
 }
 
 func LoadLivenessTargets(path string) (LivenessTargetsDocument, error) {
@@ -336,52 +352,120 @@ func ClassifyLivenessResponse(httpStatus int, body string, reqErr error) (status
 }
 
 type hostPacer struct {
-	mu          sync.Mutex
-	nextAllowed map[string]time.Time
-	gatewayGap  time.Duration
-	defaultGap  time.Duration
+	mu         sync.Mutex
+	hosts      map[string]*livenessHostGate
+	gatewayGap time.Duration
+	defaultGap time.Duration
+}
+
+type livenessHostGate struct {
+	busy        chan struct{}
+	nextAllowed time.Time // protected by ownership of busy
 }
 
 func newHostPacer(gatewayGap, defaultGap time.Duration) *hostPacer {
-	if gatewayGap <= 0 {
-		gatewayGap = 250 * time.Millisecond
-	}
-	if defaultGap <= 0 {
-		defaultGap = 800 * time.Millisecond
-	}
 	return &hostPacer{
-		nextAllowed: make(map[string]time.Time),
-		gatewayGap:  gatewayGap,
-		defaultGap:  defaultGap,
+		hosts:      make(map[string]*livenessHostGate),
+		gatewayGap: max(gatewayGap, MinLivenessHostGap),
+		defaultGap: max(defaultGap, MinLivenessHostGap),
 	}
 }
 
-func (p *hostPacer) wait(ctx context.Context, host string) error {
+// acquire holds a host through response headers or error. Starting the gap
+// then prevents bursts even if dialing or TLS delayed the request on the wire.
+// Waiting callers don't reserve future slots.
+func (p *hostPacer) acquire(ctx context.Context, host string) (func(), error) {
 	gap := p.defaultGap
 	if host == "apis.data.go.kr" {
 		gap = p.gatewayGap
 	}
 	p.mu.Lock()
-	now := time.Now()
-	slot := p.nextAllowed[host]
-	if slot.Before(now) {
-		slot = now
+	gate := p.hosts[host]
+	if gate == nil {
+		gate = &livenessHostGate{busy: make(chan struct{}, 1)}
+		p.hosts[host] = gate
 	}
-	p.nextAllowed[host] = slot.Add(gap)
-	delay := slot.Sub(now)
 	p.mu.Unlock()
 
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+		return nil, ctx.Err()
+	case gate.busy <- struct{}{}:
 	}
+	if delay := time.Until(gate.nextAllowed); delay > 0 && ctx.Err() == nil {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		<-gate.busy
+		return nil, err
+	}
+	return func() {
+		gate.nextAllowed = time.Now().Add(gap)
+		<-gate.busy
+	}, nil
+}
+
+// livenessRequestTransport is scoped to one Client.Do, including its redirect
+// hops. Pacing never spends the shared network timeout or measured latency.
+type livenessRequestTransport struct {
+	base            http.RoundTripper
+	pacer           *hostPacer
+	timeout         time.Duration
+	elapsed         time.Duration
+	attemptStarted  time.Time
+	pacingCancelled bool
+}
+
+func (t *livenessRequestTransport) networkElapsed() time.Duration {
+	if t.attemptStarted.IsZero() {
+		return t.elapsed
+	}
+	return t.elapsed + time.Since(t.attemptStarted)
+}
+
+func (t *livenessRequestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.elapsed = t.networkElapsed() // includes any previous redirect body drain
+	t.attemptStarted = time.Time{}
+	u, err := ValidateLivenessEndpointURL(req.URL.String())
+	if err != nil {
+		return nil, err
+	}
+	remaining := t.timeout - t.elapsed
+	if remaining <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	release, err := t.pacer.acquire(req.Context(), livenessDestinationHost(u))
+	if err != nil {
+		t.pacingCancelled = true
+		return nil, err
+	}
+	defer release()
+
+	t.attemptStarted = time.Now()
+	ctx, cancel := context.WithTimeout(req.Context(), remaining)
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil || resp == nil || resp.Body == nil {
+		cancel()
+	} else {
+		// The deadline must also cover reading the response body.
+		resp.Body = livenessResponseBody{ReadCloser: resp.Body, cancel: cancel}
+	}
+	return resp, err
+}
+
+type livenessResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b livenessResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 type LivenessProberConfig struct {
@@ -406,8 +490,7 @@ func NewSSRFProtectedHTTPClient(timeout time.Duration) *http.Client {
 		timeout = 6 * time.Second
 	}
 	dialer := &net.Dialer{
-		Timeout:   4 * time.Second,
-		KeepAlive: 30 * time.Second,
+		Timeout: 4 * time.Second,
 		Control: func(network, address string, c syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
@@ -420,14 +503,15 @@ func NewSSRFProtectedHTTPClient(timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	// Fresh HTTP/1 connections prevent transparent replays beneath the gate.
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       30 * time.Second,
+		DisableKeepAlives:     true,
 		TLSHandshakeTimeout:   4 * time.Second,
 		ResponseHeaderTimeout: timeout,
-		ForceAttemptHTTP2:     false,
+		Protocols:             protocols,
 	}
 	return &http.Client{
 		Transport: transport,
@@ -460,12 +544,22 @@ func NewLivenessProber(cfg LivenessProberConfig) *LivenessProber {
 	if client == nil {
 		client = NewSSRFProtectedHTTPClient(timeout)
 	}
+	// Client.Timeout would count redirect pacing. Enforce the timeout inside
+	// the paced transport instead, without mutating the test client.
+	clientCopy := *client
+	if client.Timeout > 0 {
+		timeout = min(timeout, client.Timeout)
+	}
+	clientCopy.Timeout = 0
+	if clientCopy.Transport == nil {
+		clientCopy.Transport = NewSSRFProtectedHTTPClient(timeout).Transport
+	}
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
 		ua = "DatapanHealth/1.0 (+https://status.statpan.com/datapan/)"
 	}
 	return &LivenessProber{
-		client:  client,
+		client:  &clientCopy,
 		workers: workers,
 		timeout: timeout,
 		pacer:   newHostPacer(cfg.GatewayGap, cfg.PerHostGap),
@@ -474,18 +568,7 @@ func NewLivenessProber(cfg LivenessProberConfig) *LivenessProber {
 }
 
 func (p *LivenessProber) probeOne(ctx context.Context, target LivenessTarget) LivenessHistoryPoint {
-	if err := p.pacer.wait(ctx, target.Host); err != nil {
-		return LivenessHistoryPoint{
-			CheckedAt: time.Now().UTC().Format(time.RFC3339),
-			Status:    LivenessStatusDegraded,
-			Reason:    "CANCELLED",
-		}
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-
-	t0 := time.Now()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.EndpointURL, nil)
+	u, err := ValidateLivenessEndpointURL(target.EndpointURL)
 	if err != nil {
 		return LivenessHistoryPoint{
 			CheckedAt: time.Now().UTC().Format(time.RFC3339),
@@ -493,18 +576,22 @@ func (p *LivenessProber) probeOne(ctx context.Context, target LivenessTarget) Li
 			Reason:    "BAD_REQUEST",
 		}
 	}
+	req := (&http.Request{Method: http.MethodGet, URL: u, Header: make(http.Header)}).WithContext(ctx)
 	req.Header.Set("User-Agent", p.ua)
 	req.Header.Set("Accept", "application/xml, application/json, text/xml, */*;q=0.5")
 
-	resp, reqErr := p.client.Do(req)
-	latencyMS := int(time.Since(t0).Milliseconds())
-	if latencyMS < 0 {
-		latencyMS = 0
-	}
+	client := *p.client
+	transport := &livenessRequestTransport{base: client.Transport, pacer: p.pacer, timeout: p.timeout}
+	client.Transport = transport
+	resp, reqErr := client.Do(req)
+	latencyMS := int(transport.networkElapsed().Milliseconds())
 	checkedAt := time.Now().UTC().Format(time.RFC3339)
 
 	if reqErr != nil {
 		status, reason := ClassifyLivenessResponse(0, "", reqErr)
+		if transport.pacingCancelled {
+			reason = "CANCELLED"
+		}
 		return LivenessHistoryPoint{
 			CheckedAt:  checkedAt,
 			Status:     status,

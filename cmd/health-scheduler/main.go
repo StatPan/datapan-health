@@ -117,8 +117,8 @@ func main() {
 		prober := health.NewLivenessProber(health.LivenessProberConfig{
 			Workers:        6,
 			RequestTimeout: 6 * time.Second,
-			GatewayGap:     250 * time.Millisecond,
-			PerHostGap:     600 * time.Millisecond,
+			GatewayGap:     health.MinLivenessHostGap,
+			PerHostGap:     health.MinLivenessHostGap,
 		})
 		go func() {
 			runSweep := func() {
