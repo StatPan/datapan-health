@@ -106,6 +106,8 @@ Gatus live state와 UI history는 PostgreSQL에만 둡니다. Production은 `sta
 
 Hugging Face Dataset은 선택적 장기 archive만 담당합니다. 향후 별도 batch worker가 로컬 redacted receipt를 시간/일 단위로 모아 commit할 수 있지만, 요청 경로에서 commit하지 않고 heartbeat나 live 상태 판단에 사용하지 않습니다. HF 장애가 Gatus push를 막아서는 안 되며 transactional database로 취급하지 않습니다.
 
+스케줄러 canary 10종의 오프라인 집계는 [24시간 로컬 receipt 조회](docs/canary-window.md)를 참고하세요. 이 집계는 전체 관측 범위나 현재 가용성을 보장하지 않습니다.
+
 ## Long-term Parquet archive
 
 `health-archive` is a separate batch command, not part of `health-runner` or the Compose live-status path. It accepts local, redacted receipt JSONL and writes deterministic UTC partitions for ZSTD-compressed `observations`, `incidents`, `daily_rollups`, and `services`. A checkpoint makes re-runs and interrupted local batches idempotent; monthly compaction is verified with DuckDB before it replaces a completed monthly file.
