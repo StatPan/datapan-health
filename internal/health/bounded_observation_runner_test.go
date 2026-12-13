@@ -455,3 +455,27 @@ func testObservationPlans() []ObservationShardPlan {
 	}
 	return plans
 }
+
+func TestBoundedObservationRunnerSerialPacingAndCancellation(t *testing.T) {
+	runner := testBoundedObservationRunner(t, observationCommand(t, "true"))
+	runner.InterShardDelay = 30 * time.Millisecond
+	if _, err := runner.Run(context.Background(), "health-run-illegal-pacing", testObservationPlans()); err == nil {
+		t.Fatal("pacing was accepted with parallel workers")
+	}
+	runner.MaxParallel = 1
+	started := time.Now()
+	if _, err := runner.Run(context.Background(), "health-run-serial-pacing", testObservationPlans()); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < 7*runner.InterShardDelay {
+		t.Fatalf("one or more inter-shard delays were skipped: %s", elapsed)
+	}
+
+	runner.InterShardDelay = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	observed, err := runner.Run(ctx, "health-run-cancel-pacing", testObservationPlans())
+	if err != nil || observed.Aggregate.Completeness != "partial" || observed.Shards[1].ReceiptAvailable {
+		t.Fatalf("cancellation during pacing did not prevent later work: %v", err)
+	}
+}
