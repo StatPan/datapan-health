@@ -69,7 +69,7 @@ schedule-coverage:
 schedule-coverage-doctor: schedule-coverage
 	go run ./cmd/health-public -doctor -schedule-coverage-state out/schedule-coverage-state.json -schedule-coverage-reference-at 2026-07-23T00:00:00Z > out/schedule-coverage-doctor.json
 
-# Explicit synthetic source-QA fixture: 12,662 pinned Gov metadata identities
+# Explicit synthetic source-QA fixture: 12,941 pinned Gov metadata identities
 # plus four explicit partial-provider fixture identities. This is not a claim
 # to enumerate the whole Registry population; it never contacts providers.
 # The 55-minute Go test bound contains a measured 45-minute controller budget;
@@ -99,10 +99,11 @@ operation-plan-actual-cli-smoke:
 # Reproduces one retained ambiguous identity in a fresh fixture and durable
 # state. It checks the exact historical plan and CLI hashes without editing or
 # retrying the retained full-run state. Set HISTORICAL_FIXTURE to that private
-# mode-0700 source-QA fixture directory.
+# mode-0700 source-QA fixture directory and use the original Health pin.
 operation-plan-actual-cli-repro:
 	test -n "$(HISTORICAL_FIXTURE)" || (echo 'set HISTORICAL_FIXTURE to the retained private source-QA fixture directory' >&2; exit 2)
-	HEALTH_OPERATION_ACTUAL_CLI_MODE=repro HEALTH_OPERATION_ACTUAL_CLI_HISTORICAL_FIXTURE="$(HISTORICAL_FIXTURE)" go test ./internal/health -run '^TestOperationPlanActualCLIProviderGatusIntegration$$' -count=1 -timeout=20m -v
+	test -n "$(HISTORICAL_HEALTH_WORKTREE)" && test "$$(git -C "$(HISTORICAL_HEALTH_WORKTREE)" rev-parse HEAD)" = b815ce35322c1806c1454d512c3d383a2d3bf231 && test -z "$$(git -C "$(HISTORICAL_HEALTH_WORKTREE)" status --porcelain)" || (echo 'set HISTORICAL_HEALTH_WORKTREE to a clean checkout of b815ce35322c1806c1454d512c3d383a2d3bf231' >&2; exit 2)
+	$(MAKE) -C "$(HISTORICAL_HEALTH_WORKTREE)" operation-plan-actual-cli-repro HISTORICAL_FIXTURE="$(HISTORICAL_FIXTURE)"
 
 # Runs a bounded 1,024-task diagnostic through the production worker path.
 # Its aggregate errors are diagnostic only and do not establish fleet readiness.

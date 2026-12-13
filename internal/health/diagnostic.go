@@ -24,8 +24,8 @@ const (
 	AcceptedDiagnosticSchemaSHA256       = "da254b40947462347fcda90fdd7686b6632c76943b438f2046a28f079f33e403"
 	AcceptedDiagnosticMappingSHA256      = "da55d52d2ee1f197969ac63a1d5ab5b98e3b88fd65f90d6a48800d2e3c522d33"
 	AcceptedDiagnosticConsumerSHA256     = "e831df46e50107c116132f423525af5b1ea8c9743c014956a2fc3732077db70c"
-	AcceptedDiagnosticTestManifestSHA256 = "ddad89eb4b32f4994093fb705cf6c6473ffe1887e5939c42872435e31c3382ab"
-	AcceptedHealthProbeCatalogSHA256     = "0503ddd9c93c31781c7920ccccdaf55aa5f3ed7e8061cb7dd16f0d8eb95611d2"
+	AcceptedDiagnosticTestManifestSHA256 = "0987b3cb7e9136fa067cef64bec6b5cc3ae4bf2f5bf2694e476bc86dbdc2d56f"
+	AcceptedHealthProbeCatalogSHA256     = "cb4c41b7d009f2a2061dc1bbe77ffdfec5e3ab604765f2de193e6272139465c4"
 	maxDiagnosticEnvelopeBytes           = 256 * 1024
 	mappingSchemaVersion                 = "datapan.data-go-kr-diagnostic-evidence-mapping.v1"
 	consumerCompatibilitySchemaVersion   = "datapan.diagnostic-consumer-compatibility.v1"

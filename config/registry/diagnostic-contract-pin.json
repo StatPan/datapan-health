@@ -19,7 +19,7 @@
   },
   "test_manifest": {
     "path": "diagnostic-test-manifest.json",
-    "sha256": "ddad89eb4b32f4994093fb705cf6c6473ffe1887e5939c42872435e31c3382ab"
+    "sha256": "0987b3cb7e9136fa067cef64bec6b5cc3ae4bf2f5bf2694e476bc86dbdc2d56f"
   },
   "fixture_directory": "diagnostic/fixtures"
 }

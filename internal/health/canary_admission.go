@@ -8,15 +8,15 @@ import (
 // These pins are compiled into the reviewed consumer image. A mutable mounted
 // configuration cannot promote a Registry release by changing its claims.
 // Promotion requires review of Registry release evidence and a new image.
-const acceptedCanaryCatalogSHA256 = "0503ddd9c93c31781c7920ccccdaf55aa5f3ed7e8061cb7dd16f0d8eb95611d2"
+const acceptedCanaryCatalogSHA256 = "cb4c41b7d009f2a2061dc1bbe77ffdfec5e3ab604765f2de193e6272139465c4"
 const acceptedRegistryDatasetID = "StatPan/datapan-registry"
 
 func acceptedCanaryProvenance() ConsumptionProvenance {
 	return ConsumptionProvenance{
-		RegistryDatasetRevision: "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-		SourceRegistrySHA256:    "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0",
-		ReleaseTag:              "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-		ReleaseManifestSHA256:   "d63b22b378a3af30564fea5f8a39fcd96b2c4b4f76392ec0f7c191652a58d2b5",
+		RegistryDatasetRevision: "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+		SourceRegistrySHA256:    "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9",
+		ReleaseTag:              "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+		ReleaseManifestSHA256:   "f9b055891b37acd9424f328603286a0530cfb88347520a48c76a5e0712226a16",
 	}
 }
 

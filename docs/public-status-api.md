@@ -23,9 +23,9 @@ warning period, and the exact removal release. It never represents
 Datapan-owned service status.
 
 The checked-in metadata artifact describes the complete pinned `data.go.kr`
-Registry source snapshot at revision `d7dba637a06e345cba7ae058cba96fe53d3e532b`:
-12,282 API entities, 12,662 REST/SOAP API operations, 8,871 separately
-classified LINK operations, 473 operationless entries, and 416 source
+Registry source snapshot at revision `dce8f2c73008fea5500e9604a2a6b39db13aa659`:
+12,462 API entities, 12,941 REST/SOAP API operations, 8,522 separately
+classified LINK operations, 473 operationless entries, and 418 source
 institutions. This is not a complete inventory of every Registry adapter;
 `registry_wide_metadata_complete` remains false. Counts describe source
 metadata, not safe-to-call, entitled, or currently observed APIs. The Health

@@ -19,7 +19,7 @@ func TestVerifiedRegistryMetadataBindsExactSourceDigestWithoutConflatingRevision
 	if err != nil {
 		t.Fatalf("adapt verified API metadata: %v", err)
 	}
-	if metadata.pin.RegistryRevision == "" || metadata.pin.RegistryRevision == strings.Repeat("c", 40) || metadata.pin.SourceSHA256 != "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0" || len(metadata.operations) != 12662 {
+	if metadata.pin.RegistryRevision != "dce8f2c73008fea5500e9604a2a6b39db13aa659" || metadata.pin.SourceSHA256 != "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9" || len(metadata.operations) != 12941 {
 		t.Fatalf("unexpected pinned metadata identity: revision=%q source=%q operations=%d", metadata.pin.RegistryRevision, metadata.pin.SourceSHA256, len(metadata.operations))
 	}
 	if metadataProjectionDigest(loaded) != loaded.verifiedProjectionSHA256 {

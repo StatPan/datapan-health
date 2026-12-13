@@ -11,7 +11,7 @@
     "version": 1,
     "supersedes": null
   },
-  "artifact_sha256": "7bbbdfea0952448fefb7f04d33a0c66c05a01309b4d97d00787efd3f055668e1",
+  "artifact_sha256": "8f16df0e55b1321400474da865473d79ce5e1f6fc799badcfbb16426816ebd4a",
   "bindings": [
     {
       "path": "drafts/operation-assertion-policies/datapan.operation-assertion-policies.v1.schema.json",
@@ -19,15 +19,15 @@
     },
     {
       "path": "drafts/operation-assertion-policies/operation-assertion-policies.v1.json",
-      "sha256": "371c12de273370c6e8da4acd46f10d7c0ba4715068df7cae851bc9acdff992aa"
+      "sha256": "1be9adede4f26cb1420dcc23d274649f97797aa24620be80c6c2ae178cb6cf9d"
     },
     {
       "path": "fixtures/operation-assertion-policies/datapan-health-consumer-proof.v1.json",
-      "sha256": "3ab855d1e83fa8915a3975fefae9f114d658062b7f0c6af3a3fc637ec2852e3c"
+      "sha256": "357865e4e6980b554a8c3b38168a292baed5b5c18eb47bcbfaec3a831e2e62b8"
     },
     {
       "path": "drafts/operation-assertion-policies/release-manifest.v1.json",
-      "sha256": "3b0e016a4a104f5591f8aaec8f711654bb8058363f3067396bc85a165db078a6"
+      "sha256": "2948720420e713a2df5121e213bd69dee3287ee09bbd67113248fa0d903f5aa2"
     }
   ],
   "reference_model": {

@@ -492,7 +492,7 @@ func TestSchedulerFailsWithoutProviderWorkWhenReceiptBoundaryIsUnavailable(t *te
 
 func TestReviewedCatalogContainsTenBoundedCanaries(t *testing.T) {
 	config := schedulerConfig(t, 2)
-	if config.ConsumptionProvenance.RegistryDatasetRevision != "1715bb67c11f97a601c85b9f2a3c45ff50968224" || config.ConsumptionProvenance.SourceRegistrySHA256 != "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0" || config.ConsumptionProvenance.ReleaseTag != "1715bb67c11f97a601c85b9f2a3c45ff50968224" || config.ConsumptionProvenance.ReleaseManifestSHA256 != "d63b22b378a3af30564fea5f8a39fcd96b2c4b4f76392ec0f7c191652a58d2b5" {
+	if config.ConsumptionProvenance.RegistryDatasetRevision != "45b9d38ac3ea3ae4168348a7aaeb26db052339e0" || config.ConsumptionProvenance.SourceRegistrySHA256 != "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9" || config.ConsumptionProvenance.ReleaseTag != "45b9d38ac3ea3ae4168348a7aaeb26db052339e0" || config.ConsumptionProvenance.ReleaseManifestSHA256 != "f9b055891b37acd9424f328603286a0530cfb88347520a48c76a5e0712226a16" {
 		t.Fatalf("immutable Registry consumption provenance changed: %#v", config.ConsumptionProvenance)
 	}
 	if config.ConsumptionProvenance.SourceRegistrySHA256 != config.catalog.SourceRegistry.SHA256 || config.ConsumptionProvenance.RegistryDatasetRevision == config.ConsumptionProvenance.SourceRegistrySHA256 {
@@ -509,7 +509,7 @@ func TestReviewedCatalogContainsTenBoundedCanaries(t *testing.T) {
 		}
 		classes[entry.Endpoint.DependencyClass]++
 	}
-	if classes["data_go_kr_gateway"] != 6 || classes["external_endpoint"] != 4 {
+	if classes["data_go_kr_gateway"] != 7 || classes["external_endpoint"] != 3 {
 		t.Fatalf("routing coverage changed: %#v", classes)
 	}
 }

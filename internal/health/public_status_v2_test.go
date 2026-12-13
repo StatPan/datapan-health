@@ -676,7 +676,7 @@ func TestPublicOperationRendererRetainsPinnedKoreanDescriptionCorpus(t *testing.
 			t.Fatalf("unsafe Registry description reached operation HTML; present=%d sanitized=%d retained=%d operation_details=%d", present, sanitized, retained, operationDetailsRetained)
 		}
 	}
-	if present != 5807 || sanitized != 6474 || retained != 12272 || operationDetailsRetained < 7000 {
+	if present != 6107 || sanitized != 6354 || retained != 12451 || operationDetailsRetained < 7000 {
 		t.Fatalf("pinned metadata rendering coverage changed; present=%d sanitized=%d retained=%d operation_details=%d", present, sanitized, retained, operationDetailsRetained)
 	}
 }

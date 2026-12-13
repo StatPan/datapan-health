@@ -1,6 +1,7 @@
 package health
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -62,7 +63,7 @@ func TestLiveCanaryAdmissionRejectsMismatchedEvidence(t *testing.T) {
 func TestLiveAdmissionPreservesActualCLIDatasetIdentities(t *testing.T) {
 	config := schedulerConfig(t, 1)
 	var receipt Receipt
-	if err := json.Unmarshal(mustRead(t, "../../testdata/receipts/cli-catalog/v0.1.40-candidate.json"), &receipt); err != nil {
+	if err := json.Unmarshal(mustRead(t, "../../testdata/receipts/cli-catalog/v0.1.40-registry-45b9d38a-op01.json"), &receipt); err != nil {
 		t.Fatal(err)
 	}
 	// This unmodified producer receipt uses the distribution identity for
@@ -90,7 +91,7 @@ func TestLiveAdmissionPreservesActualCLIDatasetIdentities(t *testing.T) {
 func TestSISULGatewayAdmissionPreservesVersionedSelection(t *testing.T) {
 	config := schedulerConfig(t, 10)
 	var receipt Receipt
-	if err := json.Unmarshal(mustRead(t, "../../testdata/receipts/cli-catalog/v0.1.40-sisul-gateway-candidate.json"), &receipt); err != nil {
+	if err := json.Unmarshal(mustRead(t, "../../testdata/receipts/cli-catalog/v0.1.40-registry-45b9d38a-op09.json"), &receipt); err != nil {
 		t.Fatal(err)
 	}
 	canary, err := config.CanaryFor(receipt)
@@ -205,5 +206,56 @@ func TestSchedulerRejectsAnotherAdmittedCanarysReceipt(t *testing.T) {
 	m := s.Metrics()
 	if delivery.count() != 0 || m.AdmissionRejected != 1 || m.RunsCompleted != 0 || m.LastAdmissionReason != "scheduled_identity" {
 		t.Fatal("another canary's receipt advanced the scheduled invocation")
+	}
+}
+
+func TestRegistryReviewedV2RoutesKeepGatusIdentity(t *testing.T) {
+	config := schedulerConfig(t, 10)
+	previous, err := LoadCatalog("../../config/registry/archive-history/health-probe-catalog-1715bb67.json", "0503ddd9c93c31781c7920ccccdaf55aa5f3ed7e8061cb7dd16f0d8eb95611d2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ operation, fixture, dataset, sequence, path, gatus string }{
+		{"dpr-op-00000004", "v0.1.40-registry-45b9d38a-op04.json", "15001839", "71297", "/B554287/resrceInfoInqireService2/getPrvateResrcByProvdServiceInfoInqire2", "public-data_private-resource-services"},
+		{"dpr-op-00000007", "v0.1.40-registry-45b9d38a-op07.json", "15158782", "69212", "/B553023/weatherMoniterSvc/getWeatherMoniterDataList", "public-data_weather-nearby-realtime"},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			r, err := DecodeReceipt(bytes.NewReader(mustRead(t, "../../testdata/receipts/cli-catalog/"+tc.fixture)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			canary, err := config.CanaryFor(r)
+			if err != nil || canary.OperationID != tc.operation {
+				t.Fatalf("expected reviewed canary, got %q: %v", canary.OperationID, err)
+			}
+			entry, ok := config.Entry(canary)
+			if !ok || entry.Endpoint.Scheme != "https" || entry.Endpoint.Host != "apis.data.go.kr" || entry.Endpoint.Path != tc.path || entry.Aliases.DatasetID != tc.dataset || entry.Aliases.UpstreamOperationSeq != tc.sequence || entry.Policy.Version != 2 {
+				t.Fatal("catalog does not identify the native HTTPS v2 route")
+			}
+			if key, err := config.AdmitScheduledReceipt(r, canary, r.ObservedAt, r.ObservedAt); err != nil || key != tc.gatus {
+				t.Fatalf("native HTTPS v2 receipt must use the existing Gatus key: %q, %v", key, err)
+			}
+			var old CatalogEntry
+			for _, candidate := range previous.Entries {
+				if candidate.OperationID == tc.operation {
+					old = candidate
+					break
+				}
+			}
+			if old.Endpoint.Scheme != "http" || old.Policy.Version != 1 {
+				t.Fatal("expected archived HTTP v1 identity")
+			}
+			// Even if the old operation claims the new release, it cannot be current evidence.
+			stale := r
+			stale.Operation = Operation{OperationKey: old.Aliases.CLIOperationKey, DatasetID: old.Aliases.DatasetID, OperationName: old.Aliases.OperationName, Provider: old.Provider, EndpointHost: old.Endpoint.Host, EndpointPath: old.Endpoint.Path, DependencyClass: old.Endpoint.DependencyClass}
+			stale.Policy = &Policy{Key: old.Policy.Key, Version: old.Policy.Version, Authority: old.Policy.Authority, MaxLevel: old.Policy.MaxLevel}
+			if _, err := config.AdmitReceipt(stale, r.ObservedAt, r.ObservedAt); err != AdmissionError("operation_identity") {
+				t.Fatalf("archived route admitted or rejected for an unrelated reason: %v", err)
+			}
+			stale.Operation = r.Operation
+			if _, err := config.AdmitReceipt(stale, r.ObservedAt, r.ObservedAt); err != AdmissionError("policy_identity") {
+				t.Fatalf("old policy must also be rejected independently: %v", err)
+			}
+		})
 	}
 }

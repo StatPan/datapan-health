@@ -15,14 +15,14 @@
     }
   },
   "registry": {
-    "dataset_revision": "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-    "distribution_revision": "d7dba637a06e345cba7ae058cba96fe53d3e532b",
-    "distribution_manifest_sha256": "5d0e6c7a7f2bb4069bf9eb46489764354974ba4ba11eac5943d48b5e552d6dbf",
-    "source_sha": "71bb7628daeed352b7a85cb013bc17e7a9eb7457",
-    "source_registry_sha256": "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0",
-    "manifest_sha256": "d63b22b378a3af30564fea5f8a39fcd96b2c4b4f76392ec0f7c191652a58d2b5",
-    "catalog_sha256": "0503ddd9c93c31781c7920ccccdaf55aa5f3ed7e8061cb7dd16f0d8eb95611d2",
-    "release_tag": "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-    "acquired_at": "2026-10-05T23:01:57Z"
+    "dataset_revision": "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+    "distribution_revision": "9c78ec6904f2687c98fc225b9a1d59101ca3a929",
+    "distribution_manifest_sha256": "01f1ea10bac7341c961a91a67eefbd10e01a01641d50d22ac7c84b1dbcca144e",
+    "source_sha": "05ec92d8b8e8bf52445d61ac1f84902178e15182",
+    "source_registry_sha256": "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9",
+    "manifest_sha256": "f9b055891b37acd9424f328603286a0530cfb88347520a48c76a5e0712226a16",
+    "catalog_sha256": "cb4c41b7d009f2a2061dc1bbe77ffdfec5e3ab604765f2de193e6272139465c4",
+    "release_tag": "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+    "acquired_at": "2026-12-13T02:39:44Z"
   }
 }

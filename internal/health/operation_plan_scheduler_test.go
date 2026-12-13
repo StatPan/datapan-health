@@ -749,8 +749,8 @@ func TestOperationPlanCapacityReportsWholeFleetInfeasibleAtSafeCaps(t *testing.T
 	}
 	// The request timeout is 20 seconds, and the child process plus receipt
 	// handling reserves another 5 seconds under the current runner contract.
-	if assessment.Feasible || assessment.RequiredConcurrency != 528 || assessment.RequiredStartsPerSecond < 21.1 || assessment.RequiredStartsPerSecond > 21.2 || assessment.FailureScopes != 1 {
-		t.Fatalf("scheduler overstated 12,666-operation/10-minute feasibility: %#v", assessment)
+	if assessment.Feasible || assessment.RequiredConcurrency != 540 || assessment.RequiredStartsPerSecond < 21.5 || assessment.RequiredStartsPerSecond > 21.6 || assessment.FailureScopes != 1 {
+		t.Fatalf("scheduler overstated 12,941-operation/10-minute feasibility: %#v", assessment)
 	}
 }
 

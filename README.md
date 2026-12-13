@@ -157,7 +157,7 @@ The operation manifest records its source snapshot as 139,155,499 bytes with
 SHA-256 `0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0`;
 the raw source snapshot was not fetched for this verification.
 
-That current artifact contains 12,662 API-operation subjects (12,627 REST and
+That October artifact contains 12,662 API-operation subjects (12,627 REST and
 35 SOAP) across 7,587 dataset metadata identities. Its 8,871 `link_operations`
 are separate catalog entries, giving 21,533 rows only when the two inventories
 are combined. The operation eligibility summary has 12,520 `approval_required`
@@ -165,22 +165,22 @@ and 142 `excluded` entries. All REST records carry method `GET` with
 `registry_default_get` evidence, which is a Registry generator inference; SOAP
 records carry `soap_action`. The Health verifier preserves these method checks.
 
-This current-manifest run used an ephemeral receipt for verification only. The
+This October verification run used an ephemeral receipt for verification only. The
 default receipt and fixture remain on the July commit. Neither verification
 proves provider entitlement, quota, call safety, or live provider health; the
 ten service canaries remain a separate observation input and scheduler boundary.
-The current manifest is not a runtime probe-admission pin.
+The October manifest is not a runtime probe-admission pin.
 
 ## Registry API metadata directory
 
 `config/registry/api-metadata.v1.json` is a bounded, redacted projection of the
 complete pinned `data.go.kr` source snapshot. Its source pin records immutable
-Registry snapshot revision `d7dba637a06e345cba7ae058cba96fe53d3e532b`, the source SHA-256
+Registry snapshot revision `dce8f2c73008fea5500e9604a2a6b39db13aa659`, the source SHA-256
 and byte count, the ten-entry Health catalog SHA-256, expected category counts,
-and the generated artifact SHA-256. The snapshot contains 12,282 API entities,
-12,662 REST/SOAP API operations (12,627 REST and 35 SOAP), and 8,871 separate
+and the generated artifact SHA-256. The snapshot contains 12,462 API entities,
+12,941 REST/SOAP API operations (12,906 REST and 35 SOAP), and 8,522 separate
 LINK operations. It has 473 operationless entities, no filedata entities, and
-416 distinct source institution names. Those counts describe different source
+418 distinct source institution names. Those counts describe different source
 objects and do not assert that an operation is safe to call or is being
 observed. The current Gatus observations still cover only the ten canaries.
 
@@ -210,18 +210,18 @@ Prose projection removes
 credential assignments and authorization tokens along with URLs, paths, and
 structured examples. It writes the pinned metadata artifact and a receipt
 containing the generated timestamp, source/catalog and artifact hashes, and
-separate counts. Runtime code does not load the 139 MB Registry source.
+separate counts. Runtime code does not load the 141 MB Registry source.
 
 ## Registry API metadata directory
 
 `config/registry/api-metadata.v1.json` is a bounded, redacted projection of the
 complete pinned `data.go.kr` source snapshot. Its source pin records immutable
-Registry snapshot revision `d7dba637a06e345cba7ae058cba96fe53d3e532b`, the source SHA-256
+Registry snapshot revision `dce8f2c73008fea5500e9604a2a6b39db13aa659`, the source SHA-256
 and byte count, the ten-entry Health catalog SHA-256, expected category counts,
-and the generated artifact SHA-256. The snapshot contains 12,282 API entities,
-12,662 REST/SOAP API operations (12,627 REST and 35 SOAP), and 8,871 separate
+and the generated artifact SHA-256. The snapshot contains 12,462 API entities,
+12,941 REST/SOAP API operations (12,906 REST and 35 SOAP), and 8,522 separate
 LINK operations. It has 473 operationless entities, no filedata entities, and
-416 distinct source institution names. Those counts describe different source
+418 distinct source institution names. Those counts describe different source
 objects and do not assert that an operation is safe to call or is being
 observed. The current Gatus observations still cover only the ten canaries.
 
@@ -251,7 +251,7 @@ Prose projection removes
 credential assignments and authorization tokens along with URLs, paths, and
 structured examples. It writes the pinned metadata artifact and a receipt
 containing the generated timestamp, source/catalog and artifact hashes, and
-separate counts. Runtime code does not load the 139 MB Registry source.
+separate counts. Runtime code does not load the 141 MB Registry source.
 
 ## Full-population schedule coverage
 
