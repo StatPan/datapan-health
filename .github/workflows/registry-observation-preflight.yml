@@ -8,13 +8,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: registry-keyless-preflight
-  cancel-in-progress: false
-
 jobs:
   preflight:
     if: github.repository == 'StatPan/datapan-health' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    concurrency:
+      group: registry-keyless-preflight
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

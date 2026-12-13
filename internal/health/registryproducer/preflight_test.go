@@ -83,6 +83,9 @@ func TestPreflightWorkflowIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
+	if strings.Contains(text, "\nconcurrency:") || !strings.Contains(text, "github.run_attempt == 1\n    concurrency:\n      group: registry-keyless-preflight\n      cancel-in-progress: false\n") {
+		t.Fatal("only eligible main first-attempt jobs may enter the preflight queue")
+	}
 	for _, token := range []string{"secrets.", SecretEnvironment, "./cmd/health-registry-producer", "health-registry-observation-", "overwrite:", "retention-days:"} {
 		if strings.Contains(text, token) {
 			t.Fatalf("unexpected preflight workflow token %s", token)
