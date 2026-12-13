@@ -14,10 +14,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,6 +59,8 @@ type receipt struct {
 	RegistrySHA256 string    `json:"registry_sha256"`
 	Admitted       bool      `json:"admitted"`
 	Reason         string    `json:"reason"`
+	// Last observed request stage, not a diagnosis of the timeout's cause.
+	TimeoutPhase string `json:"timeout_phase,omitempty"`
 }
 
 func loadManifest(choice string, raw []byte) (manifest, error) {
@@ -125,51 +129,122 @@ func probeTransport(ctx context.Context) *http.Transport {
 	}
 }
 
-func probe(ctx context.Context, transport http.RoundTripper, url string) (int, bool, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+type requestPhase uint32
+
+const (
+	phaseUnknown requestPhase = iota
+	phaseDNS
+	phaseConnect
+	phaseTLS
+	phaseWrite
+	phaseHeaders
+)
+
+func (p requestPhase) String() string {
+	switch p {
+	case phaseDNS:
+		return "dns"
+	case phaseConnect:
+		return "connect"
+	case phaseTLS:
+		return "tls"
+	case phaseWrite:
+		return "request_write"
+	case phaseHeaders:
+		return "headers"
+	default:
+		return "unknown"
+	}
+}
+
+type probeProgress struct{ phase atomic.Uint32 }
+
+func (p *probeProgress) advance(next requestPhase) {
+	// Address attempts may overlap, and hooks can outlive RoundTrip.
+	// A later callback from an earlier phase must not roll progress back.
+	for old := p.phase.Load(); old < uint32(next); old = p.phase.Load() {
+		if p.phase.CompareAndSwap(old, uint32(next)) {
+			return
+		}
+	}
+}
+
+func (p *probeProgress) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		DNSStart:     func(httptrace.DNSStartInfo) { p.advance(phaseDNS) },
+		ConnectStart: func(string, string) { p.advance(phaseConnect) },
+		ConnectDone: func(_, _ string, err error) {
+			// Our tls.Dialer performs the handshake before returning, so
+			// Transport's TLS trace hooks do not bracket this handshake.
+			if err == nil {
+				p.advance(phaseTLS)
+			}
+		},
+		GotConn: func(httptrace.GotConnInfo) { p.advance(phaseWrite) },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				p.advance(phaseHeaders)
+			}
+		},
+	}
+}
+
+const timeoutReason = "net_error:timeout"
+
+func probe(ctx context.Context, transport http.RoundTripper, url string) (int, bool, string, string) {
+	var progress probeProgress
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, progress.trace()), http.MethodGet, url, nil)
 	if err != nil {
-		return 0, false, "net_error:request"
+		return 0, false, "net_error:request", ""
 	}
 	req.Header.Set("Accept", "application/xml, application/json, text/xml, */*;q=0.5")
 	req.Header.Set("Accept-Encoding", "identity")
 	// RoundTrip performs one transaction. No client redirect or cookie handling.
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		return 0, false, networkReason(ctx, err, "transport")
+		reason := networkReason(ctx, err, "transport")
+		if reason == timeoutReason {
+			return 0, false, reason, requestPhase(progress.phase.Load()).String()
+		}
+		return 0, false, reason, ""
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
 	if status >= 300 && status < 400 {
 		// Do not read a Location header or use a redirect body as route evidence.
-		return status, false, fmt.Sprintf("rejected_http_%d", status)
+		return status, false, fmt.Sprintf("rejected_http_%d", status), ""
 	}
 	if status < 200 || status >= 600 {
-		return status, false, "rejected_unexpected_status"
+		return status, false, "rejected_unexpected_status", ""
 	}
 	if encodings := resp.Header.Values("Content-Encoding"); len(encodings) > 0 &&
 		(len(encodings) != 1 || !strings.EqualFold(strings.TrimSpace(encodings[0]), "identity")) {
 		if status == 404 || status == 410 {
-			return status, false, fmt.Sprintf("stale_http_%d", status)
+			return status, false, fmt.Sprintf("stale_http_%d", status), ""
 		}
-		return status, false, "unsupported_content_encoding"
+		return status, false, "unsupported_content_encoding", ""
 	}
 	// Only this in-memory prefix is examined. Never log or persist it.
 	prefix, err := io.ReadAll(io.LimitReader(resp.Body, bodyPrefixSize))
 	if err != nil {
 		if status == 404 || status == 410 {
-			return status, false, fmt.Sprintf("stale_http_%d", status)
+			return status, false, fmt.Sprintf("stale_http_%d", status), ""
 		}
-		return status, false, networkReason(ctx, err, "body_read")
+		reason := networkReason(ctx, err, "body_read")
+		if reason == timeoutReason {
+			return status, false, reason, "body"
+		}
+		return status, false, reason, ""
 	}
 	admitted, reason := classify(status, string(prefix))
-	return status, admitted, reason
+	return status, admitted, reason, ""
 }
 
 func networkReason(ctx context.Context, err error, fallback string) string {
 	var netErr net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &netErr) && netErr.Timeout()) {
-		return "net_error:timeout"
+		return timeoutReason
 	}
 	// Never include URLs, response content, or raw transport errors.
 	return "net_error:" + fallback
@@ -223,12 +298,12 @@ func observe(m manifest, transport http.RoundTripper, wait func(time.Duration)) 
 		}
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		status, admitted, reason := probe(ctx, transport, t.URL)
+		status, admitted, reason, phase := probe(ctx, transport, t.URL)
 		cancel()
 		receipts = append(receipts, receipt{
 			target: t, ObservedAt: time.Now().UTC(), StatusClass: statusClass(status),
 			LatencyMS: time.Since(start).Milliseconds(), RegistrySHA256: m.RegistrySHA256,
-			Admitted: admitted, Reason: reason,
+			Admitted: admitted, Reason: reason, TimeoutPhase: phase,
 		})
 	}
 	return receipts
