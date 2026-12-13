@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: health-registry-observation-producer
+  group: preadmission-check-apis-data-go-kr
   cancel-in-progress: false
 
 jobs:
