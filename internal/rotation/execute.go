@@ -222,7 +222,9 @@ func classify(result AttemptResult, err, callErr error) (status, reason string) 
 	// data.go.kr can report these as an HTTP 200 gateway response.
 	switch {
 	case result.HTTPStatus == http.StatusTooManyRequests, result.Outcome == "rate_limited",
-		result.ProviderReasonCode == "22", auth == "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS":
+		result.ProviderReasonCode == "22", result.ProviderReasonCode == "23",
+		auth == "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS",
+		auth == "LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS":
 		return "failed", "rate_limited"
 	case result.HTTPStatus == http.StatusUnauthorized, result.HTTPStatus == http.StatusForbidden, result.Outcome == "credentials",
 		result.ProviderReasonCode == "20", result.ProviderReasonCode == "30",

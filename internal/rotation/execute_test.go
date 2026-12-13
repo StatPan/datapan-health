@@ -148,6 +148,8 @@ func TestExecuteStopsAndHoldsBlockingDataset(t *testing.T) {
 		{"HTTP throttle", "rate_limited", 429, `{}`},
 		{"HTTP access", "credentials", 403, `{}`},
 		{"gateway quota", "rate_limited", 200, `{"reason_code":"22","auth_message":"LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR"}`},
+		{"per second code only", "rate_limited", 200, `{"reason_code":"23"}`},
+		{"per second name only", "rate_limited", 200, `{"auth_message":"LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS_ERROR"}`},
 		{"gateway unregistered key", "credentials", 200, `{"source":"OpenAPI_ServiceResponse/cmmMsgHeader","reason_code":"30","auth_message":"SERVICE_KEY_IS_NOT_REGISTERED_ERROR"}`},
 		{"gateway denied", "credentials", 200, `{"reason_code":"20"}`},
 		{"null key", "credentials", 200, `{"auth_message":"SERVICE_KEY_IS_NULL"}`},

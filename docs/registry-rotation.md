@@ -13,6 +13,11 @@ of its services for rotation.
 groups services by agency; neither field asserts that upstream quotas are
 independent or that a given service accepts the gateway key. Infra must supply
 actual shared pools, reset boundaries, remaining caps and approved services.
+The 452 cap belongs to this producer, not to each provider. An approved subset
+is sufficient. For an unknown reset window, additionally require at least 24
+hours between service calls and no retries; neither replaces service approval
+or remaining-quota evidence. Stop the entire run on HTTP 429 or gateway code
+22 or 23 even when the scope of the limit is unknown.
 A service also needs a Registry-approved safe operation, contract and parameter
 binding. Never send the gateway key to an arbitrary endpoint from the manifest.
 
