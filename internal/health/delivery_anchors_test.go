@@ -3,11 +3,13 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -116,8 +118,13 @@ func TestMigratedPublicStatusUsesOnlyAnchoredGatusRows(t *testing.T) {
 	config := schedulerConfig(t, 10)
 	anchor := publicNow.Add(-time.Minute)
 	key04, key07 := migratedDeliveryKey(op04), migratedDeliveryKey(op07)
+	var requestsMu sync.Mutex
+	requests := make(map[string]int)
 	gatus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := testGatusEndpointKeyFromPath(r.URL.Path)
+		requestsMu.Lock()
+		requests[key]++
+		requestsMu.Unlock()
 		legacy := []gatusPublicResult{{Timestamp: anchor.Add(-2 * time.Second), Success: false}, {Timestamp: anchor.Add(-time.Nanosecond), Success: false}}
 		if key == key04 {
 			legacy = append(legacy, gatusPublicResult{Timestamp: anchor, Success: false})
@@ -130,26 +137,30 @@ func TestMigratedPublicStatusUsesOnlyAnchoredGatusRows(t *testing.T) {
 	defer gatus.Close()
 	revision := config.ConsumptionProvenance.RegistryDatasetRevision
 	for _, tc := range []struct {
-		name, revision string
-		anchors        []DeliveryAnchor
-		raw            string
-		status         int
-		want04, want07 bool
+		name, revision           string
+		anchors                  []DeliveryAnchor
+		raw                      string
+		status                   int
+		wantReads04, wantReads07 bool
+		want04, want07           bool
 	}{
 		{name: "missing", revision: revision, anchors: []DeliveryAnchor{}},
 		{name: "missing scheduler route", status: 404},
 		{name: "scheduler unavailable", status: 503},
 		{name: "slow scheduler"},
 		{name: "legacy revision", revision: strings.Repeat("a", 40), anchors: []DeliveryAnchor{{key04, anchor}, {key07, anchor}}},
-		{name: "legacy rows only on 07", revision: revision, anchors: []DeliveryAnchor{{key04, anchor}, {key07, anchor.Add(2 * time.Second)}}, want04: true},
-		{name: "mixed", revision: revision, anchors: []DeliveryAnchor{{key07, anchor}}, want07: true},
-		{name: "current both", revision: revision, anchors: []DeliveryAnchor{{key04, anchor}, {key07, anchor}}, want04: true, want07: true},
-		{name: "future 04", revision: revision, anchors: []DeliveryAnchor{{key04, publicNow.Add(time.Second)}, {key07, anchor}}, want07: true},
+		{name: "legacy rows only on 07", revision: revision, anchors: []DeliveryAnchor{{key04, anchor}, {key07, anchor.Add(2 * time.Second)}}, want04: true, wantReads04: true, wantReads07: true},
+		{name: "mixed", revision: revision, anchors: []DeliveryAnchor{{key07, anchor}}, want07: true, wantReads07: true},
+		{name: "current both", revision: revision, anchors: []DeliveryAnchor{{key04, anchor}, {key07, anchor}}, want04: true, want07: true, wantReads04: true, wantReads07: true},
+		{name: "future 04", revision: revision, anchors: []DeliveryAnchor{{key04, publicNow.Add(time.Second)}, {key07, anchor}}, want07: true, wantReads07: true},
 		{name: "duplicate key", revision: revision, anchors: []DeliveryAnchor{{key04, anchor}, {key04, anchor}}},
 		{name: "wrong key", revision: revision, anchors: []DeliveryAnchor{{"public-data_election-codes", anchor}}},
 		{name: "malformed", raw: `{"schema_version":"datapan.health-delivery-anchors.v1","anchors":[{"observed_at":"yesterday"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			requestsMu.Lock()
+			clear(requests)
+			requestsMu.Unlock()
 			scheduler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != DeliveryAnchorsPath || r.URL.RawQuery != "" {
 					t.Error("unexpected private scheduler request")
@@ -188,6 +199,18 @@ func TestMigratedPublicStatusUsesOnlyAnchoredGatusRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantRequests := make(map[string]int)
+			for _, canary := range config.Canaries {
+				if canary.OperationID == op04 && !tc.wantReads04 || canary.OperationID == op07 && !tc.wantReads07 {
+					continue
+				}
+				wantRequests[canary.GatusEndpointKey] = 1
+			}
+			requestsMu.Lock()
+			if !maps.Equal(requests, wantRequests) {
+				t.Errorf("Gatus requests = %v, want %v", requests, wantRequests)
+			}
+			requestsMu.Unlock()
 			for _, row := range doc.Operations {
 				if row.OperationID != op04 && row.OperationID != op07 {
 					if row.IncidentState != "confirmed" || len(row.History) != 2 {

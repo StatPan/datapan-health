@@ -485,7 +485,7 @@ func TestPublicStatusSourceProjectsExactIdentityAndFreshness(t *testing.T) {
 	if got := byID[config.Canaries[1].OperationID]; got.Availability != "unknown" || got.ObservationState != "stale" || got.RawObservationState != "unknown" || got.IncidentState != "unknown" || got.PendingCount != 0 {
 		t.Fatalf("stale=%+v", got)
 	}
-	if aggregateRequests.Load() != 0 || requestedKeys.Load() != int64(len(config.Canaries)) {
+	if aggregateRequests.Load() != 0 || requestedKeys.Load() != int64(len(config.Canaries)-len(configuredMigratedKeys(config))) {
 		t.Fatalf("Gatus reads were not limited to the configured per-key paths: aggregate=%d per_key=%d", aggregateRequests.Load(), requestedKeys.Load())
 	}
 	encoded, _ := json.Marshal(document)
