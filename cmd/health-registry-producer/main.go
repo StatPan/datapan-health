@@ -22,6 +22,9 @@ func main() {
 
 func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if registryproducer.IsWorkerMode(args) {
+		if !registryproducer.ManualMainWorkflow(getenv) {
+			return errors.New("producer requires a manual datapan-health main workflow")
+		}
 		return registryproducer.RunWorker(ctx, args)
 	}
 	flags := flag.NewFlagSet("health-registry-producer", flag.ContinueOnError)
@@ -50,7 +53,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if !filepath.IsAbs(*registryDir) || (*check && (*output != "" || *cli != "")) {
 		return errors.New("invalid health registry producer arguments")
 	}
-	if !*check && (getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || getenv("GITHUB_REPOSITORY") != "StatPan/datapan-health" || getenv("GITHUB_REF") != "refs/heads/main" || getenv("GITHUB_RUN_ATTEMPT") != "1") {
+	if !*check && !registryproducer.ManualMainWorkflow(getenv) {
 		return errors.New("producer requires a manual datapan-health main workflow")
 	}
 	candidate, err := registryproducer.VerifyCandidate(*registryDir)

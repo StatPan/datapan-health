@@ -41,6 +41,7 @@ var reviewedPlan []byte
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type Candidate struct {
+	root     string
 	registry health.ObservationRunRegistry
 	plans    [8]health.ObservationShardPlan
 }
@@ -82,6 +83,7 @@ func VerifyCandidate(dir string) (Candidate, error) {
 		return Candidate{}, err
 	}
 	return Candidate{
+		root:     dir,
 		registry: health.ObservationRunRegistry{SourceRevision: CandidateRevision, SourceSHA256: sourceSHA, ManifestSHA256: manifestSHA, PolicySHA256: admissionSHA},
 		plans:    plans,
 	}, nil

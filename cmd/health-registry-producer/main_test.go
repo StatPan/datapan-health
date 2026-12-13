@@ -49,3 +49,18 @@ func TestCandidateCheckDoesNotReadEnvironmentOrCreateOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestInternalWorkerCannotBypassManualMainCheck(t *testing.T) {
+	args := []string{"internal-observe-pinned-shard", "/bin/true", "/does-not-exist", "/also-absent"}
+	for _, given := range []string{"schedule", ""} {
+		err := run(context.Background(), args, func(name string) string {
+			if name != "GITHUB_EVENT_NAME" {
+				t.Fatalf("unexpected environment lookup: %s", name)
+			}
+			return given
+		})
+		if err == nil || !strings.Contains(err.Error(), "manual datapan-health main workflow") {
+			t.Fatalf("wrong internal worker rejection: %v", err)
+		}
+	}
+}

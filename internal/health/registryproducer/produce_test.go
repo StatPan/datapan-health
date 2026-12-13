@@ -37,7 +37,15 @@ func fixtureRunnerWorker() int {
 		return 1
 	}
 	self, err := os.Executable()
-	if err != nil || observeCLI(context.Background(), self, os.Getenv("FIXTURE_PLAN"), os.Getenv(SecretEnvironment), plans[index]) != nil {
+	if err != nil {
+		return 1
+	}
+	cli, err := os.Open(self)
+	if err != nil {
+		return 1
+	}
+	defer cli.Close()
+	if observeCLI(context.Background(), cli, os.Getenv("FIXTURE_PLAN"), os.Getenv(SecretEnvironment), plans[index]) != nil {
 		return 1
 	}
 	return 0
@@ -222,7 +230,7 @@ func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
 	if err != nil || !digestPattern.MatchString(pin.BinarySHA256) {
 		t.Fatalf("well-formed observe-capable lock rejected: %v", err)
 	}
-	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.43"), "{}"} {
+	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.43"), "{}", `{"extra":true,` + lockWithRelease(observeCapableRelease)[1:]} {
 		if _, err := reviewedReleasePin(raw); !errors.Is(err, ErrTransportUnavailable) {
 			t.Fatalf("unapproved release lock accepted: %v", err)
 		}
@@ -244,5 +252,37 @@ func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
 	}
 	if err := verifyCLIFile(alias, digest(payload)); !errors.Is(err, ErrTransportUnavailable) {
 		t.Fatalf("symlinked binary accepted: %v", err)
+	}
+}
+
+func TestVerifiedInodeNotReplacementIsExecuted(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("producer descriptor execution requires /proc")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	path, replacement, plan := filepath.Join(work, "datapan"), filepath.Join(work, "replacement"), filepath.Join(work, "plan.json")
+	for file, bytes := range map[string][]byte{path: binary, plan: reviewedPlan, replacement: []byte("#!/bin/sh\nexit 99\n")} {
+		if err := os.WriteFile(file, bytes, 0o500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verified, err := openVerifiedCLI(path, digest(binary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verified.Close()
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := observeCLI(context.Background(), verified, plan, fixtureKey, fixtureCandidate(t).plans[0]); err != nil {
+		t.Fatalf("path replacement displaced the verified inode: %v", err)
 	}
 }

@@ -58,7 +58,15 @@ type Lock struct {
 
 func ReadLock(path string) (Lock, error) {
 	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 16<<10 {
+	if err != nil {
+		return Lock{}, errors.New("dependency lock unavailable")
+	}
+	return DecodeLock(raw)
+}
+
+// DecodeLock verifies the strict dependency lock from pinned bytes.
+func DecodeLock(raw []byte) (Lock, error) {
+	if len(raw) > 16<<10 {
 		return Lock{}, errors.New("dependency lock unavailable")
 	}
 	var lock Lock
