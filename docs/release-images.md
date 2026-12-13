@@ -45,6 +45,13 @@ upload arguments, emitted archive files, image config/history, and all exported
 image layers: that token must not appear in any of them. No network upload or
 real Hugging Face credential is used.
 
+Both image smoke and the build-only ARM64 inventory check the **linked**
+modules of all six Health binaries and the bundled CLI. The minimum versions
+are Go 1.26.12 on the 1.26 line, `golang.org/x/net` v0.64.0 (CVE-2026-97044
+and CVE-2026-97047) and `golang.org/x/text` v0.41.0. Both modules must be
+present in the CLI. A passing version gate does not replace a new scan of
+the resulting OCI digest.
+
 ## Release handoff to infra
 
 Build the target platform as local OCI archives; this command never pushes:

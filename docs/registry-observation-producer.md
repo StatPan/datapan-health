@@ -18,7 +18,7 @@ selection hash. The embedded plan separately binds the selection policy.
 ## Keyless preflight
 
 The [runtime lock](../config/runtime-dependencies.json) pins the observe-capable
-`datapan-cli` **v0.1.43** at source `33bbdec06ea7320b2fd3b9b8f80e9608b829361e`.
+`datapan-cli` **v0.1.44** at source `a0577afc1f863ef4a90b05618782a4f5440c1c98`.
 The [workflow](../.github/workflows/registry-observation-producer.yml) checks
 public bytes before its only authenticated step. On Linux amd64, use the
 materialized candidate above and the release archive already downloaded to
