@@ -30,7 +30,7 @@ const (
 	operationTimeout  = 10 * time.Second
 	maxCLIReceipt     = 2048
 
-	observeCapableRelease = "v0.1.42"
+	observeCapableRelease = "v0.1.43"
 )
 
 var ErrTransportUnavailable = errors.New("reviewed CLI static-plan transport is not pinned; no observation was attempted")
@@ -62,7 +62,7 @@ func Produce(ctx context.Context, candidate Candidate, revision, runID, output, 
 	now := time.Now().UTC()
 	runner := health.BoundedObservationRunner{
 		Producer: health.ObservationRunProducer{Repository: producerRepo, Revision: revision}, Registry: candidate.registry,
-		BatchSize: 1, MaxParallel: 1, Timeout: operationTimeout, OutputRoot: staging,
+		BatchSize: 1, MaxParallel: 1, Timeout: operationTimeout, OutputRoot: staging, InterShardDelay: time.Second,
 		Command: health.ObservationCommandSpec{
 			Path: executable, Args: []string{workerMode, cliPath, planFile, candidate.root},
 			Environment: []string{SecretEnvironment + "=" + key,
@@ -117,16 +117,6 @@ func RunWorker(ctx context.Context, args []string) error {
 	index, err := strconv.Atoi(os.Getenv(shardEnvPrefix + "SHARD_INDEX"))
 	if err != nil || index < 0 || index >= len(candidate.plans) || os.Getenv(shardEnvPrefix+"SHARD_DIGEST") != candidate.plans[index].ShardDigest || os.Getenv(shardEnvPrefix+"OPERATION_COUNT") != "1" {
 		return errors.New("invalid producer shard binding")
-	}
-	// Delay BEFORE every dispatch so request starts are at least one second
-	// apart even when the previous CLI child took almost no time. The runner
-	// includes this delay in its hard ten-second per-member subprocess limit.
-	delay := time.NewTimer(time.Second)
-	defer delay.Stop()
-	select {
-	case <-ctx.Done():
-		return errors.New("producer shard cancelled")
-	case <-delay.C:
 	}
 	pin, err := reviewedReleasePin(config.RegistryProducerRuntimeLock())
 	if err != nil {

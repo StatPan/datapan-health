@@ -24,7 +24,7 @@ present, and all eight source-identity counterparts are `not_admitted`
 (`request_plan_incomplete`, `runtime_binding_unbound`). The static plan is
 separate; it does not admit those generic plans and is not permission to guess
 request inputs. The producer fails closed until an immutable observe-capable
-CLI binary (v0.1.42) is reviewed and pinned in the existing runtime dependency
+CLI binary (v0.1.43) is reviewed and pinned in the existing runtime dependency
 lock. On an eligible lock, the workflow provisions
 exactly that binary. The earlier non-observe CLI is not a fallback.
 
@@ -45,8 +45,9 @@ scoped to the observation step and propagated only in child environment, never
 through flags or logs.
 
 The existing bounded Health runner isolates each subprocess, passes one typed
-shard, and enforces serial execution and a ten-second hard timeout (including
-a one-second pre-dispatch wait between starts). A private staging directory is
+shard, and enforces serial execution and a ten-second hard timeout. It waits
+one second after each completed shard before starting the next, outside the
+per-shard timeout. A private staging directory is
 always removed. Only a complete verified run, with each shard inside the
 600-second window, can export `runs/<run-id>.json` and all eight
 `shards/<index>/receipt.json` files. The aggregate contains the exact SHA-256 of

@@ -59,6 +59,9 @@ type BoundedObservationRunner struct {
 	Command     ObservationCommandSpec
 	Binding     ObservationBindingGuard
 	Now         func() time.Time
+	// InterShardDelay spaces serial shards after completion, outside the
+	// per-operation process timeout. Zero preserves existing callers.
+	InterShardDelay time.Duration
 }
 
 func (r BoundedObservationRunner) Run(ctx context.Context, runID string, plans []ObservationShardPlan) (BoundedObservationRun, error) {
@@ -89,8 +92,13 @@ func (r BoundedObservationRunner) Run(ctx context.Context, runID string, plans [
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			var startedShard bool
 			for plan := range jobs {
+				if startedShard && r.InterShardDelay > 0 {
+					waitObservationPace(ctx, r.InterShardDelay)
+				}
 				results <- r.observe(ctx, runRoot, plan, now)
+				startedShard = true
 			}
 		}()
 	}
@@ -133,6 +141,15 @@ func (r BoundedObservationRunner) Run(ctx context.Context, runID string, plans [
 		return BoundedObservationRun{}, errors.New("bounded observation runner could not publish receipt")
 	}
 	return run, nil
+}
+
+func waitObservationPace(ctx context.Context, delay time.Duration) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func (r BoundedObservationRunner) observe(parent context.Context, root string, plan ObservationShardPlan, now func() time.Time) ObservationRunShard {
@@ -192,6 +209,9 @@ func (r BoundedObservationRunner) observe(parent context.Context, root string, p
 func (r BoundedObservationRunner) validate(runID string, plans []ObservationShardPlan) error {
 	if r.OutputRoot == "" || !boundedObservationRunIDPattern.MatchString(runID) || !commitPattern.MatchString(r.Producer.Revision) || r.Producer.Repository != "StatPan/datapan-health" || !validObservationRunRegistry(r.Registry) || !validObservationBindingGuard(r.Registry, r.Binding) || !supportsBoundedObservationProcess() || r.BatchSize < 1 || r.BatchSize > 100 || r.MaxParallel < 1 || r.MaxParallel > 2 || r.Timeout < time.Second || r.Timeout > 20*time.Second || len(plans) != 8 || !validObservationCommand(r.Command) {
 		return errors.New("bounded observation runner input is invalid")
+	}
+	if r.InterShardDelay < 0 || r.InterShardDelay > time.Second || (r.InterShardDelay > 0 && r.MaxParallel != 1) {
+		return errors.New("bounded observation pacing requires serial shards with at most one second spacing")
 	}
 	seen := map[int]bool{}
 	for _, plan := range plans {

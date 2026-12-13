@@ -230,7 +230,7 @@ func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
 	if err != nil || !digestPattern.MatchString(pin.BinarySHA256) {
 		t.Fatalf("well-formed observe-capable lock rejected: %v", err)
 	}
-	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.43"), "{}", `{"extra":true,` + lockWithRelease(observeCapableRelease)[1:]} {
+	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.42"), "{}", `{"extra":true,` + lockWithRelease(observeCapableRelease)[1:]} {
 		if _, err := reviewedReleasePin(raw); !errors.Is(err, ErrTransportUnavailable) {
 			t.Fatalf("unapproved release lock accepted: %v", err)
 		}
