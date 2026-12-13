@@ -33,7 +33,7 @@ const (
 	// the existing eight-times-ten-second run schema cap.
 	maxProducerRun = 78 * time.Second
 
-	observeCapableRelease = "v0.1.43"
+	observeCapableRelease = "v0.1.44"
 )
 
 var ErrTransportUnavailable = errors.New("reviewed CLI static-plan transport is not pinned; no observation was attempted")

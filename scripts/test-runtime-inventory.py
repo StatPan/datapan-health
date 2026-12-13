@@ -23,7 +23,7 @@ IMAGE_LOCK = WRITER['IMAGE_LOCK']
 BINARIES = WRITER['BINARIES']
 REVISION = 'a' * 40
 CLI_REVISION = 'b' * 40
-CLI_RELEASE = 'v0.1.43'
+CLI_RELEASE = 'v0.1.44'
 REDACTED = 'not-for-inventory'
 
 
@@ -83,7 +83,7 @@ class RuntimeInventoryTest(unittest.TestCase):
             deps = [{'Path': 'golang.org/x/text', 'Version': 'v0.41.0'}]
             if name == CLI:
                 settings.update({'vcs.revision': CLI_REVISION, 'vcs.modified': 'false'})
-                deps.append({'Path': 'golang.org/x/net', 'Version': 'v0.62.0'})
+                deps.append({'Path': 'golang.org/x/net', 'Version': 'v0.64.0'})
             info = {'Path': module + '/cmd/' + command, 'Main': {'Path': module, 'Sum': REDACTED,
                     'Version': CLI_RELEASE if name == CLI else '(devel)'}, 'GoVersion': 'go1.26.12',
                     'Deps': deps, 'Settings': [{'Key': key, 'Value': value} for key, value in settings.items()]}
@@ -159,7 +159,7 @@ class RuntimeInventoryTest(unittest.TestCase):
         self.assertEqual(self.jq_seen.count('true'), 1)
         self.assertEqual(self.jq_seen.count('false'), 6)
         self.assertEqual([item['path'] for item in inventory['binaries']], ['/' + name for name in sorted(BINARIES)])
-        self.assertEqual(inventory['go_modules'], [{'path': 'golang.org/x/net', 'version': 'v0.62.0'},
+        self.assertEqual(inventory['go_modules'], [{'path': 'golang.org/x/net', 'version': 'v0.64.0'},
                                                    {'path': 'golang.org/x/text', 'version': 'v0.41.0'}])
         output = self.output / 'runtime-inventory.json'
         original = output.read_bytes()
@@ -227,7 +227,10 @@ class RuntimeInventoryTest(unittest.TestCase):
         for name, change in (
             ('health-scheduler', {'GoVersion': 'go1.26.11'}),
             ('health-gatus-config', {'Deps': [{'Path': 'golang.org/x/text', 'Version': 'v0.40.0'}]}),
-            (CLI, {'Deps': [{'Path': 'golang.org/x/net', 'Version': 'v0.62.0'}]}),
+            (CLI, {'Deps': [{'Path': 'golang.org/x/net', 'Version': 'v0.64.0'}]}),
+            (CLI, {'Deps': [{'Path': 'golang.org/x/net', 'Version': 'v0.62.0'},
+                            {'Path': 'golang.org/x/text', 'Version': 'v0.43.0'}]}),
+            ('health-runner', {'Deps': [{'Path': 'golang.org/x/net', 'Version': 'v0.63.0'}]}),
         ):
             with self.subTest(name=name):
                 self.mutate_info = lambda binary, info: info.update(change) if binary == name else None

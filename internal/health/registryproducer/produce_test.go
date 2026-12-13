@@ -212,8 +212,8 @@ func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("manual workflow runs only on Linux amd64")
 	}
-	// Construct hypothetical metadata in memory. No release or binary is
-	// substituted into the actual checked-in runtime dependency lock.
+	// Verify the actual embedded lock first. Construct only the negative
+	// cases in memory so the test catches drift from the approved version.
 	var lock runtimebundle.Lock
 	if err := json.Unmarshal([]byte(config.RegistryProducerRuntimeLock()), &lock); err != nil {
 		t.Fatal(err)
@@ -226,11 +226,11 @@ func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
 		}
 		return string(data)
 	}
-	pin, err := reviewedReleasePin(lockWithRelease(observeCapableRelease))
+	pin, err := reviewedReleasePin(config.RegistryProducerRuntimeLock())
 	if err != nil || !digestPattern.MatchString(pin.BinarySHA256) {
-		t.Fatalf("well-formed observe-capable lock rejected: %v", err)
+		t.Fatalf("checked-in observe-capable lock rejected: %v", err)
 	}
-	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.42"), "{}", `{"extra":true,` + lockWithRelease(observeCapableRelease)[1:]} {
+	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.42"), lockWithRelease("v0.1.43"), "{}", `{"extra":true,` + lockWithRelease(observeCapableRelease)[1:]} {
 		if _, err := reviewedReleasePin(raw); !errors.Is(err, ErrTransportUnavailable) {
 			t.Fatalf("unapproved release lock accepted: %v", err)
 		}

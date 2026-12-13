@@ -29,7 +29,7 @@ docker export "$runtime_container" > "$work/runtime.tar"
 docker rm "$runtime_container" >/dev/null
 # Check all shipped Go binaries, including the independently built CLI.
 # Health keeps its stricter Go 1.26.12 baseline; #1790 requires x/net
-# v0.62.0 and x/text v0.41.0 where linked.
+# v0.64.0 and x/text v0.41.0 where linked.
 for binary in health-runner health-scheduler health-public health-liveness health-gatus-config health-runtime-dependencies opt/datapan-cli/datapan; do
   cli=false
   [ "$binary" != opt/datapan-cli/datapan ] || cli=true
