@@ -1,0 +1,41 @@
+name: Manual ECMWF AIFS index observation
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-ecmwf-index-observation
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Observe the committed ECMWF index targets
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo 'Only a fresh manual run on main is permitted.' >&2
+            exit 1
+          fi
+          go run -mod=readonly ./cmd/ecmwf-index-observation > "$RUNNER_TEMP/ecmwf-index-receipts.json"
+      - name: Upload redacted receipts only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ecmwf-index-receipts
+          path: ${{ runner.temp }}/ecmwf-index-receipts.json
+          if-no-files-found: error
