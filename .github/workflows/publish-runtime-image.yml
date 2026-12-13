@@ -4,24 +4,31 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Exact merged main revision to publish (40 lowercase hex characters)
+        description: Exact merged main revision to build (40 lowercase hex characters)
         required: true
         type: string
+      publish:
+        description: Publish to GHCR after verification (requires rollback_image)
+        type: boolean
+        default: false
       rollback_image:
         description: Declared immutable prior runtime image for a later rollback handoff; never deployed here
-        required: true
+        required: false
         type: string
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: datapan-health-runtime-${{ inputs.source_sha }}
+  group: datapan-health-runtime-${{ inputs.publish == false && 'evidence-' || '' }}${{ inputs.source_sha }}
   cancel-in-progress: false
 
 jobs:
   publish:
+    if: inputs.publish == true
+    permissions:
+      contents: read
+      packages: write
     name: Build, reconcile, and receipt an ARM64 runtime digest
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -40,13 +47,15 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$ROLLBACK_IMAGE" =~ ^ghcr\.io/statpan/datapan-health-runtime@sha256:[0-9a-f]{64}$ ]]
 
-      - name: Check out the requested source revision
+      - &checkout
+        name: Check out the requested source revision
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
-      - name: Prove source is the current merged main tip
+      - &verify_source
+        name: Prove source is the current merged main tip
         shell: bash
         run: |
           set -euo pipefail
@@ -56,15 +65,17 @@ jobs:
           test -z "$(git status --porcelain)"
           printf 'SOURCE_CREATED=%s\n' "$(git show -s --format=%cI "$SOURCE_SHA")" >> "$GITHUB_ENV"
 
-      - name: Set up emulation and Buildx
+      - &emulate
+        name: Set up emulation and Buildx
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - &buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Run the existing release contract and local checks
         shell: bash
-        run: |
+        run: &build_runtime |
           set -euo pipefail
           make test quality image-smoke archive-smoke release-provenance-smoke
           PLATFORM=linux/arm64 OUTPUT_DIR=dist/images ./scripts/build-release-oci.sh
@@ -193,3 +204,59 @@ jobs:
             dist/images/infra-image-inputs.env
             dist/images/sha256sums.txt
             dist/images/runtime.oci.tar
+
+  build_only:
+    name: Verify ARM64 runtime packages without publication
+    if: inputs.publish == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      BUILD_ARTIFACT: datapan-health-runtime-evidence-${{ inputs.source_sha }}
+    steps:
+      - name: Require the reviewed main workflow and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == StatPan/datapan-health && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
+      - *checkout
+      - *verify_source
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 1.26.12
+          cache: false
+      - *emulate
+      - *buildx
+      - name: Build the same verified ARM64 runtime
+        shell: bash
+        run: *build_runtime
+      - name: Verify OCI identity and record linked packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv --without-pip "$RUNNER_TEMP/inventory-venv"
+          "$RUNNER_TEMP/inventory-venv/bin/python" -I scripts/write-runtime-build-receipt.py
+          "$RUNNER_TEMP/inventory-venv/bin/python" -I scripts/write-runtime-inventory.py
+          test -s dist/images/runtime-inventory.json
+      - name: Upload non-deployable ARM64 evidence
+        id: evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ env.BUILD_ARTIFACT }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/images/runtime-build-receipt.json
+            dist/images/infra-image-inputs.env
+            dist/images/sha256sums.txt
+            dist/images/runtime.oci.tar
+            dist/images/runtime-inventory.json
+      - name: Record archive and artifact identities
+        env:
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          ZIP_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          printf 'Source: %s\n\nOCI manifest: %s\n\nArtifact ID: %s\n\nArtifact ZIP SHA-256: %s\n\n' \
+            "$SOURCE_SHA" "$local_runtime_digest" "$ARTIFACT_ID" "$ZIP_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum dist/images/runtime.oci.tar dist/images/runtime-inventory.json >> "$GITHUB_STEP_SUMMARY"
