@@ -12,6 +12,9 @@ func TestRunRefusesNonManualMainBeforeReadingCredential(t *testing.T) {
 		{"GITHUB_EVENT_NAME": "schedule", "GITHUB_REPOSITORY": "StatPan/datapan-health", "GITHUB_REF": "refs/heads/main"},
 		{"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "different/datapan-health", "GITHUB_REF": "refs/heads/main"},
 		{"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "StatPan/datapan-health", "GITHUB_REF": "refs/heads/feature"},
+		{"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "StatPan/datapan-health", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "2"},
+		{"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "statpan/datapan-health", "GITHUB_REF": "refs/heads/main"},
+		{"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "StatPan/datapan-health", "GITHUB_REF": "refs/heads/MAIN"},
 	} {
 		getenv := func(name string) string {
 			value, ok := variables[name]

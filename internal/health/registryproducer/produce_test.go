@@ -7,12 +7,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/StatPan/datapan-health/config"
 	"github.com/StatPan/datapan-health/internal/health"
+	"github.com/StatPan/datapan-health/internal/runtimebundle"
 )
 
 const fixtureKey = "synthetic-secret-not-for-export"
@@ -194,5 +197,52 @@ func TestMissingTransportCannotRunOrWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a blocked run wrote output")
+	}
+}
+
+func TestObserveCapableReleaseAndBinaryMatch(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("manual workflow runs only on Linux amd64")
+	}
+	// Construct hypothetical metadata in memory. No release or binary is
+	// substituted into the actual checked-in runtime dependency lock.
+	var lock runtimebundle.Lock
+	if err := json.Unmarshal([]byte(config.RegistryProducerRuntimeLock()), &lock); err != nil {
+		t.Fatal(err)
+	}
+	lockWithRelease := func(version string) string {
+		lock.CLI.Release = version
+		data, err := json.Marshal(lock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	pin, err := reviewedReleasePin(lockWithRelease(observeCapableRelease))
+	if err != nil || !digestPattern.MatchString(pin.BinarySHA256) {
+		t.Fatalf("well-formed observe-capable lock rejected: %v", err)
+	}
+	for _, raw := range []string{lockWithRelease("v0.1.40"), lockWithRelease("v0.1.43"), "{}"} {
+		if _, err := reviewedReleasePin(raw); !errors.Is(err, ErrTransportUnavailable) {
+			t.Fatalf("unapproved release lock accepted: %v", err)
+		}
+	}
+	binary := filepath.Join(t.TempDir(), "offline-bytes")
+	payload := []byte("offline fixture (never executed)")
+	if err := os.WriteFile(binary, payload, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCLIFile(binary, digest(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCLIFile(binary, pin.BinarySHA256); !errors.Is(err, ErrTransportUnavailable) {
+		t.Fatalf("binary that differs from pin accepted: %v", err)
+	}
+	alias := binary + ".symlink"
+	if err := os.Symlink(binary, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCLIFile(alias, digest(payload)); !errors.Is(err, ErrTransportUnavailable) {
+		t.Fatalf("symlinked binary accepted: %v", err)
 	}
 }

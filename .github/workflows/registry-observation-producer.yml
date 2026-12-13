@@ -12,10 +12,16 @@ concurrency:
 
 jobs:
   produce:
-    if: github.repository == 'StatPan/datapan-health' && github.ref == 'refs/heads/main'
+    if: github.repository == 'StatPan/datapan-health' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
+      - name: Enforce exact manual main and first attempt
+        run: |
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = StatPan/datapan-health
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
@@ -42,7 +48,23 @@ jobs:
         run: |
           go build -trimpath -o "$RUNNER_TEMP/health-registry-producer" ./cmd/health-registry-producer
           "$RUNNER_TEMP/health-registry-producer" --check-candidate --registry-dir "$GITHUB_WORKSPACE/candidate-registry"
-          "$RUNNER_TEMP/health-registry-producer" --check-transport --datapan-cli "$RUNNER_TEMP/datapan"
+      - name: Install verified observe-capable CLI
+        run: |
+          "$RUNNER_TEMP/health-registry-producer" --check-release
+          lock=config/runtime-dependencies.json
+          version=$(jq -er .cli.release "$lock")
+          archive_sha=$(jq -er .cli.linux_binaries.amd64.archive_sha256 "$lock")
+          distribution="datapan-cli_${version}_linux_amd64"
+          scratch=$(mktemp -d "$RUNNER_TEMP/datapan-cli.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          curl --fail --silent --show-error --location --max-redirs 3 --proto "=https" --proto-redir "=https" \
+            --noproxy "*" --max-time 90 --max-filesize 67108864 --output "$scratch/archive.tgz" \
+            "https://github.com/StatPan/datapan-cli/releases/download/$version/$distribution.tar.gz"
+          printf '%s  %s\n' "$archive_sha" "$scratch/archive.tgz" | sha256sum --check --status
+          tar -xOzf "$scratch/archive.tgz" "$distribution/datapan" > "$scratch/datapan"
+          chmod 0500 "$scratch/datapan"
+          "$RUNNER_TEMP/health-registry-producer" --check-transport --datapan-cli "$scratch/datapan"
+          mv "$scratch/datapan" "$RUNNER_TEMP/datapan"
       - name: Attempt bounded observation (requires a reviewed CLI pin)
         env:
           DATAPAN_DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATAPAN_DATA_GO_KR_SERVICE_KEY }}
@@ -55,10 +77,12 @@ jobs:
             --registry-dir "$GITHUB_WORKSPACE/candidate-registry" \
             --output-dir "$RUNNER_TEMP/health-registry-observation" \
             --datapan-cli "$RUNNER_TEMP/datapan"
+          receipt="$RUNNER_TEMP/health-registry-observation/runs/health-run-gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          sum=$(sha256sum -- "$receipt")
+          printf 'Aggregate SHA-256: %s\n' "${sum%% *}"
       - name: Upload complete redacted producer bytes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: health-registry-observation-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/health-registry-observation/
           if-no-files-found: error
-          retention-days: 1

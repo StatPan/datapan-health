@@ -30,9 +30,16 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	output := flags.String("output-dir", "", "absolute new artifact directory")
 	cli := flags.String("datapan-cli", "", "absolute reviewed CLI binary path")
 	check := flags.Bool("check-candidate", false, "verify only public checkout bytes without a credential")
+	checkRelease := flags.Bool("check-release", false, "gate download on the reviewed CLI release lock")
 	checkTransport := flags.Bool("check-transport", false, "verify only the pinned CLI binary without a credential")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errors.New("invalid health registry producer arguments")
+	}
+	if *checkRelease {
+		if *check || *checkTransport || *registryDir != "" || *output != "" || *cli != "" {
+			return errors.New("invalid health registry producer arguments")
+		}
+		return registryproducer.CheckReleaseLock()
 	}
 	if *checkTransport {
 		if *check || *registryDir != "" || *output != "" {
@@ -43,7 +50,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if !filepath.IsAbs(*registryDir) || (*check && (*output != "" || *cli != "")) {
 		return errors.New("invalid health registry producer arguments")
 	}
-	if !*check && (getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || getenv("GITHUB_REPOSITORY") != "StatPan/datapan-health" || getenv("GITHUB_REF") != "refs/heads/main") {
+	if !*check && (getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || getenv("GITHUB_REPOSITORY") != "StatPan/datapan-health" || getenv("GITHUB_REF") != "refs/heads/main" || getenv("GITHUB_RUN_ATTEMPT") != "1") {
 		return errors.New("producer requires a manual datapan-health main workflow")
 	}
 	candidate, err := registryproducer.VerifyCandidate(*registryDir)

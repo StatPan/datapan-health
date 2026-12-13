@@ -11,11 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/StatPan/datapan-health/config"
 	"github.com/StatPan/datapan-health/internal/health"
+	"github.com/StatPan/datapan-health/internal/runtimebundle"
 )
 
 const (
@@ -27,9 +30,7 @@ const (
 	operationTimeout  = 10 * time.Second
 	maxCLIReceipt     = 2048
 
-	// Deliberately unset until an immutable CLI implementation of the exact
-	// static-plan contract is reviewed. An old CLI is never a fallback.
-	cliBinarySHA = ""
+	observeCapableRelease = "v0.1.42"
 )
 
 var ErrTransportUnavailable = errors.New("reviewed CLI static-plan transport is not pinned; no observation was attempted")
@@ -121,9 +122,34 @@ func RunWorker(ctx context.Context, args []string) error {
 	return observeCLI(ctx, args[1], args[2], key, plans[index])
 }
 
+// CheckReleaseLock gates download on the reviewed observe-capable release.
+func CheckReleaseLock() error {
+	_, err := reviewedReleasePin(config.RegistryProducerRuntimeLock())
+	return err
+}
+
+func reviewedReleasePin(raw string) (runtimebundle.Binary, error) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return runtimebundle.Binary{}, ErrTransportUnavailable
+	}
+	var lock runtimebundle.Lock
+	if json.Unmarshal([]byte(raw), &lock) != nil || lock.Validate() != nil || lock.CLI.Release != observeCapableRelease {
+		return runtimebundle.Binary{}, ErrTransportUnavailable
+	}
+	return lock.CLI.Binaries[runtime.GOARCH], nil
+}
+
 // VerifyTransport checks the immutable CLI binary without looking up a credential.
 func VerifyTransport(path string) error {
-	if !filepath.IsAbs(path) || !digestPattern.MatchString(cliBinarySHA) {
+	pin, err := reviewedReleasePin(config.RegistryProducerRuntimeLock())
+	if err != nil {
+		return err
+	}
+	return verifyCLIFile(path, pin.BinarySHA256)
+}
+
+func verifyCLIFile(path, binarySHA string) error {
+	if !filepath.IsAbs(path) {
 		return ErrTransportUnavailable
 	}
 	info, err := os.Lstat(path)
@@ -137,7 +163,7 @@ func VerifyTransport(path string) error {
 	defer file.Close()
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(file, info.Size()+1))
-	if err != nil || n != info.Size() || hex.EncodeToString(h.Sum(nil)) != cliBinarySHA {
+	if err != nil || n != info.Size() || hex.EncodeToString(h.Sum(nil)) != binarySHA {
 		return ErrTransportUnavailable
 	}
 	return nil
