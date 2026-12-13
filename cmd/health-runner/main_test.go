@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"net/http"
@@ -108,6 +109,71 @@ func TestAdapterRejectsBeforeArchiveAndGatus(t *testing.T) {
 				}
 				if strings.Contains(string(output), "synthetic-test-token") || strings.Contains(string(output), entry.Endpoint.Host) {
 					t.Fatal("unsafe rejection output")
+				}
+			}
+		})
+	}
+}
+
+func TestMigratedDeliveryAnchorNeedsAdmittedReceiptAndGatusAcceptance(t *testing.T) {
+	canaryPath, err := filepath.Abs("../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := health.LoadCanaryConfig(canaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ suffix, key string }{{"04", "public-data_private-resource-services"}, {"07", "public-data_weather-nearby-realtime"}} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			var accepted atomic.Bool
+			var posts atomic.Int32
+			gatus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				posts.Add(1)
+				if req.Method != http.MethodPost || req.URL.Path != "/api/v1/endpoints/"+tc.key+"/external" {
+					t.Error("unexpected synthetic delivery target")
+				}
+				if accepted.Load() {
+					w.WriteHeader(http.StatusAccepted)
+				} else {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer gatus.Close()
+			base, err := health.ReadReceipt("../../testdata/receipts/cli-catalog/v0.1.40-registry-45b9d38a-op" + tc.suffix + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			path, archive := filepath.Join(dir, "receipt.json"), filepath.Join(dir, "archive.jsonl")
+			journal := health.NewDeliveryAnchorJournal(health.DeliveryJournalPath(archive, ""), config)
+			for _, name := range []string{"wrong revision", "gatus rejected", "durable acknowledgement"} {
+				r := base
+				r.ObservedAt = time.Now().UTC()
+				if name == "wrong revision" {
+					r.Registry.DatasetRevision = strings.Repeat("a", 40)
+				}
+				want := name == "durable acknowledgement"
+				accepted.Store(want)
+				raw, err := json.Marshal(r)
+				if err != nil || os.WriteFile(path, raw, 0600) != nil {
+					t.Fatal("write receipt fixture")
+				}
+				cmd := exec.Command(os.Args[0], "-test.run=^TestAdapterChild$")
+				cmd.Env = append(os.Environ(), "HEALTH_ADAPTER_TEST_CHILD=1", "HEALTH_ADAPTER_TEST_ARGS="+strings.Join([]string{"-receipt", path, "-archive", archive, "-canaries", canaryPath, "-gatus-url", gatus.URL, "-token", "synthetic-test-token"}, "\n"))
+				before := posts.Load()
+				if _, err := cmd.CombinedOutput(); (err == nil) != want {
+					t.Fatalf("%s: adapter result unexpected: %v", name, err)
+				}
+				if (posts.Load() != before) != (name != "wrong revision") {
+					t.Fatalf("%s: unexpected push count", name)
+				}
+				doc, err := journal.Snapshot(context.Background(), time.Now().UTC())
+				if err != nil || (len(doc.Anchors) == 1) != want {
+					t.Fatalf("%s: anchor state unexpected: %+v %v", name, doc, err)
+				}
+				if want && (doc.Anchors[0].EndpointKey != tc.key || !doc.Anchors[0].ObservedAt.Equal(r.ObservedAt)) {
+					t.Fatalf("%s: incorrect cutoff: %+v", name, doc)
 				}
 			}
 		})

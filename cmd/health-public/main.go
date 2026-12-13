@@ -98,6 +98,7 @@ func main() {
 	if err != nil {
 		fatalAt(startupStageSelfReadiness)
 	}
+	source.WithSchedulerDeliveryAnchors(readinessSource)
 	cachedReadiness, err := health.NewCachedHealthSelfReadinessSource(readinessSource, time.Second, time.Second)
 	if err != nil {
 		fatalAt(startupStageSelfReadiness)

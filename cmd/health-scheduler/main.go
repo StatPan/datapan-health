@@ -51,6 +51,13 @@ func main() {
 	// binding once before serving readiness or launching any provider request.
 	dependencyReason := runtimeDependencyPreflight(config, runner)
 
+	archive := env("RECEIPT_ARCHIVE", "data/receipts.jsonl")
+	journal := health.DeliveryJournalPath(archive, os.Getenv("RECEIPT_DELIVERY_JOURNAL"))
+	anchorConfig := config
+	if planControl.required && !planControl.legacySafe {
+		anchorConfig.Canaries = nil
+	}
+	anchors := health.NewDeliveryAnchorJournal(journal, anchorConfig)
 	preflight := func() string {
 		if planControl.required && !planControl.legacySafe {
 			return "operation_plan_activation_unavailable"
@@ -70,9 +77,8 @@ func main() {
 		if _, err := health.LoadCatalog(runner.HealthCatalogPath, config.CatalogSHA256); err != nil {
 			return "catalog_unavailable"
 		}
-		archive := env("RECEIPT_ARCHIVE", "data/receipts.jsonl")
 		statePath := env("SCHEDULER_STATE", "data/scheduler-state.json")
-		for _, path := range []string{statePath, filepath.Join(filepath.Dir(statePath), "receipt-staging", ".staging-write-check"), archive, env("RECEIPT_DELIVERY_JOURNAL", archive+".deliveries.jsonl")} {
+		for _, path := range []string{statePath, filepath.Join(filepath.Dir(statePath), "receipt-staging", ".staging-write-check"), archive, journal} {
 			if !health.CheckWriteBoundary(path) {
 				return "storage_unavailable"
 			}
@@ -89,7 +95,7 @@ func main() {
 	livenessSource := health.NewFileLivenessSource(livenessStatePath)
 	livenessTargets, livenessTargetsErr := health.LoadLivenessTargets(livenessTargetsPath)
 
-	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: healthSchedulerHandlerWithLiveness(scheduler, preflight, planControl.currentStatus, livenessSource), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: withDeliveryAnchors(healthSchedulerHandlerWithLiveness(scheduler, preflight, planControl.currentStatus, livenessSource), anchors), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
 		log.Fatal("scheduler HTTP listener unavailable")
@@ -409,5 +415,36 @@ func scheduleCoverageLifecycle() (*health.ScheduleCoverageLifecycle, error) {
 		ReceiptPath:         env("SCHEDULE_COVERAGE_RECEIPT", "config/registry/operation-manifest-receipt.json"),
 		ShardCount:          shards,
 		DryRun:              dryRun,
+	})
+}
+
+func withDeliveryAnchors(next http.Handler, anchors *health.DeliveryAnchorJournal) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != health.DeliveryAnchorsPath {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 250*time.Millisecond)
+		defer cancel()
+		doc, err := anchors.Snapshot(ctx, time.Now().UTC())
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(doc)
+		}
 	})
 }
