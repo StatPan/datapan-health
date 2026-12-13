@@ -501,6 +501,9 @@ func TestPublicStatusSourceSeparatesRawObservationIncidentAndRecovery(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Replay incident semantics on unchanged identities; the fixture contains no revision.
+	config.Canaries[3], config.Canaries[5] = config.Canaries[5], config.Canaries[3]
+	config.Canaries[5], config.Canaries[7] = config.Canaries[7], config.Canaries[5]
 	var fixture struct {
 		SchemaVersion      string `json:"schema_version"`
 		MissingCanaryIndex int    `json:"missing_canary_index"`
@@ -742,7 +745,7 @@ func TestGatusPublicStatusPerKey404KeepsOnlyObservedCanaries(t *testing.T) {
 		}
 		for index, canary := range config.Canaries {
 			operation := byID[canary.OperationID]
-			if index == 1 {
+			if index == 1 || index == 3 || index == 6 {
 				if operation.ObservationState != "not_observed" || operation.Availability != "unknown" {
 					t.Fatalf("404 key should remain unobserved: %+v", operation)
 				}
@@ -818,6 +821,12 @@ func TestGatusPublicStatusUsesBoundedPerKeyReadsAndIgnoresHugeAggregate(t *testi
 		t.Fatalf("per-key read concurrency=%d; want 1..%d", maximumActive.Load(), maxGatusStatusReadConcurrency)
 	}
 	for _, operation := range document.Operations {
+		if operation.OperationID == "dpr-op-00000004" || operation.OperationID == "dpr-op-00000007" {
+			if operation.Availability != "unknown" || operation.ObservedAt != nil || len(operation.History) != 0 {
+				t.Fatalf("unversioned migrated route result was projected: %+v", operation)
+			}
+			continue
+		}
 		if operation.Availability != "operational" || operation.ObservationState != "current" {
 			t.Fatalf("per-key native result was not projected: %+v", operation)
 		}
@@ -1297,5 +1306,39 @@ func TestPublicStatusSchemaRejectsPrivateFields(t *testing.T) {
 	unsafeLegacy, _ := json.Marshal(legacyValue)
 	if schemas.ValidateLegacyDependencyStatusV1(unsafeLegacy) == nil {
 		t.Fatal("legacy schema accepted a private operation field")
+	}
+}
+
+func TestMigratedLegacyGatusRoutesDoNotInheritUnversionedIncidents(t *testing.T) {
+	config := schedulerConfig(t, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := testGatusEndpointKeyFromPath(r.URL.Path)
+		writeTestGatusEndpointStatus(t, w, key, []gatusPublicResult{
+			{Success: false, Timestamp: publicNow.Add(-3 * time.Minute)},
+			{Success: false, Timestamp: publicNow.Add(-2 * time.Minute)},
+			{Success: true, Timestamp: publicNow.Add(-time.Minute)},
+		})
+	}))
+	defer server.Close()
+	source, err := NewGatusPublicStatusSource(server.URL, config, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.now = func() time.Time { return publicNow }
+	status, err := source.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range status.Operations {
+		switch row.OperationID {
+		case "dpr-op-00000004", "dpr-op-00000007":
+			if row.ObservationState != "not_observed" || row.Availability != "unknown" || row.RawObservationState != "unknown" || row.IncidentState != "unknown" || row.PendingCount != 0 || row.ObservedAt != nil || row.HistoryStartedAt != nil || len(row.History) != 0 {
+				t.Fatalf("unversioned incident carried over to the reviewed route: %+v", row)
+			}
+		default:
+			if len(row.History) != 3 || row.ObservedAt == nil {
+				t.Fatalf("unchanged route lost its ordinary history: %+v", row)
+			}
+		}
 	}
 }

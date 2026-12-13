@@ -29,6 +29,10 @@ fallback, or claim of upstream endpoint retirement. The ten Health operation
 IDs, Gatus mappings, schedules, request budgets and credential policy remain
 unchanged. Previous routes, policies and release receipts cannot become current
 healthy evidence. SISUL remains on the Registry #724/#727 version 2 gateway.
+The legacy Gatus result API carries no catalog or route version. For these two
+migrated keys the public legacy projection therefore reports unknown, without
+relabeling old rows as v2 or mixing them into incident history. Gatus writes and
+keys remain unchanged. Revision-aware readback is a separate runtime gate.
 
 Assertion policy, reference model and release candidate are exact source bytes
 from `dce8f2c73008fea5500e9604a2a6b39db13aa659`; the source pin is separate from

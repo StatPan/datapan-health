@@ -434,6 +434,10 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 	operations := make([]PublicOperationStatus, 0, len(s.canaries.Canaries))
 	for index, canary := range s.canaries.Canaries {
 		operation := PublicOperationStatus{OperationID: canary.OperationID, ObservationState: "not_observed", RawObservationState: "unknown", IncidentState: "unknown", ConsecutiveFailureThreshold: canary.ConsecutiveFailuresBeforeIncident, Availability: "unknown", Diagnosis: unknownPublicDiagnosis()}
+		if legacyGatusRouteUnversioned(canary.OperationID) {
+			operations = append(operations, operation)
+			continue
+		}
 		results := resultsByCanary[index]
 		operation.History = boundedPublicResultHistory(results, now)
 		if len(operation.History) > 0 {
@@ -465,6 +469,14 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 		return PublicStatusDocument{}, errors.New("public status source unavailable")
 	}
 	return document, nil
+}
+
+// The fixed Gatus keys survive these Registry route migrations, so native
+// Gatus rows (including heartbeat rows) can mix old and new identities. A
+// timestamp or delivery ACK alone does not identify a row. Hold the migrated
+// legacy views unknown until revision-aware readback is available.
+func legacyGatusRouteUnversioned(operationID string) bool {
+	return operationID == "dpr-op-00000004" || operationID == "dpr-op-00000007"
 }
 
 func (s *GatusPublicStatusSource) readEndpointStatus(ctx context.Context, key string) ([]gatusPublicResult, error) {

@@ -24,3 +24,10 @@ The mounted projection is self-contained at one root: it contains `reports/opera
 The recovery target seeds each exact synthetic quota scope with one valid active lease from the prior accounting window, then sends one selected operation through the production worker. The worker must persist a typed no-request window-drain attempt without invoking the CLI or contacting the local provider. The test releases only those local seeded leases through the quota authority, waits for the persisted 30-second cooldown, and proves the same operation succeeds through the compiled CLI and exact-key Gatus readback. This controlled state is isolated to the source-QA fixture; it does not alter provider quotas or the full-population run.
 
 The runtime-bundle installer test covers bounded acceptance of the plan-bearing release manifest and its immutable binding. The actual-CLI target stages the complete read-only artifact projection separately; the installer test does not download the entire operation-artifact closure.
+
+The historical reproduction is deliberately not run against the refreshed
+12,945-identity projection. Set `HISTORICAL_HEALTH_WORKTREE` to a clean, separate
+checkout at Health `b815ce35322c1806c1454d512c3d383a2d3bf231` and pass the retained
+private path as `HISTORICAL_FIXTURE` to `make operation-plan-actual-cli-repro`.
+The old harness rechecks the original manifest and index hashes and opens
+retained attempt state read-only; no historical fixture is recast as current.
