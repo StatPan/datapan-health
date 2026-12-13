@@ -296,6 +296,8 @@ func probeDeadline(entry CatalogEntry) time.Duration {
 	return cliStartupGrace + time.Duration(entry.Execution.TimeoutCeilingMS)*time.Millisecond + receiptWriteGrace
 }
 
+const schedulerFallbackCLIVersion = "scheduler-receiptless-fallback"
+
 func (s *Scheduler) receiptlessOutcome(entry CatalogEntry, started, observed time.Time, cliErr, contextErr error) (Receipt, error) {
 	probeID, err := schedulerProbeID()
 	if err != nil {
@@ -326,7 +328,7 @@ func (s *Scheduler) receiptlessOutcome(entry CatalogEntry, started, observed tim
 		},
 		Registry:    Registry{DatasetID: acceptedRegistryDatasetID, DatasetRevision: s.config.ConsumptionProvenance.RegistryDatasetRevision, RegistrySHA256: s.config.ConsumptionProvenance.SourceRegistrySHA256, ManifestSHA256: s.config.ConsumptionProvenance.ReleaseManifestSHA256},
 		Policy:      &Policy{Key: entry.Policy.Key, Version: entry.Policy.Version, Authority: entry.Policy.Authority, MaxLevel: entry.Policy.MaxLevel},
-		Execution:   Execution{CLIVersion: "scheduler-receiptless-fallback", Attempted: true, TimeoutMS: int64(entry.Execution.TimeoutCeilingMS), RequestBudget: entry.Execution.RequestBudget, SafeParameterNames: parameterNames},
+		Execution:   Execution{CLIVersion: schedulerFallbackCLIVersion, Attempted: true, TimeoutMS: int64(entry.Execution.TimeoutCeilingMS), RequestBudget: entry.Execution.RequestBudget, SafeParameterNames: parameterNames},
 		Observation: Observation{MaxLevel: entry.Policy.MaxLevel, LatencyMS: latency, ProviderMessageClass: "not_observed", DataPresence: "not_observed", SchemaStatus: "not_observed", FreshnessStatus: "not_observed"},
 		Assessment:  Assessment{Outcome: "indeterminate", Category: category, Retryable: category == "timeout", ReasonCode: reason, NextActions: []string{"review scheduler and provider evidence"}},
 		Redaction:   Redaction{CredentialsRemoved: true, QueryValuesRemoved: true, ResponseRowsRemoved: true},

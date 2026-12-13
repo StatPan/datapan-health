@@ -709,8 +709,8 @@ func TestGatusPublicStatusPerKey404KeepsOnlyObservedCanaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if requests.Load() != int64(len(config.Canaries)) || len(document.Operations) != len(config.Canaries) {
-			t.Fatalf("all configured keys were not read: requests=%d operations=%d", requests.Load(), len(document.Operations))
+		if requests.Load() != int64(len(config.Canaries)-2) || len(document.Operations) != len(config.Canaries) {
+			t.Fatalf("unanchored keys should not be read, but all operations should remain present: requests=%d operations=%d", requests.Load(), len(document.Operations))
 		}
 		for _, operation := range document.Operations {
 			if operation.ObservationState != "not_observed" || operation.Availability != "unknown" || operation.ObservedAt != nil || len(operation.History) != 0 {
@@ -814,8 +814,8 @@ func TestGatusPublicStatusUsesBoundedPerKeyReadsAndIgnoresHugeAggregate(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if aggregateRequests.Load() != 0 || perKeyRequests.Load() != int64(len(knownKeys)) {
-		t.Fatalf("aggregate/per-key requests=%d/%d; want 0/%d", aggregateRequests.Load(), perKeyRequests.Load(), len(knownKeys))
+	if aggregateRequests.Load() != 0 || perKeyRequests.Load() != int64(len(knownKeys)-2) {
+		t.Fatalf("aggregate/per-key requests=%d/%d; want 0/%d", aggregateRequests.Load(), perKeyRequests.Load(), len(knownKeys)-2)
 	}
 	if maximumActive.Load() > maxGatusStatusReadConcurrency || maximumActive.Load() < 1 {
 		t.Fatalf("per-key read concurrency=%d; want 1..%d", maximumActive.Load(), maxGatusStatusReadConcurrency)

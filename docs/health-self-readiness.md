@@ -64,3 +64,40 @@ This repository does not deploy or modify statpan-infra. Its owner must:
 
 Local test or CI success, a 200 /live, old archive rows, and source merge each
 prove different things. None alone proves production self-monitoring.
+
+## Revision cutover for the two migrated Gatus keys
+
+`GET`/`HEAD /delivery-anchors` is a scheduler-private sibling of `/liveness`.
+It returns only the Registry revision and at most two `(endpoint_key,
+observed_at)` anchors. Never expose it through ingress; `health-public` derives
+it from the existing private self-readiness URL. The scheduler reads its own
+append-only `RECEIPT_DELIVERY_JOURNAL`; preserve that file across restarts.
+Do not truncate or rotate it in place. A temporarily unavailable or malformed
+journal does not reuse old cached evidence.
+
+For `dpr-op-00000004` and `dpr-op-00000007`, the boundary is the earliest
+original `observed_at` of an admitted, actually attempted CLI receipt whose
+Gatus delivery was acknowledged and durably journaled for the current Registry
+revision. An archived receipt without a delivery ACK is insufficient. The
+receipt-less scheduler fallback, unattempted receipts, and pre-change ACKs
+that lack the `anchor_eligible` marker cannot establish an anchor. The adapter
+only records that marker after admission and successful delivery. A later ACK
+from a different revision invalidates a conflicting boundary; this check is not
+a substitute for an exclusive writer.
+
+**Stop old before starting new.** The rollout owner must stop every older
+scheduler, drain or stop its in-flight runner deliveries, and rule out other
+writers to the two fixed keys before starting the new writer. Do not run the
+old and new writers concurrently, even during rollback. Verify comparable
+clocks and that the last old Gatus row is strictly earlier than the first
+eligible observation for each key; if this ordering cannot be established,
+leave the anchor projection disabled (keep the old public image or do not
+expose the private anchor read) until a clean evidence boundary is verified.
+If a rollback allows old-revision writes, do not resume from the previous
+anchor: re-establish a clean journal/Gatus cutover under separately authorized
+operations. This repo makes no routing or deployment change.
+
+The cutoff is an ordering boundary, not a per-row identity join or a public
+readback receipt. Gatus rows at or after it, including native heartbeat rows,
+remain subject to the normal freshness and incident rules. No synthetic
+latency, synthetic observation, or delivery claim is added to public output.

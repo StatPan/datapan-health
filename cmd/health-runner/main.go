@@ -19,9 +19,7 @@ func main() {
 	flag.StringVar(&canaryPath, "canaries", env("CANARY_CONFIG", "config/canaries.json"), "public canary identity mapping")
 	journalPath := flag.String("delivery-journal", env("RECEIPT_DELIVERY_JOURNAL", ""), "private Gatus acceptance journal")
 	flag.Parse()
-	if *journalPath == "" {
-		*journalPath = archivePath + ".deliveries.jsonl"
-	}
+	*journalPath = health.DeliveryJournalPath(archivePath, *journalPath)
 
 	if receiptPath == "" || token == "" {
 		fmt.Fprintln(os.Stderr, "receipt and token are required")
@@ -48,7 +46,9 @@ func main() {
 		fail(fmt.Errorf("push summary: %w", err))
 	}
 	canary, _ := canaries.CanaryFor(receipt)
-	if err := health.StoreDeliveryAcknowledgement(*journalPath, receipt, canary); err != nil {
+	journalCtx, cancelJournal := context.WithTimeout(context.Background(), time.Second)
+	defer cancelJournal()
+	if err := health.StoreDeliveryAcknowledgement(journalCtx, *journalPath, receipt, canary); err != nil {
 		fail(err)
 	}
 }

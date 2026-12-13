@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/StatPan/datapan-health/internal/health"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/StatPan/datapan-health/internal/health"
 )
 
 func TestScheduleCoverageLifecycleFromSchedulerEnvironmentIsDryRunOnly(t *testing.T) {
@@ -367,5 +369,40 @@ func TestLegacySuppressionRequiresExactKnownCanaryIDs(t *testing.T) {
 	}
 	if _, err := filterSuppressedLegacyCanaries(config, []string{config.Canaries[0].OperationID, config.Canaries[0].OperationID}); err == nil {
 		t.Fatal("runtime accepted a repeated legacy suppression identity")
+	}
+}
+
+func TestPrivateDeliveryAnchorRoute(t *testing.T) {
+	config, err := health.LoadCanaryConfig("../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := health.NewDeliveryAnchorJournal(filepath.Join(t.TempDir(), "missing.jsonl"), config)
+	handler := withDeliveryAnchors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }), journal)
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{http.MethodGet, health.DeliveryAnchorsPath, 200}, {http.MethodHead, health.DeliveryAnchorsPath, 200},
+		{http.MethodPost, health.DeliveryAnchorsPath, 405}, {http.MethodGet, health.DeliveryAnchorsPath + "?key=other", 404},
+		{http.MethodGet, "/liveness", 418},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.code {
+			t.Fatalf("%s %s: got %d", tc.method, tc.path, w.Code)
+		}
+		if tc.code != 418 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("private response is cacheable")
+		}
+		if tc.method == http.MethodHead && w.Body.Len() != 0 {
+			t.Fatal("HEAD has a body")
+		}
+		if tc.method == http.MethodGet && tc.code == 200 {
+			var doc health.DeliveryAnchors
+			if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || doc.Anchors == nil || len(doc.Anchors) != 0 || doc.RegistryRevision != config.ConsumptionProvenance.RegistryDatasetRevision {
+				t.Fatalf("unexpected empty anchor document: %+v %v", doc, err)
+			}
+		}
 	}
 }

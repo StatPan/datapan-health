@@ -62,6 +62,12 @@ is `unknown`; it cannot promote an owned service. Diagnosis is projected only
 from a separately reviewed accepted input, otherwise it is `unknown` with no
 action IDs.
 
+For the two migrated fixed keys, a private scheduler delivery anchor must
+match the current Registry revision before Gatus results are eligible. The
+latest result, history and incident exclude results before the anchor;
+results at the anchor count. Missing or invalid anchor evidence does not
+change other canaries. See [the cutover requirements](health-self-readiness.md#revision-cutover-for-the-two-migrated-gatus-keys).
+
 The Korean HTML projection displays only source-sanitized title, institution,
 description, and operation-name metadata from the pinned artifact. Missing or
 unsafe field states remain visible. Registry operation hashes and internal

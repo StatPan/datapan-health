@@ -270,11 +270,12 @@ type PublicStatusSource interface {
 }
 
 type GatusPublicStatusSource struct {
-	statusBaseURL *url.URL
-	client        *http.Client
-	timeout       time.Duration
-	canaries      CanaryConfig
-	now           func() time.Time
+	deliveryAnchors *SchedulerHealthSelfReadinessSource
+	statusBaseURL   *url.URL
+	client          *http.Client
+	timeout         time.Duration
+	canaries        CanaryConfig
+	now             func() time.Time
 }
 
 func NewGatusPublicStatusSource(statusURL string, canaries CanaryConfig, timeout time.Duration) (*GatusPublicStatusSource, error) {
@@ -310,6 +311,11 @@ func NewGatusPublicStatusSource(statusURL string, canaries CanaryConfig, timeout
 	baseURL.Fragment = ""
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	return &GatusPublicStatusSource{statusBaseURL: &baseURL, client: client, timeout: timeout, canaries: canaryCopy, now: time.Now}, nil
+}
+
+// WithSchedulerDeliveryAnchors attaches the optional private read path before serving.
+func (s *GatusPublicStatusSource) WithSchedulerDeliveryAnchors(source *SchedulerHealthSelfReadinessSource) {
+	s.deliveryAnchors = source
 }
 
 func gatusStatusBasePath(path string) (string, bool) {
@@ -387,6 +393,16 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 	}
 	snapshotCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	var anchorRead chan map[string]time.Time
+	if s.deliveryAnchors != nil && len(configuredMigratedKeys(s.canaries)) > 0 {
+		anchorRead = make(chan map[string]time.Time, 1)
+		go func() {
+			anchorCtx, stop := context.WithTimeout(snapshotCtx, 500*time.Millisecond)
+			defer stop()
+			anchors, _ := s.deliveryAnchors.deliveryAnchorSnapshot(anchorCtx, s.canaries, s.now().UTC())
+			anchorRead <- anchors
+		}()
+	}
 	resultsByCanary := make([][]gatusPublicResult, len(s.canaries.Canaries))
 	jobs := make(chan int)
 	var workers sync.WaitGroup
@@ -412,7 +428,10 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 		}()
 	}
 
-	for index := range s.canaries.Canaries {
+	for index, canary := range s.canaries.Canaries {
+		if migratedDeliveryKey(canary.OperationID) != "" {
+			continue
+		}
 		select {
 		case jobs <- index:
 		case <-snapshotCtx.Done():
@@ -427,18 +446,50 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 	if firstErr != nil || snapshotCtx.Err() != nil {
 		return PublicStatusDocument{}, errors.New("public status source unavailable")
 	}
+	// An optional anchor or migrated-key read may exhaust its own
+	// budget without erasing the already fetched unchanged results.
+	var anchors map[string]time.Time
+	if anchorRead != nil {
+		select {
+		case anchors = <-anchorRead:
+		case <-snapshotCtx.Done():
+		}
+	}
+	if len(anchors) > 0 {
+		migratedCtx, stop := context.WithTimeout(snapshotCtx, 500*time.Millisecond)
+		defer stop()
+		for index, canary := range s.canaries.Canaries {
+			if key := migratedDeliveryKey(canary.OperationID); key != "" && key == canary.GatusEndpointKey && !anchors[key].IsZero() {
+				workers.Go(func() {
+					resultsByCanary[index], _ = s.readEndpointStatus(migratedCtx, key)
+				})
+			}
+		}
+		workers.Wait()
+	}
 	now := s.now().UTC()
 	if now.IsZero() || now.Year() < 2020 {
 		return PublicStatusDocument{}, errors.New("public status source unavailable")
 	}
+	generatedAt := now.Truncate(30 * time.Second)
 	operations := make([]PublicOperationStatus, 0, len(s.canaries.Canaries))
 	for index, canary := range s.canaries.Canaries {
 		operation := PublicOperationStatus{OperationID: canary.OperationID, ObservationState: "not_observed", RawObservationState: "unknown", IncidentState: "unknown", ConsecutiveFailureThreshold: canary.ConsecutiveFailuresBeforeIncident, Availability: "unknown", Diagnosis: unknownPublicDiagnosis()}
-		if legacyGatusRouteUnversioned(canary.OperationID) {
-			operations = append(operations, operation)
-			continue
-		}
 		results := resultsByCanary[index]
+		if key := migratedDeliveryKey(canary.OperationID); key != "" {
+			anchor := anchors[key]
+			if key != canary.GatusEndpointKey || anchor.IsZero() || anchor.After(now) {
+				operations = append(operations, operation)
+				continue
+			}
+			keep := results[:0]
+			for _, result := range results {
+				if !result.Timestamp.Before(anchor) && !result.Timestamp.After(now) {
+					keep = append(keep, result)
+				}
+			}
+			results = keep
+		}
 		operation.History = boundedPublicResultHistory(results, now)
 		if len(operation.History) > 0 {
 			started := operation.History[0].ReceivedAt
@@ -446,6 +497,11 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 		}
 		if result, ok := latestGatusPublicResult(results); ok {
 			observed := result.Timestamp.UTC()
+			// Compatibility requires generated_at to cover a newly received
+			// row even inside the final 30-second cache bucket.
+			if observed.After(generatedAt) && !observed.After(now) {
+				generatedAt = now
+			}
 			operation.ObservedAt = &observed
 			age := now.Sub(observed)
 			if age >= -30*time.Second && age <= time.Duration(canary.HeartbeatMinutes)*time.Minute {
@@ -463,20 +519,12 @@ func (s *GatusPublicStatusSource) Snapshot(ctx context.Context) (PublicStatusDoc
 		operations = append(operations, operation)
 	}
 	sort.Slice(operations, func(i, j int) bool { return operations[i].OperationID < operations[j].OperationID })
-	document := PublicStatusDocument{SchemaVersion: PublicStatusSchemaVersion, GeneratedAt: now.Truncate(30 * time.Second), DiagnosticRegistryRevision: AcceptedDiagnosticRegistryRevision, ObservationCatalogRevision: s.canaries.ConsumptionProvenance.RegistryDatasetRevision, Operations: operations}
+	document := PublicStatusDocument{SchemaVersion: PublicStatusSchemaVersion, GeneratedAt: generatedAt, DiagnosticRegistryRevision: AcceptedDiagnosticRegistryRevision, ObservationCatalogRevision: s.canaries.ConsumptionProvenance.RegistryDatasetRevision, Operations: operations}
 	encoded, err := json.Marshal(document)
 	if err != nil || schemas.ValidateHealthPublicStatusV1(encoded) != nil {
 		return PublicStatusDocument{}, errors.New("public status source unavailable")
 	}
 	return document, nil
-}
-
-// The fixed Gatus keys survive these Registry route migrations, so native
-// Gatus rows (including heartbeat rows) can mix old and new identities. A
-// timestamp or delivery ACK alone does not identify a row. Hold the migrated
-// legacy views unknown until revision-aware readback is available.
-func legacyGatusRouteUnversioned(operationID string) bool {
-	return operationID == "dpr-op-00000004" || operationID == "dpr-op-00000007"
 }
 
 func (s *GatusPublicStatusSource) readEndpointStatus(ctx context.Context, key string) ([]gatusPublicResult, error) {
@@ -547,18 +595,23 @@ func (s *GatusPublicStatusSource) readEndpointStatus(ctx context.Context, key st
 }
 
 func validateUniqueJSONMembers(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := scanUniqueJSONValue(decoder, 0); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
+	if !validExactJSON(data, exactGatusJSONMember) {
 		return errors.New("invalid JSON document")
 	}
 	return nil
 }
 
-func scanUniqueJSONValue(decoder *json.Decoder, depth int) error {
+func validExactJSON(raw []byte, allowMember func(string) bool) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if scanUniqueJSONValue(decoder, 0, allowMember) != nil {
+		return false
+	}
+	_, err := decoder.Token()
+	return err == io.EOF
+}
+
+func scanUniqueJSONValue(decoder *json.Decoder, depth int, allowMember func(string) bool) error {
 	if depth > 32 {
 		return errors.New("JSON nesting limit exceeded")
 	}
@@ -579,14 +632,14 @@ func scanUniqueJSONValue(decoder *json.Decoder, depth int) error {
 				return err
 			}
 			key, ok := keyToken.(string)
-			if !ok || !exactGatusJSONMember(key) {
+			if !ok || !allowMember(key) {
 				return errors.New("invalid JSON object key")
 			}
 			if _, duplicate := seen[key]; duplicate {
 				return errors.New("duplicate JSON object key")
 			}
 			seen[key] = struct{}{}
-			if err := scanUniqueJSONValue(decoder, depth+1); err != nil {
+			if err := scanUniqueJSONValue(decoder, depth+1, allowMember); err != nil {
 				return err
 			}
 		}
@@ -596,7 +649,7 @@ func scanUniqueJSONValue(decoder *json.Decoder, depth int) error {
 		}
 	case '[':
 		for decoder.More() {
-			if err := scanUniqueJSONValue(decoder, depth+1); err != nil {
+			if err := scanUniqueJSONValue(decoder, depth+1, allowMember); err != nil {
 				return err
 			}
 		}
