@@ -3,7 +3,7 @@
 # set, including the explicit click dependency required by the 1.0 CLI entry.
 annotated-doc==0.0.4
 anyio==4.14.2
-certifi==2026.6.17
+certifi==2026.10.18
 click==8.2.1
 filelock==3.29.7
 fsspec==2026.6.0
