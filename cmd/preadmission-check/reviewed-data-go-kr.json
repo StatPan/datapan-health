@@ -1,0 +1,65 @@
+{
+  "registry_sha256": "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9",
+  "targets": [
+    {
+      "dataset_id": "15000576",
+      "url": "https://apis.data.go.kr/B552657/ErmctInsttInfoInqireService/getParmacyFullDown"
+    },
+    {
+      "dataset_id": "15126467",
+      "url": "https://apis.data.go.kr/1613000/RTMSDataSvcRHTrade2/getRTMSDataSvcRHTrade2"
+    },
+    {
+      "dataset_id": "15125364",
+      "url": "https://apis.data.go.kr/B552735/kisedKstartupService02/getAnnouncementInformation02"
+    },
+    {
+      "dataset_id": "15127578",
+      "url": "https://apis.data.go.kr/1471000/FoodNtrCpntDbInfo03/getFoodNtrCpntDbInq03"
+    },
+    {
+      "dataset_id": "15095677",
+      "url": "https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtMcpnDtlInq08"
+    },
+    {
+      "dataset_id": "15059486",
+      "url": "https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03"
+    },
+    {
+      "dataset_id": "15126315",
+      "url": "https://apis.data.go.kr/1130000/MllBsDtl_4Service/getMllBsInfoDetail_4"
+    },
+    {
+      "dataset_id": "15099883",
+      "url": "https://apis.data.go.kr/B553881/Parking_v1/PrkSttusInfo_v1"
+    },
+    {
+      "dataset_id": "15057456",
+      "url": "https://apis.data.go.kr/1471000/MdlpPrdlstPrmisnInfoService06/getMdlpPrdlstPrmisnList05"
+    },
+    {
+      "dataset_id": "15057166",
+      "url": "https://apis.data.go.kr/1360000/RadarObsInfoService/getLocalRadarRn"
+    },
+    {
+      "dataset_id": "15139178",
+      "url": "https://apis.data.go.kr/1790387/EIDAPIService01/Disease01"
+    },
+    {
+      "dataset_id": "15015153",
+      "url": "https://apis.data.go.kr/B552474/SenuriService/getJobList"
+    },
+    {
+      "dataset_id": "15057075",
+      "url": "https://apis.data.go.kr/1471000/MdcDmfInfoService02/getMdcDmfList02"
+    },
+    {
+      "dataset_id": "15157612",
+      "url": "https://apis.data.go.kr/B552468/msdschem1/getChemDetail011"
+    },
+    {
+      "dataset_id": "15126639",
+      "url": "https://apis.data.go.kr/B551982/pbdo_v3/inf_101_00010001_v3"
+    }
+  ]
+}
