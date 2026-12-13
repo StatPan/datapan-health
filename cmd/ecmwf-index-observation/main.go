@@ -213,6 +213,11 @@ func checkIndex(ctx context.Context, transport http.RoundTripper, endpoint strin
 		return status, "unexpected_encoding", reasonUnsupportedEncoding
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexBytes+1))
+	// A transport can finish with clean EOF even as the request expires.
+	// Check the absolute budget before accepting or classifying any body.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return status, "timeout", ""
+	}
 	if err != nil {
 		return status, errorClass(ctx, err, "read_error"), ""
 	}
