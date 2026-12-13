@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "targets": [
+    {"model": "aifs-single", "resolution": "0p25", "stream": "oper", "type": "fc", "step_hours": 360},
+    {"model": "aifs-ens", "resolution": "0p25", "stream": "enfo", "type": "ep", "step_hours": 360}
+  ]
+}
