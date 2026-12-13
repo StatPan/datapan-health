@@ -5,9 +5,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,6 +109,51 @@ class RuntimeBuildReceiptTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.write_receipt(root, environment)
             self.assertFalse((output / 'runtime-build-receipt.json').exists())
+
+    def test_read_only_dispatch_is_default_and_separate_from_publication(self):
+        workflow = (ROOT / '.github/workflows/publish-runtime-image.yml').read_text()
+        header, jobs = workflow.split('\njobs:\n')
+        self.assertIn('type: boolean\n        default: false', header.split('      publish:\n')[1])
+        self.assertIn('required: false', header.split('      rollback_image:\n')[1])
+        self.assertIn('permissions:\n  contents: read\n\nconcurrency:', header)
+        publish, evidence = jobs.split('\n  build_only:\n')
+        self.assertTrue(publish.startswith('  publish:\n    if: inputs.publish == true\n'))
+        self.assertIn("group: datapan-health-runtime-${{ inputs.publish == false && 'evidence-' || '' }}${{ inputs.source_sha }}", header)
+        self.assertIn('packages: write', publish)
+        self.assertIn('    if: inputs.publish == false\n', evidence)
+        shared_steps = publish.split('      - &checkout', 1)[1].split('      - name: Verify local OCI', 1)[0]
+        for forbidden in ('packages:', 'secrets.', 'docker/login-action', 'skopeo',
+                          'runtime-release-receipt', 'RELEASE_ARTIFACT', 'ROLLBACK_IMAGE'):
+            self.assertNotIn(forbidden, evidence + shared_steps)
+        for shared in ('checkout', 'verify_source', 'emulate', 'buildx', 'build_runtime'):
+            self.assertEqual(publish.count('&' + shared), 1)
+            self.assertEqual(evidence.count('*' + shared), 1)
+        self.assertIn('datapan-health-runtime-evidence-${{ inputs.source_sha }}', evidence)
+        self.assertIn('steps.evidence.outputs.artifact-digest', evidence)
+        self.assertLess(evidence.index('write-runtime-build-receipt.py'), evidence.index('write-runtime-inventory.py'))
+        self.assertLess(evidence.index('write-runtime-inventory.py'), evidence.index('actions/upload-artifact@'))
+        members = [line.strip() for line in evidence.splitlines() if line.strip().startswith('dist/images/')]
+        self.assertEqual(members, ['dist/images/' + name for name in (
+            'runtime-build-receipt.json', 'infra-image-inputs.env', 'sha256sums.txt',
+            'runtime.oci.tar', 'runtime-inventory.json')])
+
+    def test_dispatch_guards(self):
+        workflow = (ROOT / '.github/workflows/publish-runtime-image.yml').read_text()
+        publish, evidence = workflow.split('\n  build_only:\n')
+        env = dict(SOURCE_SHA=SOURCE, GITHUB_SHA=SOURCE, GITHUB_REF='refs/heads/main',
+                   GITHUB_REPOSITORY='StatPan/datapan-health', ROLLBACK_IMAGE='')
+
+        def accepts(job, **changes):
+            script = textwrap.dedent(job.split('        run: |\n', 1)[1].split('\n      - ', 1)[0])
+            return subprocess.run(['bash', '-c', script], env={**env, **changes}, timeout=5).returncode == 0
+
+        self.assertTrue(accepts(evidence))
+        self.assertFalse(accepts(evidence, GITHUB_REF='refs/heads/other'))
+        self.assertFalse(accepts(evidence, GITHUB_SHA='b' * 40))
+        self.assertFalse(accepts(evidence, SOURCE_SHA='short', GITHUB_SHA='short'))
+        self.assertFalse(accepts(publish))
+        self.assertFalse(accepts(publish, ROLLBACK_IMAGE='mutable'))
+        self.assertTrue(accepts(publish, ROLLBACK_IMAGE='ghcr.io/statpan/datapan-health-runtime@sha256:' + 'c' * 64))
 
     def test_workflow_upload_precedes_registry_failure_points(self):
         workflow = (ROOT / '.github/workflows/publish-runtime-image.yml').read_text()

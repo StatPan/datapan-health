@@ -81,6 +81,29 @@ image argument, or release manifest.
 
 ## Trusted runtime publication
 
+The manual workflow defaults to **build only** (`publish: false`). Select
+`main` and set `source_sha` to the current merged tip; omit `rollback_image`.
+The read-only job checks that the dispatch SHA, requested SHA and fetched
+`main` agree. It shares the release checks and ARM64 build with the publisher,
+but never runs the GHCR login, copy, reconciliation or release-receipt steps.
+It does not deploy or grant package write access.
+
+The `datapan-health-runtime-evidence-<source_sha>` artifact contains
+`runtime.oci.tar`, `runtime-build-receipt.json`, `infra-image-inputs.env`,
+`sha256sums.txt` and `runtime-inventory.json`. The inventory describes linked
+packages in the six Health executables and bundled CLI, not just the source
+module graph. Verify the artifact ID and ZIP digest against the Actions API,
+then compare the archive SHA-256 and OCI manifest digest with the receipt and
+inventory. These are three distinct identities. Package versions are not a
+vulnerability scan. This artifact is neither published nor deployable.
+
+### Explicit publication
+
+Only an authorized dispatch with `publish: true` enters the package-writing
+job. A full immutable `rollback_image` is mandatory for that job and is checked
+before checkout. Callers previously supplying only a SHA and rollback image
+must opt in explicitly to publish; otherwise they get build-only evidence.
+
 After the local release checks, the publisher validates the runtime OCI
 blob digests, descriptor sizes, ARM64 configuration and exact source label.
 It uploads `datapan-health-runtime-build-<source_sha>` before registry login
