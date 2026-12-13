@@ -166,7 +166,10 @@ func Execute(ctx context.Context, items []AuthorizedItem, cursor uint64, dailyQu
 		cancel()
 		if result.NotAttempted {
 			run.StopReason = "not_attempted"
-			if ctx.Err() != nil {
+			if result.Outcome == "credentials" {
+				run.StopReason = "credentials"
+				run.CredentialsReviewDatasetID = item.DatasetID
+			} else if ctx.Err() != nil {
 				run.StopReason = "canceled"
 			}
 			obs.Reason = run.StopReason
@@ -222,6 +225,8 @@ func classify(result AttemptResult, err, callErr error) (status, reason string) 
 		return "failed", "rate_limited"
 	case result.HTTPStatus == http.StatusUnauthorized, result.HTTPStatus == http.StatusForbidden, result.Outcome == "credentials",
 		result.ProviderReasonCode == "20", result.ProviderReasonCode == "30",
+		result.ProviderReasonCode == "31", result.ProviderReasonCode == "32",
+		result.ProviderAuthMessage == "DEADLINE_HAS_EXPIRED_ERROR", result.ProviderAuthMessage == "UNREGISTERED_IP_ERROR",
 		result.ProviderAuthMessage == "SERVICE_ACCESS_DENIED_ERROR", result.ProviderAuthMessage == "SERVICE_KEY_IS_NOT_REGISTERED_ERROR":
 		return "failed", "credentials"
 	case errors.Is(callErr, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded), result.Outcome == "timeout":

@@ -150,6 +150,10 @@ func TestExecuteStopsAndHoldsBlockingDataset(t *testing.T) {
 		{"gateway quota", "rate_limited", 200, `{"reason_code":"22","auth_message":"LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR"}`},
 		{"gateway unregistered key", "credentials", 200, `{"source":"OpenAPI_ServiceResponse/cmmMsgHeader","reason_code":"30","auth_message":"SERVICE_KEY_IS_NOT_REGISTERED_ERROR"}`},
 		{"gateway denied", "credentials", 200, `{"reason_code":"20"}`},
+		{"expired key", "credentials", 200, `{"reason_code":"31"}`},
+		{"unregistered IP", "credentials", 200, `{"reason_code":"32"}`},
+		{"expired key name", "credentials", 200, `{"auth_message":"DEADLINE_HAS_EXPIRED_ERROR"}`},
+		{"unregistered IP name", "credentials", 200, `{"auth_message":"UNREGISTERED_IP_ERROR"}`},
 		{"gateway quota name only", "rate_limited", 200, `{"auth_message":"LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR"}`},
 		{"gateway denied name only", "credentials", 200, `{"auth_message":"SERVICE_ACCESS_DENIED_ERROR"}`},
 	} {
@@ -274,5 +278,21 @@ func item(id string) AuthorizedItem {
 	return AuthorizedItem{
 		DatasetID: id, OperationID: strings.Repeat("a", 64), IdentityKey: "data_go_kr:" + id + ":1",
 		ContractBindingSHA256: strings.Repeat("b", 64),
+	}
+}
+
+func TestCredentialsBeforeRequestRetainsServiceWithoutCharge(t *testing.T) {
+	calls := 0
+	run, err := Execute(t.Context(), []AuthorizedItem{item("1"), item("2")}, 42, 2, 0, func(context.Context, AuthorizedItem) (AttemptResult, error) {
+		calls++
+		return AttemptResult{NotAttempted: true, Outcome: "credentials"}, errors.New("private preflight error")
+	})
+	if err != nil || calls != 1 || run.NextCursor != 42 || run.StopReason != "credentials" || run.CredentialsReviewDatasetID != "1" || len(run.Observations) != 2 {
+		t.Fatalf("preflight stop: %+v, %v", run, err)
+	}
+	for _, obs := range run.Observations {
+		if obs.Attempted || obs.ObservedAt != nil || obs.HTTPStatus != 0 || obs.Status != "unknown" || obs.Reason != "credentials" {
+			t.Fatalf("unexpected charge or response: %+v", obs)
+		}
 	}
 }
