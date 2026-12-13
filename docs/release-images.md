@@ -20,7 +20,7 @@ archive is batch-only and isolated by infra's separate Compose project; it
 cannot join the live Gatus/scheduler network.
 
 Pinned bases and runtime dependency set are recorded in `Dockerfile` and
-`docker/hf-requirements.txt`: Go 1.26.4 Alpine for the static live binaries,
+`docker/hf-requirements.txt`: Go 1.26.12 Alpine for the static live binaries,
 Go 1.26.4 Bookworm plus Python 3.13 Bookworm for the archive, and
 `huggingface-hub==1.0.0` with its fully version-pinned CLI set. Image labels
 record source, revision, and a deterministic release creation time supplied by
@@ -36,7 +36,9 @@ make image-smoke
 
 `image-smoke` builds both targets, proves all assigned executables start,
 starts scheduler readiness without a provider or HF dependency, and asserts the
-live filesystem does not contain archive tooling. It then runs an archive
+live filesystem does not contain archive tooling. It also checks the patched Go
+and `golang.org/x/text` version floors in Health-owned live binaries; the
+separately built CLI is verified against its own lock. It then runs an archive
 publish using only the mounted `scripts/testdata/fake-hf` command and the
 synthetic `hf-smoke-not-a-secret-7` runtime token. The test checks the fake
 upload arguments, emitted archive files, image config/history, and all exported

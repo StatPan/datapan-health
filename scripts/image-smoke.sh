@@ -27,10 +27,22 @@ docker run --rm --entrypoint hf "$archive_image" --help >/dev/null
 runtime_container=$(docker create "$runtime_image")
 docker export "$runtime_container" > "$work/runtime.tar"
 docker rm "$runtime_container" >/dev/null
-tar -tf "$work/runtime.tar" | grep -qx 'health-runner'
-tar -tf "$work/runtime.tar" | grep -qx 'health-scheduler'
-tar -tf "$work/runtime.tar" | grep -qx 'health-public'
-tar -tf "$work/runtime.tar" | grep -qx 'health-runtime-dependencies'
+# Check the embedded versions in Health-owned binaries, not the prebuilt CLI.
+# Preserve the patched baseline selected for StatPan/statpan-infra#1790.
+for binary in health-runner health-scheduler health-public health-liveness health-gatus-config health-runtime-dependencies; do
+  tar -xOf "$work/runtime.tar" "$binary" > "$work/$binary"
+  build_info=$(go version -m -json "$work/$binary")
+  if ! printf '%s\n' "$build_info" | jq -e '
+    (.GoVersion | test("^go1\\.26\\.[0-9]+$") and (split(".")[2] | tonumber >= 12))
+    and all(.Deps[]? | select(.Path == "golang.org/x/text");
+      (.Replace == null) and
+      (.Version | test("^v0\\.[0-9]+\\.[0-9]+$") and (split(".")[1] | tonumber >= 41)))
+  ' >/dev/null; then
+    echo "$binary: expected Go 1.26.12 or newer on the 1.26 line and, if linked, unmodified x/text v0.41.0 or newer" >&2
+    printf '%s\n' "$build_info" >&2
+    exit 1
+  fi
+done
 tar -tf "$work/runtime.tar" | grep -qx 'opt/datapan-cli/datapan'
 if tar -tf "$work/runtime.tar" | grep -Eq '^opt/datapan-cli/\.datapan/data-go-kr\.registry\.json$'; then
   echo "canonical source snapshot must not enter the live image" >&2

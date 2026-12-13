@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # The live target deliberately stays scratch-only. DuckDB's prebuilt archive
 # library needs glibc, so only the archive target uses the Debian/Python path.
-ARG LIVE_GO_IMAGE=golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56
+ARG LIVE_GO_IMAGE=golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef
 ARG ARCHIVE_GO_IMAGE=golang:1.26.4-bookworm@sha256:b305420a68d0f229d91eb3b3ed9e519fcf2cf5461da4bef997bf927e8c0bfd2b
 ARG HF_IMAGE=python:3.13-slim-bookworm@sha256:fcbd8dfc2605ba7c2eca646846c5e892b2931e41f6227985154a596f26ab8ed7
 
