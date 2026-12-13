@@ -86,15 +86,33 @@ func indexURL(t target, run time.Time) string {
 		run.Format("20060102150405"), t.Step, t.Stream, t.Type)
 }
 
+// validationReason contains only fixed codes; it never carries provider data.
+type validationReason string
+
+const (
+	reasonEmptyIndex          validationReason = "empty_index"
+	reasonRowTooLarge         validationReason = "row_too_large"
+	reasonInvalidRow          validationReason = "invalid_row"
+	reasonMissingMetadata     validationReason = "missing_metadata"
+	reasonInvalidByteRange    validationReason = "invalid_byte_range"
+	reasonWrongRun            validationReason = "run_mismatch"
+	reasonWrongProduct        validationReason = "product_mismatch"
+	reasonWrongStep           validationReason = "step_mismatch"
+	reasonMissingHorizon      validationReason = "horizon_missing"
+	reasonUnsupportedEncoding validationReason = "unsupported_encoding"
+	reasonBodyTooLarge        validationReason = "body_too_large"
+)
+
 type receipt struct {
-	TargetSHA256 string    `json:"target_sha256"`
-	ObservedAt   time.Time `json:"observed_at_utc"`
-	HTTPClass    string    `json:"http_class"`
-	Class        string    `json:"class"`
-	LatencyMS    int64     `json:"latency_ms"`
-	Product      string    `json:"product"`
-	Run          time.Time `json:"run_utc"`
-	Step         int       `json:"step_hours"`
+	TargetSHA256 string           `json:"target_sha256"`
+	ObservedAt   time.Time        `json:"observed_at_utc"`
+	HTTPClass    string           `json:"http_class"`
+	Class        string           `json:"class"`
+	Reason       validationReason `json:"reason,omitempty"`
+	LatencyMS    int64            `json:"latency_ms"`
+	Product      string           `json:"product"`
+	Run          time.Time        `json:"run_utc"`
+	Step         int              `json:"step_hours"`
 }
 
 type directTransport struct{ tlsConfig *tls.Config }
@@ -156,55 +174,55 @@ func observeIndex(transport http.RoundTripper, t target, run time.Time) receipt 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	status, class := checkIndex(ctx, transport, endpoint, t, run)
+	status, class, reason := checkIndex(ctx, transport, endpoint, t, run)
 	return receipt{
 		TargetSHA256: hex.EncodeToString(digest[:]), ObservedAt: start.UTC(), HTTPClass: httpClass(status),
-		Class: class, LatencyMS: time.Since(start).Milliseconds(),
+		Class: class, Reason: reason, LatencyMS: time.Since(start).Milliseconds(),
 		Product: strings.Join([]string{"ecmwf", t.Model, t.Stream, t.Type, t.Resolution}, "."), Run: run, Step: t.Step,
 	}
 }
 
-func checkIndex(ctx context.Context, transport http.RoundTripper, endpoint string, t target, run time.Time) (int, string) {
+func checkIndex(ctx context.Context, transport http.RoundTripper, endpoint string, t target, run time.Time) (int, string, validationReason) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, "request_invalid"
+		return 0, "request_invalid", ""
 	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		return 0, errorClass(ctx, err, "transport_error")
+		return 0, errorClass(ctx, err, "transport_error"), ""
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
 	switch {
 	case status == http.StatusNotFound:
-		return status, "not_found"
+		return status, "not_found", ""
 	case status == http.StatusTooManyRequests:
-		return status, "rate_limited"
+		return status, "rate_limited", ""
 	case status >= 300 && status < 400:
-		return status, "redirect_blocked"
+		return status, "redirect_blocked", ""
 	case status >= 500 && status < 600:
-		return status, "upstream_error"
+		return status, "upstream_error", ""
 	case status != http.StatusOK:
-		return status, "unexpected_status"
+		return status, "unexpected_status", ""
 	}
 	if resp.ContentLength > maxIndexBytes {
-		return status, "response_too_large"
+		return status, "response_too_large", reasonBodyTooLarge
 	}
 	if values := resp.Header.Values("Content-Encoding"); len(values) != 0 &&
 		(len(values) != 1 || !strings.EqualFold(values[0], "identity")) {
-		return status, "unexpected_encoding"
+		return status, "unexpected_encoding", reasonUnsupportedEncoding
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexBytes+1))
 	if err != nil {
-		return status, errorClass(ctx, err, "read_error")
+		return status, errorClass(ctx, err, "read_error"), ""
 	}
 	if len(body) > maxIndexBytes {
-		return status, "response_too_large"
+		return status, "response_too_large", reasonBodyTooLarge
 	}
-	if !validIndex(body, t, run) {
-		return status, "unexpected_index"
+	if reason := validateIndex(body, t, run); reason != "" {
+		return status, "unexpected_index", reason
 	}
-	return status, "index_identity_ok"
+	return status, "index_identity_ok", ""
 }
 
 func httpClass(status int) string {
@@ -225,12 +243,16 @@ func errorClass(ctx context.Context, err error, fallback string) string {
 	return fallback
 }
 
-func validIndex(body []byte, t target, run time.Time) bool {
+func validateIndex(body []byte, t target, run time.Time) validationReason {
 	// MARS fields are strings; the byte offset and length are integers. Ignore
 	// extra provider fields without logging or retaining any part of the body.
 	expectedDate := run.Format("20060102")
 	var hasEndStep bool
-	for line := range bytes.SplitSeq(bytes.TrimSuffix(body, []byte("\n")), []byte("\n")) {
+	body = bytes.TrimSuffix(body, []byte("\n"))
+	if len(body) == 0 {
+		return reasonEmptyIndex
+	}
+	for line := range bytes.SplitSeq(body, []byte("\n")) {
 		var row struct {
 			Date   string `json:"date"`
 			Time   string `json:"time"`
@@ -241,18 +263,35 @@ func validIndex(body []byte, t target, run time.Time) bool {
 			Offset *int64 `json:"_offset"`
 			Length int64  `json:"_length"`
 		}
-		if len(line) > maxRowBytes || json.Unmarshal(line, &row) != nil ||
-			row.Date != expectedDate || !matchesRunTime(row.Time, run) || row.Stream != t.Stream || row.Type != t.Type ||
-			row.Param == "" || row.Offset == nil || *row.Offset < 0 || row.Length <= 0 {
-			return false
+		if len(line) > maxRowBytes {
+			return reasonRowTooLarge
+		}
+		if json.Unmarshal(line, &row) != nil {
+			return reasonInvalidRow
+		}
+		if row.Date == "" || row.Time == "" || row.Stream == "" || row.Type == "" || row.Step == "" ||
+			row.Param == "" || row.Offset == nil {
+			return reasonMissingMetadata
+		}
+		if *row.Offset < 0 || row.Length <= 0 {
+			return reasonInvalidByteRange
+		}
+		if row.Date != expectedDate || !matchesRunTime(row.Time, run) {
+			return reasonWrongRun
+		}
+		if row.Stream != t.Stream || row.Type != t.Type {
+			return reasonWrongProduct
 		}
 		end, ok := rowEndStep(row.Step, t)
 		if !ok {
-			return false
+			return reasonWrongStep
 		}
 		hasEndStep = hasEndStep || end == t.Step
 	}
-	return hasEndStep
+	if !hasEndStep {
+		return reasonMissingHorizon
+	}
+	return ""
 }
 
 func matchesRunTime(value string, run time.Time) bool {

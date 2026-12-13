@@ -29,7 +29,12 @@ run and product, offsets and lengths with the expected shape, and a 360h end
 step. An ENS probability bucket may also contain shorter intervals. The
 artifact records only the target URL's SHA-256, observation time in UTC, HTTP
 status class, observation class, elapsed milliseconds, product identity, UTC
-run, and step. It uses the repository's default artifact retention and contains
+run, and step, plus an optional fixed validation `reason`. For `unexpected_index`,
+the first failing check reports `empty_index`, `row_too_large`, `invalid_row`,
+`missing_metadata`, `invalid_byte_range`, `run_mismatch`, `product_mismatch`,
+`step_mismatch`, or `horizon_missing`. Existing `unexpected_encoding` and
+`response_too_large` receipts report `unsupported_encoding` and `body_too_large`
+respectively. Reasons are not provider errors or field values. The artifact uses the repository's default artifact retention and contains
 no URLs, headers, response rows, or raw errors. A completed upload means receipts
 were written; it does not mean the index check succeeded.
 
