@@ -1,0 +1,230 @@
+package registryproducer
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/StatPan/datapan-health/internal/health"
+)
+
+const (
+	SecretEnvironment = "DATAPAN_DATA_GO_KR_SERVICE_KEY"
+	producerRepo      = "StatPan/datapan-health"
+	workerMode        = "internal-observe-pinned-shard"
+	shardEnvPrefix    = "DATAPAN_HEALTH_OBSERVATION_"
+	freshness         = 600 * time.Second
+	operationTimeout  = 10 * time.Second
+	maxCLIReceipt     = 2048
+
+	// Deliberately unset until an immutable CLI implementation of the exact
+	// static-plan contract is reviewed. An old CLI is never a fallback.
+	cliBinarySHA = ""
+)
+
+var ErrTransportUnavailable = errors.New("reviewed CLI static-plan transport is not pinned; no observation was attempted")
+
+// Produce uses the Health runner as the only source of live aggregate bytes.
+// Output must not exist. No directory is exported for an incomplete run.
+func Produce(ctx context.Context, candidate Candidate, revision, runID, output, executable, cliPath, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("required data.go.kr service key is unavailable")
+	}
+	if err := VerifyTransport(cliPath); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(output) || !filepath.IsAbs(executable) || !filepath.IsAbs(cliPath) {
+		return errors.New("absolute producer paths are required")
+	}
+	if _, err := os.Lstat(output); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("producer output must be a new directory")
+	}
+	staging, err := os.MkdirTemp(filepath.Dir(output), ".health-producer-")
+	if err != nil {
+		return errors.New("producer staging is unavailable")
+	}
+	defer os.RemoveAll(staging)
+	planFile := filepath.Join(staging, "plan.json")
+	if os.WriteFile(planFile, reviewedPlan, 0o600) != nil {
+		return errors.New("producer could not stage reviewed plan")
+	}
+	now := time.Now().UTC()
+	runner := health.BoundedObservationRunner{
+		Producer: health.ObservationRunProducer{Repository: producerRepo, Revision: revision}, Registry: candidate.registry,
+		BatchSize: 1, MaxParallel: 1, Timeout: operationTimeout, OutputRoot: staging,
+		Command: health.ObservationCommandSpec{
+			Path: executable, Args: []string{workerMode, cliPath, planFile},
+			Environment: []string{SecretEnvironment + "=" + key},
+		},
+		Binding: health.ObservationBindingGuard{Expected: candidate.registry, BindingVerifiedAt: now, ReferenceAt: now, MaxAge: freshness},
+	}
+	if _, err := runner.Run(ctx, runID, candidate.plans[:]); err != nil {
+		return errors.New("bounded producer run failed")
+	}
+	runRoot := filepath.Join(staging, runID)
+	aggregate, err := os.ReadFile(filepath.Join(runRoot, "receipt.json"))
+	if err != nil {
+		return errors.New("producer aggregate is unavailable")
+	}
+	handoff, err := verifiedHandoff(aggregate, runRoot, candidate, revision, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return exportHandoff(output, staging, handoff)
+}
+
+func IsWorkerMode(args []string) bool {
+	return len(args) == 3 && args[0] == workerMode
+}
+
+// RunWorker is the subprocess entry point. The runner owns its process group
+// and discards its stdio. A CLI result cannot directly author receipt bytes.
+func RunWorker(ctx context.Context, args []string) error {
+	if !IsWorkerMode(args) {
+		return errors.New("invalid producer worker invocation")
+	}
+	if err := VerifyTransport(args[1]); err != nil {
+		return err
+	}
+	plans, err := verifyPlan(reviewedPlan)
+	if err != nil {
+		return err
+	}
+	index, err := strconv.Atoi(os.Getenv(shardEnvPrefix + "SHARD_INDEX"))
+	if err != nil || index < 0 || index >= len(plans) || os.Getenv(shardEnvPrefix+"SHARD_DIGEST") != plans[index].ShardDigest || os.Getenv(shardEnvPrefix+"OPERATION_COUNT") != "1" {
+		return errors.New("invalid producer shard binding")
+	}
+	key := os.Getenv(SecretEnvironment)
+	if strings.TrimSpace(key) == "" {
+		return errors.New("required data.go.kr service key is unavailable")
+	}
+	// Delay BEFORE every dispatch so request starts are at least one second
+	// apart even when the previous CLI child took almost no time. The runner
+	// includes this delay in its hard ten-second per-member subprocess limit.
+	delay := time.NewTimer(time.Second)
+	defer delay.Stop()
+	select {
+	case <-ctx.Done():
+		return errors.New("producer shard cancelled")
+	case <-delay.C:
+	}
+	return observeCLI(ctx, args[1], args[2], key, plans[index])
+}
+
+// VerifyTransport checks the immutable CLI binary without looking up a credential.
+func VerifyTransport(path string) error {
+	if !filepath.IsAbs(path) || !digestPattern.MatchString(cliBinarySHA) {
+		return ErrTransportUnavailable
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || info.Size() < 1 || info.Size() > 128*1024*1024 {
+		return ErrTransportUnavailable
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ErrTransportUnavailable
+	}
+	defer file.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(file, info.Size()+1))
+	if err != nil || n != info.Size() || hex.EncodeToString(h.Sum(nil)) != cliBinarySHA {
+		return ErrTransportUnavailable
+	}
+	return nil
+}
+
+func observeCLI(ctx context.Context, path, plan, key string, shard health.ObservationShardPlan) error {
+	command := exec.CommandContext(ctx, path, "health", "observe", "--plan", plan, "--plan-sha256", planSHA, "--shard-index", strconv.Itoa(shard.Index))
+	command.Env = []string{SecretEnvironment + "=" + key}
+	var stdout limitedReceipt
+	command.Stderr, command.Stdout = io.Discard, &stdout
+	if command.Run() != nil || !stdout.verified(shard) {
+		return errors.New("provider semantics were not verified for the pinned shard")
+	}
+	return nil
+}
+
+type limitedReceipt struct{ buf bytes.Buffer }
+
+func (r *limitedReceipt) Write(p []byte) (int, error) {
+	if len(p) > maxCLIReceipt-r.buf.Len() {
+		return 0, errors.New("CLI observation receipt exceeded its size limit")
+	}
+	return r.buf.Write(p)
+}
+
+func (r *limitedReceipt) verified(shard health.ObservationShardPlan) bool {
+	// Compare typed fields and reject extra or duplicate keys. No untrusted
+	// provider fields are ever copied to the exported Health receipt.
+	want := map[string]any{
+		"schema_version": "datapan.health-static-observation.v1", "plan_sha256": planSHA,
+		"shard_index": float64(shard.Index), "membership_digest": shard.ShardDigest,
+		"request_started": true, "response_observed": true, "terminal_state": "verified",
+	}
+	d := json.NewDecoder(bytes.NewReader(r.buf.Bytes()))
+	start, err := d.Token()
+	if err != nil || start != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		expected, known := want[key]
+		var actual any
+		if err != nil || !ok || !known || d.Decode(&actual) != nil || actual != expected {
+			return false
+		}
+		delete(want, key)
+	}
+	end, err := d.Token()
+	return err == nil && end == json.Delim('}') && len(want) == 0 && d.Decode(new(any)) == io.EOF
+}
+
+func verifiedHandoff(aggregate []byte, runRoot string, candidate Candidate, revision string, now time.Time) (health.RegistryAdmissionHandoff, error) {
+	invalid := errors.New("producer result is not a fresh, complete, verified run of the pinned plan")
+	run, err := health.DecodeBoundedObservationRun(bytes.NewReader(aggregate))
+	if err != nil || run.Run.BatchSize != 1 || run.Run.MaxParallel != 1 || run.Run.TimeoutMS != operationTimeout.Milliseconds() || run.Aggregate.TerminalState != "verified" {
+		return health.RegistryAdmissionHandoff{}, invalid
+	}
+	for _, shard := range run.Shards {
+		if shard.TerminalState != "verified" || shard.ObservedAt.After(now) || now.Sub(shard.ObservedAt) > freshness || shard.ShardDigest != candidate.plans[shard.Index].ShardDigest {
+			return health.RegistryAdmissionHandoff{}, invalid
+		}
+	}
+	return health.BuildRegistryAdmissionHandoff(aggregate, runRoot, health.HandoffGuard{
+		ExpectedHealthRevision: revision, ExpectedRegistry: candidate.registry, ReferenceAt: now, MaxAge: freshness,
+	})
+}
+
+func exportHandoff(output, staging string, handoff health.RegistryAdmissionHandoff) error {
+	invalid := errors.New("producer could not stage complete handoff bytes")
+	rootPath := filepath.Join(staging, "export")
+	if os.Mkdir(rootPath, 0o700) != nil {
+		return invalid
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return invalid
+	}
+	defer root.Close()
+	artifacts := append([]health.HandoffArtifact{handoff.Aggregate}, handoff.Shards...)
+	for _, artifact := range artifacts {
+		if digest(artifact.Bytes) != artifact.SHA256 || root.MkdirAll(filepath.Dir(artifact.Path), 0o700) != nil || root.WriteFile(artifact.Path, artifact.Bytes, 0o600) != nil {
+			return invalid
+		}
+	}
+	if _, err := os.Lstat(output); !errors.Is(err, os.ErrNotExist) || os.Rename(rootPath, output) != nil {
+		return invalid
+	}
+	return nil
+}

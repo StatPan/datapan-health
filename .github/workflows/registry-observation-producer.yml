@@ -1,0 +1,64 @@
+name: Registry observation producer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: health-registry-observation-producer
+  cancel-in-progress: false
+
+jobs:
+  produce:
+    if: github.repository == 'StatPan/datapan-health' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: StatPan/datapan-registry
+          ref: dce8f2c73008fea5500e9604a2a6b39db13aa659
+          path: candidate-registry
+          persist-credentials: false
+          lfs: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /manifest.json
+            /data/data-go-kr.registry.json
+            /policy/health-runtime-observation-selection.json
+            /policy/release-receipt-admission.json
+            /reports/health-runtime-observation-plan.v1.json
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and check reviewed public bytes
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/health-registry-producer" ./cmd/health-registry-producer
+          "$RUNNER_TEMP/health-registry-producer" --check-candidate --registry-dir "$GITHUB_WORKSPACE/candidate-registry"
+          "$RUNNER_TEMP/health-registry-producer" --check-transport --datapan-cli "$RUNNER_TEMP/datapan"
+      - name: Attempt bounded observation (requires a reviewed CLI pin)
+        env:
+          DATAPAN_DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATAPAN_DATA_GO_KR_SERVICE_KEY }}
+        run: |
+          if [ -z "$DATAPAN_DATA_GO_KR_SERVICE_KEY" ]; then
+            echo 'Required data.go.kr service key is unavailable.' >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/health-registry-producer" \
+            --registry-dir "$GITHUB_WORKSPACE/candidate-registry" \
+            --output-dir "$RUNNER_TEMP/health-registry-observation" \
+            --datapan-cli "$RUNNER_TEMP/datapan"
+      - name: Upload complete redacted producer bytes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: health-registry-observation-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/health-registry-observation/
+          if-no-files-found: error
+          retention-days: 1
