@@ -15,18 +15,53 @@ pointer). For the Health receipt, `source_revision` is the candidate checkout
 commit; `policy_sha256` is the Registry release-admission policy hash, not the
 selection hash. The embedded plan separately binds the selection policy.
 
-## Dispatch blocker
+## Keyless preflight
 
-**Do not dispatch.** The observe-capable `datapan-cli` release is not yet
-reviewed and pinned. The candidate's existing generic CLI observation plans do
-not authorize these eight operations: the static release-plan keys are not
-present, and all eight source-identity counterparts are `not_admitted`
-(`request_plan_incomplete`, `runtime_binding_unbound`). The static plan is
-separate; it does not admit those generic plans and is not permission to guess
-request inputs. The producer fails closed until an immutable observe-capable
-CLI binary (v0.1.43) is reviewed and pinned in the existing runtime dependency
-lock. On an eligible lock, the workflow provisions
-exactly that binary. The earlier non-observe CLI is not a fallback.
+The [runtime lock](../config/runtime-dependencies.json) pins the observe-capable
+`datapan-cli` **v0.1.43** at source `33bbdec06ea7320b2fd3b9b8f80e9608b829361e`.
+The [workflow](../.github/workflows/registry-observation-producer.yml) checks
+public bytes before its only authenticated step. On Linux amd64, use the
+materialized candidate above and the release archive already downloaded to
+an absolute path. Set `candidate` and `archive` to those paths. No service
+key is needed for checkout, build, download, or any of these checks.
+
+```sh
+set -eu
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+go build -trimpath -o "$stage/producer" ./cmd/health-registry-producer
+env -i "$stage/producer" --check-candidate --registry-dir "$candidate"
+env -i "$stage/producer" --check-release
+lock=config/runtime-dependencies.json
+version=$(jq -er .cli.release "$lock")
+sha=$(jq -er .cli.linux_binaries.amd64.archive_sha256 "$lock")
+printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status
+tar -xOzf "$archive" "datapan-cli_${version}_linux_amd64/datapan" > "$stage/datapan"
+chmod 0500 "$stage/datapan"
+env -i "$stage/producer" --check-transport --datapan-cli "$stage/datapan"
+```
+
+All three checks are silent on success (exit 0). Stop on any failure.
+`--check-release` checks the embedded lock, not a remote tag. Verify the
+archive before extraction; `--check-transport` hashes the executable without
+running it. These checks prove neither access to the provider nor a live run.
+Use the workflow run history, not the pin, to establish whether a run occurred.
+
+## Authentication boundary
+
+Infra verifies the source of the existing Health credential and arranges
+its temporary availability **only** to `Attempt bounded observation (requires a reviewed CLI pin)`
+through the Actions secret binding `DATAPAN_DATA_GO_KR_SERVICE_KEY` of the
+same name. A matching name in another product is not proof of origin. Do not
+copy a key across repositories, pass it as a dispatch input, expose it to the
+job, checkout, preflight or upload, or put it in a local file or log. Missing
+or blank credentials stop the producer before any observation. Preflight
+success does not provision a credential or authorize a dispatch.
+
+Coordinate a fresh manual `main` run with Registry so the candidate and
+admission window still match. The eight-member static plan is separate from
+the generic CLI plans, which remain unadmitted for these counterparts. Do not
+substitute generic plans, infer inputs, or fall back to an earlier CLI.
 
 The expected CLI interface is `datapan health observe --plan PATH
 --plan-sha256 SHA --shard-index INDEX`. The reviewed CLI must enforce HTTPS,
@@ -59,9 +94,3 @@ artifact name; Registry still needs to independently associate it with its
 producer revision, build the outer admission envelope, recheck freshness at
 admission time, and admit or reject it. Health does not admit itself or change
 prior handoff files. Offline rehearsal is not live evidence.
-
-To verify an already-materialized candidate checkout offline, run:
-
-```sh
-go run ./cmd/health-registry-producer --check-candidate --registry-dir /absolute/candidate-checkout
-```
