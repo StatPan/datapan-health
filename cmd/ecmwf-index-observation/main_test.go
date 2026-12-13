@@ -143,23 +143,28 @@ func TestResponseBoundaries(t *testing.T) {
 	run := parseTime(t, "2026-12-13T12:00:00Z")
 	for _, test := range []struct {
 		name, class, body, encoding string
+		reason                      validationReason
 		status, contentLength       int
 		product                     int
 	}{
 		{name: "single", class: "index_identity_ok", body: singleRow},
 		{name: "ENS bucket", class: "index_identity_ok", body: strings.Replace(ensRow, "336-360", "312-336", 1) + "\n" + ensRow + "\n", product: 1},
-		{name: "wrong product identity", class: "unexpected_index", body: singleRow, product: 1},
-		{name: "wrong date", class: "unexpected_index", body: strings.Replace(singleRow, "20261213", "20261212", 1)},
-		{name: "wrong cycle", class: "unexpected_index", body: strings.Replace(singleRow, "1200", "0000", 1)},
-		{name: "wrong step", class: "unexpected_index", body: strings.Replace(singleRow, "360", "336", 1)},
-		{name: "ENS horizon absent", class: "unexpected_index", body: strings.Replace(ensRow, "336-360", "312-336", 1), product: 1},
-		{name: "missing offset", class: "unexpected_index", body: strings.Replace(singleRow, `"_offset":0,`, "", 1)},
-		{name: "empty", class: "unexpected_index"},
-		{name: "malformed late row", class: "unexpected_index", body: singleRow + "\nGRIB"},
-		{name: "row cap", class: "unexpected_index", body: singleRow + strings.Repeat(" ", maxRowBytes)},
-		{name: "declared over cap", class: "response_too_large", contentLength: maxIndexBytes + 1},
-		{name: "stream over cap", class: "response_too_large", body: strings.Repeat("x", maxIndexBytes+1), contentLength: -1},
-		{name: "encoding", class: "unexpected_encoding", encoding: "gzip", body: singleRow},
+		{name: "wrong product identity", reason: reasonWrongProduct, class: "unexpected_index", body: singleRow, product: 1},
+		{name: "wrong date", reason: reasonWrongRun, class: "unexpected_index", body: strings.Replace(singleRow, "20261213", "20261212", 1)},
+		{name: "wrong cycle", reason: reasonWrongRun, class: "unexpected_index", body: strings.Replace(singleRow, "1200", "0000", 1)},
+		{name: "wrong step", reason: reasonWrongStep, class: "unexpected_index", body: strings.Replace(singleRow, "360", "336", 1)},
+		{name: "ENS horizon absent", reason: reasonMissingHorizon, class: "unexpected_index", body: strings.Replace(ensRow, "336-360", "312-336", 1), product: 1},
+		{name: "missing offset", reason: reasonMissingMetadata, class: "unexpected_index", body: strings.Replace(singleRow, `"_offset":0,`, "", 1)},
+		{name: "missing product metadata", reason: reasonMissingMetadata, class: "unexpected_index", body: strings.Replace(singleRow, `"stream":"oper",`, "", 1)},
+		{name: "null length", reason: reasonInvalidByteRange, class: "unexpected_index", body: strings.Replace(singleRow, `"_length":103`, `"_length":null`, 1)},
+		{name: "invalid length", reason: reasonInvalidByteRange, class: "unexpected_index", body: strings.Replace(singleRow, `"_length":103`, `"_length":0`, 1)},
+		{name: "invalid length type", reason: reasonInvalidRow, class: "unexpected_index", body: strings.Replace(singleRow, `"_length":103`, `"_length":"private-length-marker"`, 1)},
+		{name: "empty", reason: reasonEmptyIndex, class: "unexpected_index"},
+		{name: "malformed late row", reason: reasonInvalidRow, class: "unexpected_index", body: singleRow + "\nGRIB"},
+		{name: "row cap", reason: reasonRowTooLarge, class: "unexpected_index", body: singleRow + strings.Repeat(" ", maxRowBytes)},
+		{name: "declared over cap", reason: reasonBodyTooLarge, class: "response_too_large", contentLength: maxIndexBytes + 1},
+		{name: "stream over cap", reason: reasonBodyTooLarge, class: "response_too_large", body: strings.Repeat("x", maxIndexBytes+1), contentLength: -1},
+		{name: "encoding", reason: reasonUnsupportedEncoding, class: "unexpected_encoding", encoding: "private-encoding-marker", body: singleRow},
 		{name: "partial", class: "unexpected_status", status: http.StatusPartialContent},
 		{name: "rate limit", class: "rate_limited", status: http.StatusTooManyRequests},
 		{name: "server error", class: "upstream_error", status: http.StatusBadGateway},
@@ -179,8 +184,14 @@ func TestResponseBoundaries(t *testing.T) {
 				}
 				return resp, nil
 			})
-			if got := observeIndex(transport, targets[test.product], run).Class; got != test.class {
-				t.Errorf("got %s, want %s", got, test.class)
+			got := observeIndex(transport, targets[test.product], run)
+			if got.Class != test.class || got.Reason != test.reason {
+				t.Errorf("got %s/%s, want %s/%s", got.Class, got.Reason, test.class, test.reason)
+			}
+			data, err := json.Marshal(got)
+			if err != nil || bytes.Contains(data, []byte("private-")) || bytes.Contains(data, []byte("https://")) ||
+				bytes.Contains(data, []byte(`"reason":`)) != (test.reason != "") {
+				t.Fatal("receipt serialization must omit raw data and absent reasons")
 			}
 		})
 	}
@@ -212,15 +223,15 @@ func TestTransportRedirectProxyTimeoutAndHeaderCap(t *testing.T) {
 	run := parseTime(t, "2026-12-13T12:00:00Z")
 	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
 	defer cancel()
-	if status, class := checkIndex(ctx, transport, server.URL+"/redirect", fixtureTarget, run); status != 302 || class != "redirect_blocked" {
+	if status, class, reason := checkIndex(ctx, transport, server.URL+"/redirect", fixtureTarget, run); status != 302 || class != "redirect_blocked" || reason != "" {
 		t.Fatalf("redirect classification: %d %s", status, class)
 	}
-	if status, class := checkIndex(ctx, transport, server.URL+"/header", fixtureTarget, run); status != 0 || class != "transport_error" {
+	if status, class, reason := checkIndex(ctx, transport, server.URL+"/header", fixtureTarget, run); status != 0 || class != "transport_error" || reason != "" {
 		t.Fatalf("over-cap header classification: %d %s", status, class)
 	}
 	slowCtx, cancelSlow := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancelSlow()
-	if status, class := checkIndex(slowCtx, transport, server.URL+"/slow", fixtureTarget, run); status != 200 || class != "timeout" {
+	if status, class, reason := checkIndex(slowCtx, transport, server.URL+"/slow", fixtureTarget, run); status != 200 || class != "timeout" || reason != "" {
 		t.Fatalf("body timeout classification: %d %s", status, class)
 	}
 }
