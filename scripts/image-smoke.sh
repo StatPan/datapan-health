@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 runtime_image=${RUNTIME_IMAGE:-datapan-health-runtime:test}
 archive_image=${ARCHIVE_IMAGE:-datapan-health-archive:test}
 synthetic_token=hf-smoke-not-a-secret-7
@@ -53,21 +53,42 @@ if tar -tf "$work/runtime.tar" | grep -Eq '(^|/)health-archive$|(^|/)hf$'; then
   exit 1
 fi
 
-# A live but unready scheduler without delivery credentials proves startup.
-# No provider or publication work is allowed in this fixture.
-scheduler_id=$(docker run -d --entrypoint /health-scheduler -p 127.0.0.1::8081 \
+# An explicit empty manifest disables liveness probes even before readiness.
+# Network isolation independently prevents any provider or publication calls.
+printf '%s\n' '{"schema_version":"datapan.health-liveness-targets.v1","targets":[]}' > "$work/liveness.json"
+scheduler_id=$(docker run -d --network none --entrypoint /health-scheduler \
   -e CANARY_CONFIG=/config/canaries.json \
   -e SCHEDULER_STATE=/data/scheduler-state.json \
+  -e LIVENESS_TARGETS=/fixture/liveness.json \
   -v "$root/config:/config:ro" \
+  -v "$work/liveness.json:/fixture/liveness.json:ro" \
   "$runtime_image")
-port=$(docker port "$scheduler_id" 8081/tcp | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p')
-ready=false
-for _ in $(seq 1 20); do
-  if curl --fail --silent "http://127.0.0.1:$port/live" >/dev/null; then ready=true; break; fi
-  sleep 1
-done
-[ "$ready" = true ]
-[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$port/ready")" = 503 ]
+# The archive image already contains Python; share only the isolated network
+# namespace, without publishing a host port or using proxy configuration.
+docker run --rm --network "container:$scheduler_id" --entrypoint python "$archive_image" -I -c '
+import time
+import urllib.error
+import urllib.request
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for attempt in range(20):
+    try:
+        with opener.open("http://127.0.0.1:8081/live", timeout=1) as response:
+            if response.status != 200:
+                raise RuntimeError("unexpected live status")
+        break
+    except (OSError, urllib.error.URLError):
+        time.sleep(1)
+else:
+    raise SystemExit("scheduler live endpoint unavailable")
+
+try:
+    with opener.open("http://127.0.0.1:8081/ready", timeout=1) as response:
+        raise SystemExit("scheduler unexpectedly returned readiness status %s" % response.status)
+except urllib.error.HTTPError as error:
+    if error.code != 503:
+        raise SystemExit("unexpected readiness status %s" % error.code)
+'
 docker rm -f "$scheduler_id" >/dev/null
 scheduler_id=
 
