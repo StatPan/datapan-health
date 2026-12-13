@@ -1,16 +1,16 @@
 {
   "schema_version": "datapan.health-runtime-dependencies.v1",
   "cli": {
-    "source_sha": "2c6e9842c1b50c901a2361b03dfa445923a13528",
-    "release": "v0.1.40",
+    "source_sha": "75dc6ecbb1ba51a8dd88cfcf19dec901c80e6ddf",
+    "release": "v0.1.42",
     "linux_binaries": {
       "amd64": {
-        "archive_sha256": "5e513a99565421efee02def5481bc2b7c0f4cd724ca6e264ca67ac8036372e5a",
-        "binary_sha256": "3f36987e6b4baf3fabec027a7292593eb08009d1bf827e73dad888f29951560a"
+        "archive_sha256": "fc82707bb7c060fd487e4ebdff9fc2b3a8e396d0e0d3ed9064aab726c9096050",
+        "binary_sha256": "d2a1eaf75b47208795f764f3f2b3539108fd2ce5d5c84e67328ea395fc783f0e"
       },
       "arm64": {
-        "archive_sha256": "1fe9209a0ba251910073197c34cad0623c9f01e0d995ad115b536ad4ac3a5bb0",
-        "binary_sha256": "bb0b60a75a0769dfbe2108721ff49b9c318a3c9861062d9144236562c5fa6b29"
+        "archive_sha256": "c8005c48fe56ba9a8a7ebb58af12f6a5516294adf658042fbf752644049ac658",
+        "binary_sha256": "0190180a89c90e546a99b3cf833a706a1d7eaa48d56dac10342657a220740918"
       }
     }
   },
