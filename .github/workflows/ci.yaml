@@ -22,6 +22,7 @@ jobs:
       - run: make release-governance-smoke
       - run: make release-provenance-smoke
       - run: make runtime-publication-contract
+      - run: sh scripts/check-go-build-info-test.sh
       - run: make test
       - run: make manifest-verify
 
