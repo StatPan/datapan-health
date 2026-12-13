@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,63 +94,65 @@ func TestDataGoKRObservationWorkerRejectsPerShardOperationCountBeforeFixtureTran
 }
 
 func TestDataGoKRObservationWorkerTimeoutKeepsLiveFixtureCallsAtTwo(t *testing.T) {
-	inputs := testPinnedDataGoKRInputs(t, nil)
-	mutatePinnedDataGoKRCatalog(t, &inputs, func(catalog *testDataGoKRCatalog) {
-		catalog.Operations = append(catalog.Operations, testDataGoKROperation{ID: 9}, testDataGoKROperation{ID: 10})
-	})
-	mutatePinnedDataGoKRPolicy(t, &inputs, func(policy *testDataGoKRPolicy) {
-		policy.Shards[0].OperationIDs = []int{1, 9}
-		policy.Shards[1].OperationIDs = []int{2, 10}
-		for index := 2; index < 8; index++ {
-			policy.Shards[index].OperationIDs = []int{index + 1}
-		}
-	})
-	transport := newContextIgnoringDataGoKRFixtureTransport()
-	defer close(transport.release)
-	worker := testDataGoKRObservationWorker(t, inputs, transport)
-	worker.Timeout = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		inputs := testPinnedDataGoKRInputs(t, nil)
+		mutatePinnedDataGoKRCatalog(t, &inputs, func(catalog *testDataGoKRCatalog) {
+			catalog.Operations = append(catalog.Operations, testDataGoKROperation{ID: 9}, testDataGoKROperation{ID: 10})
+		})
+		mutatePinnedDataGoKRPolicy(t, &inputs, func(policy *testDataGoKRPolicy) {
+			policy.Shards[0].OperationIDs = []int{1, 9}
+			policy.Shards[1].OperationIDs = []int{2, 10}
+			for index := 2; index < 8; index++ {
+				policy.Shards[index].OperationIDs = []int{index + 1}
+			}
+		})
+		transport := newContextIgnoringDataGoKRFixtureTransport()
+		defer close(transport.release)
+		worker := testDataGoKRObservationWorker(t, inputs, transport)
+		worker.Timeout = time.Second
 
-	type result struct {
-		run BoundedObservationRun
-		err error
-	}
-	completed := make(chan result, 1)
-	go func() {
-		run, err := worker.Run(context.Background(), "health-run-fixture-0064")
-		completed <- result{run: run, err: err}
-	}()
-	for count := 0; count < 2; count++ {
+		type result struct {
+			run BoundedObservationRun
+			err error
+		}
+		completed := make(chan result, 1)
+		go func() {
+			run, err := worker.Run(context.Background(), "health-run-fixture-0064")
+			completed <- result{run: run, err: err}
+		}()
+		synctest.Wait()
+		if got := len(transport.started); got != 2 {
+			t.Fatalf("expected two live fixture calls before timeout, got %d", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := len(transport.started); got != 2 {
+			t.Fatalf("expected exactly two fixture calls while calls remain blocked, got %d", got)
+		}
 		select {
-		case <-transport.started:
-		case <-time.After(500 * time.Millisecond):
-			t.Fatal("worker did not start two bounded fixture calls")
-		}
-	}
-	select {
-	case extra := <-transport.started:
-		t.Fatalf("third fixture operation started before a timed-out call returned: %d", extra)
-	case outcome := <-completed:
-		if outcome.err != nil {
-			t.Fatal(outcome.err)
-		}
-		if outcome.run.Aggregate.TerminalState != "unknown" || outcome.run.Aggregate.Completeness != "partial" || !outcome.run.Aggregate.TimedOut {
-			t.Fatalf("timed-out bounded run was promoted: %#v", outcome.run.Aggregate)
-		}
-		timedOutShards := 0
-		for _, shard := range outcome.run.Shards {
-			if shard.TimedOut {
-				timedOutShards++
-				if shard.TerminalState != "unknown" || shard.Completed || shard.ReceiptAvailable {
-					t.Fatalf("timed-out shard was promoted: %#v", shard)
+		case outcome := <-completed:
+			if outcome.err != nil {
+				t.Fatal(outcome.err)
+			}
+			if outcome.run.Aggregate.TerminalState != "unknown" || outcome.run.Aggregate.Completeness != "partial" || !outcome.run.Aggregate.TimedOut {
+				t.Fatalf("timed-out bounded run was promoted: %#v", outcome.run.Aggregate)
+			}
+			timedOutShards := 0
+			for _, shard := range outcome.run.Shards {
+				if shard.TimedOut {
+					timedOutShards++
+					if shard.TerminalState != "unknown" || shard.Completed || shard.ReceiptAvailable {
+						t.Fatalf("timed-out shard was promoted: %#v", shard)
+					}
 				}
 			}
+			if timedOutShards != 2 {
+				t.Fatalf("expected two timed-out live fixture shards, got %d: %#v", timedOutShards, outcome.run.Shards)
+			}
+		default:
+			t.Fatal("worker did not return a bounded partial result after timeout")
 		}
-		if timedOutShards != 2 {
-			t.Fatalf("expected two timed-out live fixture shards, got %d: %#v", timedOutShards, outcome.run.Shards)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker did not return a bounded partial result after timeout")
-	}
+	})
 }
 
 func TestDataGoKRObservationWorkerReconstructsEightPinnedShardsAndRedactsReceipts(t *testing.T) {
