@@ -64,7 +64,15 @@ func validHandoffGuard(run BoundedObservationRun, guard HandoffGuard) bool {
 	if !commitPattern.MatchString(guard.ExpectedHealthRevision) || !validObservationRunRegistry(guard.ExpectedRegistry) || guard.ReferenceAt.IsZero() || guard.MaxAge <= 0 || run.Producer.Revision != guard.ExpectedHealthRevision || run.Registry != guard.ExpectedRegistry {
 		return false
 	}
-	return run.ValidateAt(guard.ReferenceAt, guard.MaxAge) == nil
+	if run.ValidateAt(guard.ReferenceAt, guard.MaxAge) != nil {
+		return false
+	}
+	for _, shard := range run.Shards {
+		if shard.ReceiptAvailable && (shard.ObservedAt.After(guard.ReferenceAt) || guard.ReferenceAt.Sub(shard.ObservedAt) > guard.MaxAge) {
+			return false
+		}
+	}
+	return true
 }
 
 func readBoundedObservationHandoffArtifact(root, path string) ([]byte, error) {

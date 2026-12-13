@@ -128,6 +128,43 @@ func TestRegistryAdmissionHandoffRejectsStaleFutureAndMismatchedGuardBeforeSourc
 	}
 }
 
+func TestRegistryAdmissionHandoffShardFreshness(t *testing.T) {
+	aggregate := mustRead(t, "../../testdata/observation-runs/v1/complete-verified.json")
+	run, err := DecodeBoundedObservationRun(bytes.NewReader(aggregate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldest := run.Shards[0].ObservedAt
+	for _, test := range []struct {
+		name      string
+		reference time.Time
+		maxAge    time.Duration
+		accept    bool
+	}{
+		{"599 seconds", oldest.Add(599 * time.Second), 600 * time.Second, true},
+		{"600 seconds", oldest.Add(600 * time.Second), 600 * time.Second, true},
+		{"601 seconds", oldest.Add(601 * time.Second), 600 * time.Second, false},
+		{"601 seconds with generic policy", oldest.Add(601 * time.Second), 3600 * time.Second, true},
+		{"future", oldest.Add(-time.Second), 3600 * time.Second, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			guard := handoffGuard(t, aggregate)
+			guard.ReferenceAt, guard.MaxAge = test.reference, test.maxAge
+			root := "../../testdata/observation-runs/v1"
+			if !test.accept {
+				root = filepath.Join(t.TempDir(), "missing")
+			}
+			_, err := BuildRegistryAdmissionHandoff(aggregate, root, guard)
+			if test.accept && err != nil {
+				t.Fatalf("expected handoff: %v", err)
+			}
+			if !test.accept && (err == nil || err.Error() != "bounded observation handoff is incomplete") {
+				t.Fatalf("expected rejection before source read, got %v", err)
+			}
+		})
+	}
+}
+
 func handoffGuard(t *testing.T, aggregate []byte) HandoffGuard {
 	t.Helper()
 	run, err := DecodeBoundedObservationRun(bytes.NewReader(aggregate))
