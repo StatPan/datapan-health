@@ -1,0 +1,73 @@
+name: Registry keyless shard preflight
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-keyless-preflight
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'StatPan/datapan-health' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: StatPan/datapan-registry
+          ref: dce8f2c73008fea5500e9604a2a6b39db13aa659
+          path: candidate-registry
+          persist-credentials: false
+          lfs: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /manifest.json
+            /data/data-go-kr.registry.json
+            /policy/health-runtime-observation-selection.json
+            /policy/release-receipt-admission.json
+            /reports/health-runtime-observation-plan.v1.json
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build keyless checker at the exact workflow revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C candidate-registry rev-parse HEAD)" = dce8f2c73008fea5500e9604a2a6b39db13aa659
+          go build -trimpath -o "$RUNNER_TEMP/preflight" ./cmd/health-registry-preflight
+      - name: Check public CLI archive and eight static shard bindings without execution
+        run: |
+          lock=config/runtime-dependencies.json
+          version=$(jq -er .cli.release "$lock")
+          test "$version" = v0.1.44
+          archive_sha=$(jq -er .cli.linux_binaries.amd64.archive_sha256 "$lock")
+          distribution="datapan-cli_${version}_linux_amd64"
+          scratch=$(mktemp -d "$RUNNER_TEMP/preflight.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          curl --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
+            --noproxy '*' --max-time 90 --max-filesize 67108864 --output "$scratch/archive.tgz" \
+            "https://github.com/StatPan/datapan-cli/releases/download/$version/$distribution.tar.gz"
+          printf '%s  %s\n' "$archive_sha" "$scratch/archive.tgz" | sha256sum --check --status
+          tar -xOzf "$scratch/archive.tgz" "$distribution/datapan" > "$scratch/datapan"
+          chmod 0500 "$scratch/datapan"
+          env -i GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/preflight" \
+            "$GITHUB_WORKSPACE/candidate-registry" "$scratch/datapan" > "$RUNNER_TEMP/preflight.json"
+          sha256sum "$RUNNER_TEMP/preflight.json"
+      - name: Upload non-admissible preflight only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: health-registry-preflight-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preflight.json
+          if-no-files-found: error
