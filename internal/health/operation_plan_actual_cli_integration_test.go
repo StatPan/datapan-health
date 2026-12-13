@@ -642,7 +642,7 @@ func actualCLIProbeReasonCodeClass(reason string) string {
 // Use HEALTH_OPERATION_ACTUAL_CLI_MODE=repro to investigate one retained
 // ambiguous attempt in a fresh state, recovery for a deterministic quota-window
 // defer/retry, smoke for protocol/cancellation semantics, then full for all
-// 12,666 manifest-derived identities. It never reads provider credentials or
+// 12,945 manifest-derived identities. It never reads provider credentials or
 // calls provider infrastructure.
 func TestOperationPlanActualCLIProviderGatusIntegration(t *testing.T) {
 	qaStarted := time.Now()
@@ -670,7 +670,7 @@ func TestOperationPlanActualCLIProviderGatusIntegration(t *testing.T) {
 	}
 	projection := stageActualCLITrustedRegistryProjection(t, planRoot, plan)
 	t.Logf("actual CLI source-QA fixture and installed projection complete: elapsed=%s", time.Since(qaStarted).Round(time.Millisecond))
-	if plan.ExecutableOperations() != len(identities) || len(identities) != 12666 {
+	if plan.ExecutableOperations() != len(identities) || len(identities) != 12945 {
 		t.Fatalf("actual-CLI fixture did not retain the full pinned identity set: executable=%d identities=%d", plan.ExecutableOperations(), len(identities))
 	}
 	protocolCounts := make(map[string]int)
@@ -683,7 +683,7 @@ func TestOperationPlanActualCLIProviderGatusIntegration(t *testing.T) {
 			unknownInventoryCount++
 		}
 	}
-	if protocolCounts["REST"] != 12627 || protocolCounts["SOAP"] != 35 || unknownInventoryCount != 4 {
+	if protocolCounts["REST"] != 12906 || protocolCounts["SOAP"] != 35 || unknownInventoryCount != 4 {
 		t.Fatalf("actual-CLI fixture source-known protocol or partial-inventory counts differ from pinned metadata: rest=%d soap=%d unknown_inventory=%d", protocolCounts["REST"], protocolCounts["SOAP"], unknownInventoryCount)
 	}
 
@@ -729,7 +729,7 @@ func TestOperationPlanActualCLIProviderGatusIntegration(t *testing.T) {
 			_ = os.Unsetenv("SSL_CERT_FILE")
 		}
 	})
-	networkName, cliContainer, baseURL, metricsURL, monitor := startActualCLIContainers(t, fixtureRoot, binaryPath, binarySHA, providerBinary, providerCA, providerCertificate, providerKey, providerRoutes, planRoot, credentialBindings, receiptRoot, verifiedRuntime.Artifacts.Config, token)
+	networkName, cliContainer, baseURL, metricsURL, monitor := startActualCLIContainers(t, fixtureRoot, binaryPath, binarySHA, providerBinary, providerCA, providerCertificate, providerKey, providerRoutes, planRoot, credentialBindings, receiptRoot, verifiedRuntime.Artifacts.Config, token, len(identities))
 	delivery, err := NewOperationPlanGatusDelivery(baseURL, token, 5*time.Second)
 	if err != nil {
 		t.Fatal("pinned Gatus adapter rejected the local loopback listener")
@@ -1992,7 +1992,7 @@ func buildActualCLIProvider(t *testing.T, root string, identities []operationPla
 			t.Fatal("could not stage ephemeral local provider certificate material")
 		}
 	}
-	if len(identities) != 12666 {
+	if len(identities) != 12945 {
 		t.Fatal("synthetic provider route allowlist requires the full manifest-derived identity set")
 	}
 	routes := make([]actualCLIProviderRoute, 0, len(identities))
@@ -2553,11 +2553,11 @@ func actualCLIFullPopulation(t *testing.T, worker *OperationPlanWorker, attempts
 	}
 	expectedReadbacks := govUnavailableCount + typedErrorCount + typedSuccessCount
 	expectedNotApplicable := len(identities) - expectedReadbacks
-	if govUnavailableCount != 2 || typedErrorCount != 2 || typedSuccessCount != 2 || expectedReadbacks != 6 || expectedNotApplicable != 12660 || status.ReadbacksSinceStart != 6 || status.NotApplicableSinceStart != 12660 {
-		t.Fatalf("durable Gatus and observation-only outcomes do not match the exact synthetic profile: readbacks=%d expected=6 not_applicable=%d expected=12660 provider_503=%d typed_errors=%d typed_successes=%d", status.ReadbacksSinceStart, status.NotApplicableSinceStart, govUnavailableCount, typedErrorCount, typedSuccessCount)
+	if govUnavailableCount != 2 || typedErrorCount != 2 || typedSuccessCount != 2 || expectedReadbacks != 6 || expectedNotApplicable != 12939 || status.ReadbacksSinceStart != 6 || status.NotApplicableSinceStart != 12939 {
+		t.Fatalf("durable Gatus and observation-only outcomes do not match the exact synthetic profile: readbacks=%d expected=6 not_applicable=%d expected=12939 provider_503=%d typed_errors=%d typed_successes=%d", status.ReadbacksSinceStart, status.NotApplicableSinceStart, govUnavailableCount, typedErrorCount, typedSuccessCount)
 	}
 	metrics := actualCLIProviderMetrics(t, metricsURL, caPath)
-	if metrics["requests"] != len(identities) || metrics["unique"] != len(identities) || metrics["duplicates"] != 0 || metrics["allowed_routes"] != len(identities) || metrics["rest_get"] != 12631 || metrics["soap_post"] != 35 || metrics["status_2xx"] != 12664 || metrics["status_503"] != 2 || metrics["invalid"] != 0 {
+	if metrics["requests"] != len(identities) || metrics["unique"] != len(identities) || metrics["duplicates"] != 0 || metrics["allowed_routes"] != len(identities) || metrics["rest_get"] != 12910 || metrics["soap_post"] != 35 || metrics["status_2xx"] != 12943 || metrics["status_503"] != 2 || metrics["invalid"] != 0 {
 		t.Fatalf("isolated provider aggregates do not match the exact pinned route set: requests=%d unique=%d duplicates=%d allowed=%d rest=%d soap=%d 2xx=%d 503=%d invalid=%d", metrics["requests"], metrics["unique"], metrics["duplicates"], metrics["allowed_routes"], metrics["rest_get"], metrics["soap_post"], metrics["status_2xx"], metrics["status_503"], metrics["invalid"])
 	}
 	if metrics["status_503"] != govUnavailableCount || metrics["status_2xx"] != len(identities)-govUnavailableCount {
@@ -2627,7 +2627,7 @@ func actualCLIFullPopulation(t *testing.T, worker *OperationPlanWorker, attempts
 	if code := actualCLIExactCapacitySnapshotFailure(memory); code != "" {
 		t.Fatalf("actual CLI full source-QA capacity measurement failed: code=%s", code)
 	}
-	t.Logf("actual CLI full source-QA passed: cli_source=%s cli_source_tree_verified=true cli_version=%s cli_sha256=%s go_build=%q registry_revision=%s registry_manifest_sha256=%s registry_index_sha256=%s provider_route_sha256=%s identity_mapping_sha256=%s runtime_pin_sha256=%s gatus_config_sha256=%s identities=%d registry_rest=%d registry_soap=%d inventory_unknown_scopes=%d inventory_unknown_operations=%d synthetic_rest=%d synthetic_soap=%d requests=%d provider_503=%d typed_successes=%d typed_errors=%d indeterminate_2xx=%d gatus_readbacks=%d not_applicable=%d deferred=%d recovered_deferred_retries=%d unresolved_deferred=0 scheduler_passes=%d elapsed=%s requests_per_second=%.2f history_records=%d history_bytes=%d runtime_store_bytes=%d public_pages=%d bound_artifact_bytes=%d manifest_bytes=%d physical_projection_bytes=%d manifest_artifact_count=%d external_provider_destinations=0 cli_peak_bytes=%d cli_current_bytes=%d cli_memory_limit_bytes=%d cli_memory_source=%s cli_peak_exact=%t cli_oom_events=%d cli_oom_kill_events=%d cli_memory_samples=%d cli_memory_read_errors=%d", sourceRevision, actualCLIExpectedVersion, binarySHA, goBuildVersion, plan.RegistryRevision(), plan.binding.ReleaseManifestSHA256, plan.IndexSHA256(), providerRoutesSHA256, identityMappingSHA256, runtimePinSHA256, gatusConfigSHA256, len(identities), 12627, 35, plan.Counts().InventoryUnknownScopes, unknownOperationCount(identities), metrics["rest_get"], metrics["soap_post"], metrics["requests"], metrics["status_503"], typedSuccessCount, typedErrorCount, metrics["status_2xx"]-typedSuccessCount-typedErrorCount, status.ReadbacksSinceStart, status.NotApplicableSinceStart, deferredEvidence.Deferred, deferredEvidence.RecoveredDeferrals, status.PassesSinceStart, elapsed.Round(time.Second), float64(len(identities))/max(elapsed.Seconds(), 1), usage.RecordCount, usage.UsedBytes, storeBytes, (len(seen)+operationReadModelMaximumPage-1)/operationReadModelMaximumPage, projection.BoundArtifactBytes, projection.ManifestBytes, projection.PhysicalBytes, projection.ManifestArtifactCount, memory.PeakBytes, memory.CurrentBytes, memory.LimitBytes, memory.Source, memory.ExactPeak, memory.OOMEvents, memory.OOMKillEvents, memory.Samples, memory.ReadErrors)
+	t.Logf("actual CLI full source-QA passed: cli_source=%s cli_source_tree_verified=true cli_version=%s cli_sha256=%s go_build=%q registry_revision=%s registry_manifest_sha256=%s registry_index_sha256=%s provider_route_sha256=%s identity_mapping_sha256=%s runtime_pin_sha256=%s gatus_config_sha256=%s identities=%d registry_rest=%d registry_soap=%d inventory_unknown_scopes=%d inventory_unknown_operations=%d synthetic_rest=%d synthetic_soap=%d requests=%d provider_503=%d typed_successes=%d typed_errors=%d indeterminate_2xx=%d gatus_readbacks=%d not_applicable=%d deferred=%d recovered_deferred_retries=%d unresolved_deferred=0 scheduler_passes=%d elapsed=%s requests_per_second=%.2f history_records=%d history_bytes=%d runtime_store_bytes=%d public_pages=%d bound_artifact_bytes=%d manifest_bytes=%d physical_projection_bytes=%d manifest_artifact_count=%d external_provider_destinations=0 cli_peak_bytes=%d cli_current_bytes=%d cli_memory_limit_bytes=%d cli_memory_source=%s cli_peak_exact=%t cli_oom_events=%d cli_oom_kill_events=%d cli_memory_samples=%d cli_memory_read_errors=%d", sourceRevision, actualCLIExpectedVersion, binarySHA, goBuildVersion, plan.RegistryRevision(), plan.binding.ReleaseManifestSHA256, plan.IndexSHA256(), providerRoutesSHA256, identityMappingSHA256, runtimePinSHA256, gatusConfigSHA256, len(identities), 12906, 35, plan.Counts().InventoryUnknownScopes, unknownOperationCount(identities), metrics["rest_get"], metrics["soap_post"], metrics["requests"], metrics["status_503"], typedSuccessCount, typedErrorCount, metrics["status_2xx"]-typedSuccessCount-typedErrorCount, status.ReadbacksSinceStart, status.NotApplicableSinceStart, deferredEvidence.Deferred, deferredEvidence.RecoveredDeferrals, status.PassesSinceStart, elapsed.Round(time.Second), float64(len(identities))/max(elapsed.Seconds(), 1), usage.RecordCount, usage.UsedBytes, storeBytes, (len(seen)+operationReadModelMaximumPage-1)/operationReadModelMaximumPage, projection.BoundArtifactBytes, projection.ManifestBytes, projection.PhysicalBytes, projection.ManifestArtifactCount, memory.PeakBytes, memory.CurrentBytes, memory.LimitBytes, memory.Source, memory.ExactPeak, memory.OOMEvents, memory.OOMKillEvents, memory.Samples, memory.ReadErrors)
 }
 
 type actualCLIDeferredAttemptKey struct {

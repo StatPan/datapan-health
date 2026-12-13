@@ -79,7 +79,7 @@ func TestOperationPlanActualCLIEvidenceFixtureLoads(t *testing.T) {
 // credentials, or provider behavior claims are included.
 func bindActualCLIEvidenceFixture(t *testing.T, sourceRoot, planRoot string, basePlan PinnedOperationObservationPlan, metadata VerifiedRegistryAPIMetadata, identities []operationPlanPopulationIdentity) PinnedOperationObservationPlan {
 	t.Helper()
-	if sourceRoot == "" || planRoot == "" || basePlan.state == nil || !basePlan.state.verified || !metadata.verified || len(identities) != 12666 {
+	if sourceRoot == "" || planRoot == "" || basePlan.state == nil || !basePlan.state.verified || !metadata.verified || len(identities) != 12945 {
 		t.Fatal("actual-CLI fixture requires the verified full population and pinned source inputs")
 	}
 	const expectedRevision = actualCLIExpectedSourceRevision
@@ -94,8 +94,8 @@ func bindActualCLIEvidenceFixture(t *testing.T, sourceRoot, planRoot string, bas
 	if filepath.Clean(basePlan.state.root) != filepath.Clean(planRoot) {
 		t.Fatal("actual-CLI fixture plan root differs from its verified base plan")
 	}
-	if metadata.pin.OperationCount != 12662 {
-		t.Fatalf("actual-CLI fixture metadata has %d Gov operations; expected the pinned 12,662", metadata.pin.OperationCount)
+	if metadata.pin.OperationCount != 12941 {
+		t.Fatalf("actual-CLI fixture metadata has %d Gov operations; expected the pinned 12,941", metadata.pin.OperationCount)
 	}
 
 	identitiesByKey := make(map[string]operationPlanPopulationIdentity, len(identities))
@@ -116,7 +116,7 @@ func bindActualCLIEvidenceFixture(t *testing.T, sourceRoot, planRoot string, bas
 			unknownCount++
 		}
 	}
-	if len(identitiesBySource) != 5 || registryProtocolCounts["REST"] != 12627 || registryProtocolCounts["SOAP"] != 35 || unknownCount != 4 {
+	if len(identitiesBySource) != 5 || registryProtocolCounts["REST"] != 12906 || registryProtocolCounts["SOAP"] != 35 || unknownCount != 4 {
 		t.Fatalf("actual-CLI fixture input identity counts differ from the exact source population: sources=%d REST=%d SOAP=%d unknown=%d", len(identitiesBySource), registryProtocolCounts["REST"], registryProtocolCounts["SOAP"], unknownCount)
 	}
 	identityOrdinals := make(map[string]int, len(identities))
@@ -590,7 +590,7 @@ func bindActualCLIEvidenceFixture(t *testing.T, sourceRoot, planRoot string, bas
 		t.Fatalf("production pinned operation-plan loader rejected the actual-CLI evidence fixture: %v", err)
 	}
 	counts := plan.Counts()
-	if counts.KnownOperations != 12666 || counts.RequestPlansComplete != 12666 || counts.RuntimeBindingsBound != 12666 || counts.Admitted != 12666 || counts.InventoryUnknownScopes != 4 || plan.ExecutableOperations() != 12666 {
+	if counts.KnownOperations != 12945 || counts.RequestPlansComplete != 12945 || counts.RuntimeBindingsBound != 12945 || counts.Admitted != 12945 || counts.InventoryUnknownScopes != 4 || plan.ExecutableOperations() != 12945 {
 		t.Fatalf("production loader did not admit the exact source-QA population: known=%d complete=%d bound=%d admitted=%d unknown_scopes=%d executable=%d", counts.KnownOperations, counts.RequestPlansComplete, counts.RuntimeBindingsBound, counts.Admitted, counts.InventoryUnknownScopes, plan.ExecutableOperations())
 	}
 	for path, kind := range map[string]string{
@@ -792,7 +792,7 @@ func bindActualCLIEvidenceFixture(t *testing.T, sourceRoot, planRoot string, bas
 			}
 		}
 	}
-	if transportCounts["REST"] != 12631 || transportCounts["SOAP"] != 35 {
+	if transportCounts["REST"] != 12910 || transportCounts["SOAP"] != 35 {
 		t.Fatalf("synthetic source-QA transport assignment differs from fixture decisions: REST=%d SOAP=%d", transportCounts["REST"], transportCounts["SOAP"])
 	}
 	requestTimeoutSeconds := (actualCLIFixtureRequestTimeoutMS + 999) / 1000

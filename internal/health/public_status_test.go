@@ -963,7 +963,7 @@ func TestRegistryAPIMetadataHTMLDirectoryIsCompleteForPinnedSourceAndBounded(t *
 	if metadata.Scope.RegistryWideMetadataComplete || metadata.Scope.Provider != "data.go.kr" || !metadata.Scope.SourceSnapshotComplete {
 		t.Fatalf("incorrectly broad Registry scope: %+v", metadata.Scope)
 	}
-	if metadata.Counts.APIEntities != 12282 || metadata.Counts.APIOperations != 12662 || metadata.Counts.LinkOperations != 8871 || metadata.Counts.Institutions != 416 || metadata.Counts.MatchedHealthCanaries != 10 {
+	if metadata.Counts.APIEntities != 12462 || metadata.Counts.APIOperations != 12941 || metadata.Counts.LinkOperations != 8522 || metadata.Counts.Institutions != 418 || metadata.Counts.MatchedHealthCanaries != 10 {
 		t.Fatalf("unexpected pinned source counts: %+v", metadata.Counts)
 	}
 	items, total := metadata.APIPage("", 1, publicAPIsPageSize)

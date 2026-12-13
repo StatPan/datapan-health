@@ -7,7 +7,7 @@
     },
     {
       "path": "internal/health/health_test.go",
-      "sha256": "6687c7cca55376423502df3d5ac8674ee7773111f1beae2238b708bd549754c5"
+      "sha256": "bcf557a8707db2aa122b99979338c1eeac0a65e01f831f4380a4403a4f802cc7"
     }
   ],
   "tests": [

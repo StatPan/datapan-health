@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,12 +38,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "pause" {
 		select {}
 	}
-	if len(os.Args) != 7 || os.Args[1] != "--tls-cert" || os.Args[3] != "--tls-key" || os.Args[5] != "--routes" {
+	if len(os.Args) != 9 || os.Args[1] != "--tls-cert" || os.Args[3] != "--tls-key" || os.Args[5] != "--routes" || os.Args[7] != "--expected-routes" {
 		os.Exit(125)
 	}
 	routesRaw, err := os.ReadFile(os.Args[6])
-	routes, validRoutes := decodeRoutes(routesRaw)
-	if err != nil || !validRoutes {
+	expectedRoutes, countErr := strconv.Atoi(os.Args[8])
+	routes, validRoutes := decodeRoutes(routesRaw, expectedRoutes)
+	if err != nil || countErr != nil || !validRoutes {
 		os.Exit(125)
 	}
 	counts := &counters{routes: routes, seen: make(map[string]struct{}, len(routes))}
@@ -110,8 +112,8 @@ func main() {
 	_ = server.ListenAndServeTLS(os.Args[2], os.Args[4])
 }
 
-func decodeRoutes(raw []byte) (map[string]providerRoute, bool) {
-	if len(raw) == 0 || len(raw) > 4<<20 {
+func decodeRoutes(raw []byte, expectedCount int) (map[string]providerRoute, bool) {
+	if expectedCount < 1 || len(raw) == 0 || len(raw) > 4<<20 {
 		return nil, false
 	}
 	var routes []struct {
@@ -120,7 +122,7 @@ func decodeRoutes(raw []byte) (map[string]providerRoute, bool) {
 		Protocol             string `json:"protocol"`
 		ResponseDelaySeconds int    `json:"response_delay_seconds,omitempty"`
 	}
-	if json.Unmarshal(raw, &routes) != nil || len(routes) != 12666 {
+	if json.Unmarshal(raw, &routes) != nil || len(routes) != expectedCount {
 		return nil, false
 	}
 	allowed := make(map[string]providerRoute, len(routes))

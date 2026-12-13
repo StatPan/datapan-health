@@ -69,7 +69,7 @@ schedule-coverage:
 schedule-coverage-doctor: schedule-coverage
 	go run ./cmd/health-public -doctor -schedule-coverage-state out/schedule-coverage-state.json -schedule-coverage-reference-at 2026-07-23T00:00:00Z > out/schedule-coverage-doctor.json
 
-# Explicit synthetic source-QA fixture: 12,662 pinned Gov metadata identities
+# Explicit synthetic source-QA fixture: 12,941 pinned Gov metadata identities
 # plus four explicit partial-provider fixture identities. This is not a claim
 # to enumerate the whole Registry population; it never contacts providers.
 # The 55-minute Go test bound contains a measured 45-minute controller budget;

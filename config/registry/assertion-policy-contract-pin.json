@@ -1,20 +1,20 @@
 {
   "schema_version": "datapan.health-assertion-policy-contract-pin.v1",
-  "registry_revision": "71bb7628daeed352b7a85cb013bc17e7a9eb7457",
+  "registry_revision": "dce8f2c73008fea5500e9604a2a6b39db13aa659",
   "schema_contract": {
     "path": "assertions/datapan.operation-assertion-policies.v1.schema.json",
     "sha256": "a934fe244eeedbed23914ba1230d612b68656f9dc97803c747cf9f29c46c0446"
   },
   "policy_contract": {
     "path": "assertions/operation-assertion-policies.v1.json",
-    "sha256": "371c12de273370c6e8da4acd46f10d7c0ba4715068df7cae851bc9acdff992aa"
+    "sha256": "1be9adede4f26cb1420dcc23d274649f97797aa24620be80c6c2ae178cb6cf9d"
   },
   "reference_proof": {
     "path": "assertions/datapan-health-consumer-proof.v1.json",
-    "sha256": "3ab855d1e83fa8915a3975fefae9f114d658062b7f0c6af3a3fc637ec2852e3c"
+    "sha256": "357865e4e6980b554a8c3b38168a292baed5b5c18eb47bcbfaec3a831e2e62b8"
   },
   "release_candidate": {
     "path": "assertions/release-candidate.v1.json",
-    "sha256": "87c783df673abc5a9a45137aec537b57596b526653e64eaf7679fca1a15a8661"
+    "sha256": "ae708f44249f7cfa436c55d6adf2da58e6f0c3cc7f1af968a0b11d6486217b47"
   }
 }

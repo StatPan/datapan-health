@@ -21,7 +21,7 @@ const (
 	HealthObservationSchemaVersion  = "datapan.health-observation.v1"
 	ProviderNoticeSchemaVersion     = "datapan.provider-notice-projection.v1"
 	AcceptedCorrelationRuleID       = "data-go-kr-provider-outage-bounded-v1"
-	AcceptedCorrelationRuleSHA256   = "6908467b6b42cbbcc65fbcf3bd2a6e5fd4e925202e10a00c68455d43bf40ee09"
+	AcceptedCorrelationRuleSHA256   = "563ff50894dfacb8c5d39c30fa4505b44cd60a13cdfe18e7037515081258e218"
 	AcceptedCanaryScopeAlias        = "datapan-health-public-canary-v1"
 	maxCorrelationReplayBytes       = 1024 * 1024
 )

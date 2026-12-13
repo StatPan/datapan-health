@@ -1,11 +1,11 @@
 {
   "catalog_path": "registry/health-probe-catalog.json",
-  "catalog_sha256": "0503ddd9c93c31781c7920ccccdaf55aa5f3ed7e8061cb7dd16f0d8eb95611d2",
+  "catalog_sha256": "cb4c41b7d009f2a2061dc1bbe77ffdfec5e3ab604765f2de193e6272139465c4",
   "consumption_provenance": {
-    "registry_dataset_revision": "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-    "source_registry_sha256": "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0",
-    "release_tag": "1715bb67c11f97a601c85b9f2a3c45ff50968224",
-    "release_manifest_sha256": "d63b22b378a3af30564fea5f8a39fcd96b2c4b4f76392ec0f7c191652a58d2b5"
+    "registry_dataset_revision": "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+    "source_registry_sha256": "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9",
+    "release_tag": "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+    "release_manifest_sha256": "f9b055891b37acd9424f328603286a0530cfb88347520a48c76a5e0712226a16"
   },
   "global_concurrency": 2,
   "jitter_seconds": 30,

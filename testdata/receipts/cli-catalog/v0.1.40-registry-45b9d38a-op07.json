@@ -1,0 +1,59 @@
+{
+  "schema_version": "datapan.health-probe.v1",
+  "probe_id": "638a58ab-644f-48db-aaa6-3d3e31573039",
+  "observed_at": "2026-12-13T02:44:57Z",
+  "operation": {
+    "operation_key": "f50762c43769175b27f392de72ab1d45492c52ab72dee4c46d484393f1e3b91e",
+    "dataset_id": "15158782",
+    "operation_name": "주변지역 기상정보 실시간 데이터 조회",
+    "provider": "data.go.kr",
+    "endpoint_host": "apis.data.go.kr",
+    "endpoint_path": "/B553023/weatherMoniterSvc/getWeatherMoniterDataList",
+    "dependency_class": "data_go_kr_gateway"
+  },
+  "registry": {
+    "dataset_id": "StatPan/datapan-registry",
+    "dataset_revision": "45b9d38ac3ea3ae4168348a7aaeb26db052339e0",
+    "registry_sha256": "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9",
+    "manifest_sha256": "f9b055891b37acd9424f328603286a0530cfb88347520a48c76a5e0712226a16"
+  },
+  "policy": {
+    "key": "dpr-op-00000007",
+    "version": 2,
+    "authority": "datapan-registry",
+    "max_level": "L4"
+  },
+  "execution": {
+    "cli_version": "v0.1.40",
+    "attempted": true,
+    "timeout_ms": 10000,
+    "request_budget": 1,
+    "safe_parameter_names": [
+      "numOfRows",
+      "pageNo"
+    ]
+  },
+  "observation": {
+    "max_level": "L4",
+    "latency_ms": 0,
+    "http_status": 200,
+    "provider_code": "00",
+    "provider_message_class": "resultCode/resultMsg",
+    "semantic_status": "provider_ok",
+    "body_shape": "rows:0",
+    "data_presence": "empty",
+    "schema_status": "not_observed",
+    "freshness_status": "not_observed"
+  },
+  "assessment": {
+    "outcome": "healthy",
+    "category": "healthy",
+    "retryable": false,
+    "reason_code": "provider_ok"
+  },
+  "redaction": {
+    "credentials_removed": true,
+    "query_values_removed": true,
+    "response_rows_removed": true
+  }
+}

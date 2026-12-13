@@ -1,6 +1,6 @@
 {
   "schema_version": "datapan.health-probe-catalog.v1",
-  "generated_at": "2026-10-04T19:24:11Z",
+  "generated_at": "2026-12-10T03:00:00Z",
   "authority": "datapan-registry",
   "receipt_contract": {
     "schema": "https://schemas.datapan.dev/datapan.health-probe.v1.schema.json",
@@ -9,12 +9,12 @@
   },
   "source_registry": {
     "path": "data/data-go-kr.registry.json",
-    "sha256": "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0"
+    "sha256": "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9"
   },
   "summary": {
     "entries": 10,
-    "gateway_canaries": 6,
-    "external_adapter_canaries": 4
+    "gateway_canaries": 7,
+    "external_adapter_canaries": 3
   },
   "entries": [
     {
@@ -183,21 +183,21 @@
       "operation_id": "dpr-op-00000004",
       "policy": {
         "key": "dpr-op-00000004",
-        "version": 1,
+        "version": 2,
         "authority": "datapan-registry",
         "max_level": "L4"
       },
       "aliases": {
         "dataset_id": "15001839",
         "operation_name": "민간 자원별 제공서비스 정보 조회",
-        "upstream_operation_seq": "26193",
-        "cli_operation_key": "7bf9c6e3212e1efe3de0d042860ea33c3b756348d93a2f9e632a9c3fd75ad754"
+        "upstream_operation_seq": "71297",
+        "cli_operation_key": "756005c3dc48abf59c4a2dc98717004ec584db567811fa6f5f52117e40f2dedb"
       },
       "provider": "data.go.kr",
       "endpoint": {
-        "scheme": "http",
+        "scheme": "https",
         "host": "apis.data.go.kr",
-        "path": "/B554287/resrceInfoInqireService/getPrvateResrcByProvdServiceInfoInqire",
+        "path": "/B554287/resrceInfoInqireService2/getPrvateResrcByProvdServiceInfoInqire2",
         "dependency_class": "data_go_kr_gateway"
       },
       "eligibility": {
@@ -340,28 +340,26 @@
       "operation_id": "dpr-op-00000007",
       "policy": {
         "key": "dpr-op-00000007",
-        "version": 1,
+        "version": 2,
         "authority": "datapan-registry",
         "max_level": "L4"
       },
       "aliases": {
-        "dataset_id": "15004206",
+        "dataset_id": "15158782",
         "operation_name": "주변지역 기상정보 실시간 데이터 조회",
-        "upstream_operation_seq": "6836",
-        "cli_operation_key": "c7d137aa1fce136a0ee2b455f41c1b699b8f51be691edb7d54db5ae1e589fc4a"
+        "upstream_operation_seq": "69212",
+        "cli_operation_key": "f50762c43769175b27f392de72ab1d45492c52ab72dee4c46d484393f1e3b91e"
       },
       "provider": "data.go.kr",
       "endpoint": {
-        "scheme": "http",
-        "host": "www.korad.or.kr",
-        "path": "/openapi/service/weatherMoniterSvc/getWeatherMoniterDataList",
-        "source_path": "/openapi/service/weatherMoniterSvc",
-        "correction_source": "https://www.data.go.kr/data/15004206/openapi.do",
-        "dependency_class": "external_endpoint"
+        "scheme": "https",
+        "host": "apis.data.go.kr",
+        "path": "/B553023/weatherMoniterSvc/getWeatherMoniterDataList",
+        "dependency_class": "data_go_kr_gateway"
       },
       "eligibility": {
         "status": "credential_required",
-        "reason_code": "registered_external_adapter_service_key_required"
+        "reason_code": "data_go_kr_service_key_required"
       },
       "credential_requirement": {
         "required": true,

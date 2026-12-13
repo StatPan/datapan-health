@@ -167,6 +167,7 @@ type CatalogEntry struct {
 	} `json:"aliases"`
 	Provider string `json:"provider"`
 	Endpoint struct {
+		Scheme          string `json:"scheme"`
 		Host            string `json:"host"`
 		Path            string `json:"path"`
 		DependencyClass string `json:"dependency_class"`

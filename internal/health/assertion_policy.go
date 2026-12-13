@@ -19,12 +19,12 @@ const (
 	AssertionPolicyPinVersion                = "datapan.health-assertion-policy-contract-pin.v1"
 	AssertionPolicySchemaVersion             = "datapan.operation-assertion-policies.v1"
 	AssertionEvaluationSchemaVersion         = "datapan.health-assertion-evaluation.v1"
-	AcceptedAssertionRegistryRevision        = "71bb7628daeed352b7a85cb013bc17e7a9eb7457"
+	AcceptedAssertionRegistryRevision        = "dce8f2c73008fea5500e9604a2a6b39db13aa659"
 	AcceptedAssertionSchemaSHA256            = "a934fe244eeedbed23914ba1230d612b68656f9dc97803c747cf9f29c46c0446"
-	AcceptedAssertionPolicyFileSHA256        = "371c12de273370c6e8da4acd46f10d7c0ba4715068df7cae851bc9acdff992aa"
-	AcceptedAssertionPolicyArtifactSHA256    = "7bbbdfea0952448fefb7f04d33a0c66c05a01309b4d97d00787efd3f055668e1"
-	AcceptedAssertionReferenceProofSHA256    = "3ab855d1e83fa8915a3975fefae9f114d658062b7f0c6af3a3fc637ec2852e3c"
-	AcceptedAssertionReleaseCandidateSHA256  = "87c783df673abc5a9a45137aec537b57596b526653e64eaf7679fca1a15a8661"
+	AcceptedAssertionPolicyFileSHA256        = "1be9adede4f26cb1420dcc23d274649f97797aa24620be80c6c2ae178cb6cf9d"
+	AcceptedAssertionPolicyArtifactSHA256    = "8f16df0e55b1321400474da865473d79ce5e1f6fc799badcfbb16426816ebd4a"
+	AcceptedAssertionReferenceProofSHA256    = "357865e4e6980b554a8c3b38168a292baed5b5c18eb47bcbfaec3a831e2e62b8"
+	AcceptedAssertionReleaseCandidateSHA256  = "ae708f44249f7cfa436c55d6adf2da58e6f0c3cc7f1af968a0b11d6486217b47"
 	AcceptedAssertionDiagnosticVocabularySHA = "aa03c42960a59725b829b934ad07548dacb8f149c7a920a35a9e32c0459b49fc"
 	acceptedAssertionPolicyPath              = "drafts/operation-assertion-policies/operation-assertion-policies.v1.json"
 	acceptedAssertionPolicySetID             = "datapan-health-canary-assertions"
@@ -230,7 +230,7 @@ func LoadAssertionPolicyContract(path string, canaries CanaryConfig) (AssertionP
 }
 
 func validateAssertionPolicyDocument(policy assertionPolicyDocument, canaries CanaryConfig) error {
-	if policy.SchemaVersion != AssertionPolicySchemaVersion || policy.Authority != "datapan-registry" || policy.ArtifactSHA256 != AcceptedAssertionPolicyArtifactSHA256 || policy.PolicySet.ID != acceptedAssertionPolicySetID || policy.PolicySet.Version != acceptedAssertionPolicySetVersion || policy.PolicySet.Supersedes != nil || policy.Bindings.Registry.SHA256 != "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0" || policy.Bindings.HealthProbeCatalog.SHA256 != AcceptedHealthProbeCatalogSHA256 || policy.Bindings.HealthProbeCatalog.SHA256 != canaries.CatalogSHA256 || policy.DiagnosticVocabulary.SHA256 != AcceptedAssertionDiagnosticVocabularySHA {
+	if policy.SchemaVersion != AssertionPolicySchemaVersion || policy.Authority != "datapan-registry" || policy.ArtifactSHA256 != AcceptedAssertionPolicyArtifactSHA256 || policy.PolicySet.ID != acceptedAssertionPolicySetID || policy.PolicySet.Version != acceptedAssertionPolicySetVersion || policy.PolicySet.Supersedes != nil || policy.Bindings.Registry.SHA256 != "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9" || policy.Bindings.HealthProbeCatalog.SHA256 != AcceptedHealthProbeCatalogSHA256 || policy.Bindings.HealthProbeCatalog.SHA256 != canaries.CatalogSHA256 || policy.DiagnosticVocabulary.SHA256 != AcceptedAssertionDiagnosticVocabularySHA {
 		return errors.New("unsupported assertion policy document")
 	}
 	if len(policy.Operations) != len(canaries.Canaries) {
@@ -282,7 +282,7 @@ func validAssertionDimensions(dimensions struct {
 	if contract.State != "asserted" || contract.AssertionType != "declared_response_field_vocabulary" || contract.ProjectionInput != "normalized_leaf_field_names" || contract.UnknownFieldPolicy != "fail" || contract.EmptyPayloadPolicy != "not_observed" || len(contract.DeclaredResponseFields) == 0 || contract.Evidence == nil {
 		return false
 	}
-	if contract.Evidence.Kind != "registry_operation_contract" || contract.Evidence.Path != "data/data-go-kr.registry.json" || contract.Evidence.SHA256 != "0520d0db0d9ee07b7cbccce0c08439d0b02be901bf10e8491187d96e59d7a0d0" || contract.Evidence.Selector.DatasetID != entry.Aliases.DatasetID || contract.Evidence.Selector.OperationName != entry.Aliases.OperationName {
+	if contract.Evidence.Kind != "registry_operation_contract" || contract.Evidence.Path != "data/data-go-kr.registry.json" || contract.Evidence.SHA256 != "6eb07efbbfa345b0a21ede2ac0a75f3795f8ea3c12781fffc25604d389e719f9" || contract.Evidence.Selector.DatasetID != entry.Aliases.DatasetID || contract.Evidence.Selector.OperationName != entry.Aliases.OperationName || contract.Evidence.Selector.UpstreamOperationSeq != entry.Aliases.UpstreamOperationSeq {
 		return false
 	}
 	return uniqueSafeFields(contract.DeclaredResponseFields)
@@ -320,7 +320,7 @@ func validateAssertionReleaseCandidate(raw []byte) error {
 		"drafts/operation-assertion-policies/datapan.operation-assertion-policies.v1.schema.json": AcceptedAssertionSchemaSHA256,
 		acceptedAssertionPolicyPath: AcceptedAssertionPolicyFileSHA256,
 		"fixtures/operation-assertion-policies/datapan-health-consumer-proof.v1.json": AcceptedAssertionReferenceProofSHA256,
-		"drafts/operation-assertion-policies/release-manifest.v1.json":                "3b0e016a4a104f5591f8aaec8f711654bb8058363f3067396bc85a165db078a6",
+		"drafts/operation-assertion-policies/release-manifest.v1.json":                "2948720420e713a2df5121e213bd69dee3287ee09bbd67113248fa0d903f5aa2",
 	}
 	for _, binding := range candidate.Bindings {
 		if expected[binding.Path] != binding.SHA256 {

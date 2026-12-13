@@ -89,8 +89,8 @@ make operation-plan-gatus-integration
 make operation-plan-gatus-capacity
 ```
 
-The first command covers all 12,666 identities in the pinned Registry snapshot:
-12,662 Gov identities plus four identities from an explicit partial-provider
+The first command covers all 12,945 identities in the pinned Registry snapshot:
+12,941 Gov identities plus four identities from an explicit partial-provider
 fixture. It reconciles bounded scheduler dispatch using a test receipt
 executor, validated receipt history, durable attempts, exact generated
 Gatus-key bookkeeping, and bounded public paging. This synthetic fixture does

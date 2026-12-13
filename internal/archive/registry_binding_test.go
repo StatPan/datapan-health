@@ -26,7 +26,7 @@ func TestArchiveExportsUnmodifiedCLIReceiptWithActiveRelease(t *testing.T) {
 	if len(manifest.InputCatalogs) != 1 || manifest.InputCatalogs[0] != config.ActiveRegistry || manifest.Provenance.DatapanRegistry.CatalogRevision == config.ActiveRegistry.RegistryDatasetRevision {
 		t.Fatal("active input release and historical contract authority were not separated")
 	}
-	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-10-04", "part-00000.parquet"))
+	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-12-13", "part-00000.parquet"))
 	if err != nil || len(rows) != 1 || rows[0].RegistryRevision != config.ActiveRegistry.RegistryDatasetRevision || rows[0].ServiceID != "public-data_bus-depot-status" {
 		t.Fatalf("current CLI receipt projection failed: rows=%d err=%v", len(rows), err)
 	}
@@ -63,7 +63,7 @@ func TestArchivePreservesHistoricalPolicyAndOperationLineage(t *testing.T) {
 	if len(manifest.InputCatalogs) != 3 {
 		t.Fatal("mixed inputs did not retain all three exact catalog bindings")
 	}
-	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-10-04", "part-00000.parquet"))
+	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-12-13", "part-00000.parquet"))
 	if err != nil || len(rows) != 3 { // Two legacy policy representations have one safe projection.
 		t.Fatalf("historical projection/deduplication failed: rows=%d err=%v", len(rows), err)
 	}
@@ -186,7 +186,7 @@ func TestArchiveIncrementalExportRetainsMixedCatalogBindings(t *testing.T) {
 	if len(manifest.InputCatalogs) != 2 {
 		t.Fatal("manifest omitted retained historical observations' catalog binding")
 	}
-	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-10-04", "part-00000.parquet"))
+	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-12-13", "part-00000.parquet"))
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("incremental export lost or duplicated history: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestArchivePreservesExactHistoricalReceiptlessFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := readObservations(filepath.Join(root, "observations", "date=2026-10-04", "part-00000.parquet"))
+			rows, err := readObservations(filepath.Join(root, "observations", "date=2026-12-13", "part-00000.parquet"))
 			if err != nil || len(rows) != 1 || rows[0].Outcome != "indeterminate" || rows[0].Category != category || rows[0].RegistryRevision != acceptedHistoricalCatalogs()[0].RegistryDatasetRevision || len(manifest.InputCatalogs) != 1 {
 				t.Fatalf("historical fallback failure was not preserved: %v", err)
 			}
@@ -352,7 +352,7 @@ func TestArchiveCheckpointDoesNotReuseOldProvenance(t *testing.T) {
 	if persisted.Provenance.DatasetRepo != config.DatasetRepo || persisted.BatchID != second.BatchID || len(persisted.InputCatalogs) != 1 {
 		t.Fatal("changed provenance was not persisted")
 	}
-	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-10-04", "part-00000.parquet"))
+	rows, err := readObservations(filepath.Join(root, "observations", "date=2026-12-13", "part-00000.parquet"))
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("provenance migration duplicated rows: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestArchiveCheckpointDoesNotReuseOldProvenance(t *testing.T) {
 
 func currentSISULReceipt(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile("../../testdata/receipts/cli-catalog/v0.1.40-sisul-gateway-candidate.json")
+	data, err := os.ReadFile("../../testdata/receipts/cli-catalog/v0.1.40-registry-45b9d38a-op09.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,5 +411,31 @@ func copyArchiveCatalogs(t *testing.T, root string) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestArchiveRetainsPriorPublishedCLIReceiptWithoutLiveAdmission(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/receipts/cli-catalog/v0.1.40-sisul-gateway-candidate.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := health.DecodeReceipt(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	manifest, err := Export(context.Background(), writeInput(t, []string{string(data)}), root, "../../config/archive.json", "../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.InputCatalogs) != 1 || manifest.InputCatalogs[0].RegistryDatasetRevision != receipt.Registry.DatasetRevision || manifest.InputCatalogs[0] == manifest.Provenance.ActiveRegistry {
+		t.Fatal("previously active published receipt lost its archive-only identity")
+	}
+	canaries, err := health.LoadCanaryConfig("../../config/canaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canaries.AdmitReceipt(receipt, receipt.ObservedAt, receipt.ObservedAt); err != health.AdmissionError("registry_identity") {
+		t.Fatalf("archived receipt must not count as live evidence: %v", err)
 	}
 }

@@ -49,7 +49,7 @@ type actualCLIMemorySnapshot struct {
 	ExactPeak     bool
 }
 
-func startActualCLIContainers(t *testing.T, root, binaryPath, binarySHA, providerBinary, providerCA, providerCertificate, providerKey, providerRoutes, planRoot, credentialPath, receiptRoot string, gatusConfig []byte, token string) (networkName, cliContainer, gatusURL, metricsURL string, monitor *actualCLIContainerMonitor) {
+func startActualCLIContainers(t *testing.T, root, binaryPath, binarySHA, providerBinary, providerCA, providerCertificate, providerKey, providerRoutes, planRoot, credentialPath, receiptRoot string, gatusConfig []byte, token string, expectedProviderRoutes int) (networkName, cliContainer, gatusURL, metricsURL string, monitor *actualCLIContainerMonitor) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -139,7 +139,7 @@ func startActualCLIContainers(t *testing.T, root, binaryPath, binarySHA, provide
 			t.Fatal("could not stage synthetic provider TLS files")
 		}
 	}
-	providerDockerfile := []byte("FROM scratch\nCOPY provider /provider\nCOPY tls /tls\nCOPY routes.json /routes.json\nUSER 1000:1000\nENTRYPOINT [\"/provider\",\"--tls-cert\",\"/tls/server.pem\",\"--tls-key\",\"/tls/server.key\",\"--routes\",\"/routes.json\"]\n")
+	providerDockerfile := []byte(fmt.Sprintf("FROM scratch\nCOPY provider /provider\nCOPY tls /tls\nCOPY routes.json /routes.json\nUSER 1000:1000\nENTRYPOINT [\"/provider\",\"--tls-cert\",\"/tls/server.pem\",\"--tls-key\",\"/tls/server.key\",\"--routes\",\"/routes.json\",\"--expected-routes\",\"%d\"]\n", expectedProviderRoutes))
 	if err := os.WriteFile(filepath.Join(providerImageRoot, "Dockerfile"), providerDockerfile, 0o444); err != nil {
 		t.Fatal("could not write the synthetic provider Dockerfile")
 	}

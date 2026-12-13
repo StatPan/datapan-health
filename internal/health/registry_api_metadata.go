@@ -20,8 +20,8 @@ const (
 	RegistryAPIMetadataSchemaVersion  = "datapan.health-registry-api-metadata.v1"
 	maxRegistryAPIMetadataBytes       = 64 * 1024 * 1024
 	maxRegistryMetadataPinBytes       = 1024 * 1024
-	acceptedRegistryAPIMetadataSHA256 = "6f7b2ba4a0dbb8adc31c954485f5ca7677553a7609353a9c59f2769bba6f8650"
-	acceptedRegistryMetadataPinSHA256 = "e49a4f65f20eaa12dd6c9290f51e47a2d31e372f4f092c41c95f5e57cd0a2e98"
+	acceptedRegistryAPIMetadataSHA256 = "2fdbae30ebbaa45e0b9e1ac9932759be1b20e113ec070eb593ec23811d2f2813"
+	acceptedRegistryMetadataPinSHA256 = "70cebc15191f82295b2382a1f11321ec6e1d4d25a0e72b0ffc4af52209340679"
 )
 
 var (
