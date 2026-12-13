@@ -86,7 +86,6 @@ func TestOperationPlanSchedulerReservesAFreeSlotForPendingDelivery(t *testing.T)
 		releasePush()
 		releaseRunner()
 	}
-	t.Cleanup(releaseAll)
 	worker.gatus = blockingGatus
 	seeded, err := worker.ExecuteOne(context.Background(), target.Record.SourceID, target.Record.OperationID, time.Now().UTC())
 	if err != nil || seeded.AttemptState != "observed" || seeded.DeliveryState != "not_ready" {
@@ -101,9 +100,16 @@ func TestOperationPlanSchedulerReservesAFreeSlotForPendingDelivery(t *testing.T)
 		Worker: worker, MaxConcurrent: 3, MaxStartsPerPass: 1, MaxDeliveriesPerPass: 1,
 		CandidateScanPerPass: 1, DeliveryLease: time.Minute,
 	})
-	if err != nil || len(scheduler.targets) != 2 {
-		t.Fatalf("could not construct two-target fairness scheduler: targets=%d err=%v", len(scheduler.targets), err)
+	if err != nil {
+		t.Fatal("could not construct two-target fairness scheduler:", err)
 	}
+	if len(scheduler.targets) != 2 {
+		t.Fatalf("could not construct two-target fairness scheduler: targets=%d", len(scheduler.targets))
+	}
+	t.Cleanup(func() {
+		releaseAll()
+		scheduler.Wait()
+	})
 
 	if !scheduler.launch(context.Background(), "synthetic-load-one", "execution", -1, func(ctx context.Context) { <-firstExecutionRelease }) ||
 		!scheduler.launch(context.Background(), "synthetic-load-two", "execution", -1, func(ctx context.Context) { <-secondExecutionRelease }) ||
@@ -130,16 +136,24 @@ func TestOperationPlanSchedulerReservesAFreeSlotForPendingDelivery(t *testing.T)
 	if status.ExecutionTasksStartedSinceStart != 0 || status.DeliveryTasksStartedSinceStart != 1 {
 		t.Fatalf("free slot was not reserved for the pending outbox before due execution: execution_started=%d delivery_started=%d", status.ExecutionTasksStartedSinceStart, status.DeliveryTasksStartedSinceStart)
 	}
-	select {
-	case <-blockingGatus.pushStarted:
-		// The durable outbox used the next free shared slot before due execution work.
-	case <-time.After(2 * time.Second):
-		t.Fatal("reserved delivery did not reach its bounded Gatus push")
+	pendingKey := operationReadModelIdentityKey(target.Record.SourceID, target.Record.OperationID)
+	scheduler.mu.Lock()
+	activeCount, pendingKind := scheduler.activeCount, scheduler.active[pendingKey]
+	scheduler.mu.Unlock()
+	if activeCount != 3 || pendingKind != "delivery" {
+		t.Fatalf("pending outbox did not occupy the sole free slot: active=%d pending_kind=%q", activeCount, pendingKind)
 	}
+
+	// Slot ownership is settled; join the workers without timing the store-to-push path.
 	releaseAll()
 	scheduler.Wait()
+	select {
+	case <-blockingGatus.pushStarted:
+	default:
+		t.Fatal("reserved delivery did not reach its bounded Gatus push")
+	}
 	latest, found, err := worker.attempts.Latest(target.Record.SourceID, target.Record.OperationID)
-	if err != nil || !found || latest.DeliveryState != "readback_verified" || blockingGatus.pushes != 1 || blockingGatus.readbacks != 1 {
+	if err != nil || !found || latest.DeliveryState != "readback_verified" || latest.DeliveryAckAt.IsZero() || latest.GatusReceivedAt.IsZero() || blockingGatus.pushes != 1 || blockingGatus.readbacks != 1 {
 		t.Fatalf("reserved delivery did not complete independent readback: latest=%#v found=%t pushes=%d readbacks=%d err=%v", latest, found, blockingGatus.pushes, blockingGatus.readbacks, err)
 	}
 	if len(runtime.ActiveTargets) != 2 {
