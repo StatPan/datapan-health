@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"slices"
 	"strings"
@@ -193,18 +194,76 @@ type readFunc func([]byte) (int, error)
 
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
-func TestProbeDeadlineCannotAdmitUnreadSuccessfulResponse(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(readFunc(func([]byte) (int, error) {
-			<-req.Context().Done()
-			return 0, req.Context().Err()
-		}))}, nil
-	})
-	status, admitted, reason := probe(ctx, transport, "https://apis.data.go.kr/one")
-	if status != 200 || admitted || reason != "net_error:timeout" {
-		t.Fatalf("body deadline incorrectly classified: %d %t %q", status, admitted, reason)
+func TestTimeoutReceiptPhaseAndRedaction(t *testing.T) {
+	m, err := loadManifest(listName, reviewedList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Targets = m.Targets[:1]
+	const host = "private-name.invalid"
+	const addr = "192.0.2.17:443"
+	const detail = "private-error-detail"
+	timeout := errors.Join(context.DeadlineExceeded, errors.New(detail))
+	hooks := []func(*httptrace.ClientTrace){
+		func(trace *httptrace.ClientTrace) { trace.DNSStart(httptrace.DNSStartInfo{Host: host}) },
+		func(trace *httptrace.ClientTrace) { trace.ConnectStart("tcp", addr) },
+		func(trace *httptrace.ClientTrace) { trace.ConnectDone("tcp", addr, nil) },
+		func(trace *httptrace.ClientTrace) { trace.GotConn(httptrace.GotConnInfo{}) },
+		func(trace *httptrace.ClientTrace) { trace.WroteRequest(httptrace.WroteRequestInfo{}) },
+	}
+	for i, want := range []string{"unknown", "dns", "connect", "tls", "request_write", "headers"} {
+		t.Run(want, func(t *testing.T) {
+			results := observe(m, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				trace := httptrace.ContextClientTrace(req.Context())
+				for _, hook := range hooks[:i] {
+					hook(trace)
+				}
+				if i >= 2 {
+					// A failed late competing address attempt must not regress progress.
+					trace.ConnectStart("tcp", addr)
+					trace.ConnectDone("tcp", addr, timeout)
+				}
+				if i == 4 {
+					trace.WroteRequest(httptrace.WroteRequestInfo{Err: timeout})
+				}
+				return nil, timeout
+			}), func(time.Duration) { t.Fatal("unexpected wait for single target") })
+			if got := results[0]; got.Admitted || got.Reason != timeoutReason || got.StatusClass != "no_response" || got.TimeoutPhase != want {
+				t.Fatalf("unexpected timeout receipt: %+v", got)
+			}
+			raw, err := json.Marshal(results)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(`"timeout_phase":"`+want+`"`)) ||
+				bytes.Contains(raw, []byte(host)) || bytes.Contains(raw, []byte(addr)) || bytes.Contains(raw, []byte(detail)) {
+				t.Fatal("timeout phase missing or diagnostic values leaked")
+			}
+		})
+	}
+}
+
+func TestProbeBodyDeadlinePreservesHold(t *testing.T) {
+	for _, tc := range []struct {
+		status        int
+		reason, phase string
+	}{
+		{200, timeoutReason, "body"},
+		{404, "stale_http_404", ""},
+		{410, "stale_http_410", ""},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(readFunc(func(p []byte) (int, error) {
+				<-req.Context().Done()
+				return copy(p, "SERVICE_KEY_IS_NULL fixture-body"), req.Context().Err()
+			}))}, nil
+		})
+		status, admitted, reason, phase := probe(ctx, transport, "https://apis.data.go.kr/one")
+		cancel()
+		if status != tc.status || admitted || reason != tc.reason || phase != tc.phase {
+			t.Errorf("body deadline incorrectly classified: %d %t %q %q", status, admitted, reason, phase)
+		}
 	}
 }
 
@@ -224,9 +283,9 @@ func TestProbeRejectsUnsupportedEncodingAndUnexpectedStatus(t *testing.T) {
 		transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Encoding": tc.encoding}, Body: body}, nil
 		})
-		status, admitted, reason := probe(context.Background(), transport, "https://apis.data.go.kr/one")
-		if status != tc.status || admitted || reason != tc.reason || body.read != 0 || !body.closed {
-			t.Errorf("unexpected result for %+v: %d %t %q (read %d, closed %t)", tc, status, admitted, reason, body.read, body.closed)
+		status, admitted, reason, phase := probe(context.Background(), transport, "https://apis.data.go.kr/one")
+		if status != tc.status || admitted || reason != tc.reason || phase != "" || body.read != 0 || !body.closed {
+			t.Errorf("unexpected result for %+v: %d %t %q %q (read %d, closed %t)", tc, status, admitted, reason, phase, body.read, body.closed)
 		}
 	}
 }
