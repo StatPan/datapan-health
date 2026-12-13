@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -245,5 +246,31 @@ func TestOnly404AllowsFallback(t *testing.T) {
 	out := observe(transport, reviewedTargets(t), time.Now(), func(time.Duration) {})
 	if calls != 2 || len(out) != 2 || out[0].Class != "transport_error" || out[1].Class != "transport_error" {
 		t.Fatalf("unexpected retries: calls=%d receipts=%+v", calls, out)
+	}
+}
+
+// delayedEOF returns the last bytes with a clean EOF, not a network error.
+type delayedEOF struct{ body string }
+
+func (r delayedEOF) Read(p []byte) (int, error) {
+	time.Sleep(requestTimeout + time.Nanosecond)
+	return copy(p, r.body), io.EOF
+}
+
+func TestBodyDeadlineOverridesCleanEOF(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "valid": singleRow} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					resp := fakeResponse(http.StatusOK, body)
+					resp.Body = io.NopCloser(delayedEOF{body})
+					return resp, nil
+				})
+				got := observeIndex(transport, reviewedTargets(t)[0], parseTime(t, "2026-12-13T12:00:00Z"))
+				if got.HTTPClass != "2xx" || got.Class != "timeout" || got.Reason != "" {
+					t.Fatalf("late body: %s %s %s", got.HTTPClass, got.Class, got.Reason)
+				}
+			})
+		})
 	}
 }
