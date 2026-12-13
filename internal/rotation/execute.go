@@ -217,17 +217,18 @@ func readyForAttempt(ctx context.Context, completed time.Time) bool {
 }
 
 func classify(result AttemptResult, err, callErr error) (status, reason string) {
+	auth := strings.TrimSuffix(result.ProviderAuthMessage, "_ERROR")
 	// Quota and access failures take precedence over generic callback errors:
 	// data.go.kr can report these as an HTTP 200 gateway response.
 	switch {
 	case result.HTTPStatus == http.StatusTooManyRequests, result.Outcome == "rate_limited",
-		result.ProviderReasonCode == "22", result.ProviderAuthMessage == "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR":
+		result.ProviderReasonCode == "22", auth == "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS":
 		return "failed", "rate_limited"
 	case result.HTTPStatus == http.StatusUnauthorized, result.HTTPStatus == http.StatusForbidden, result.Outcome == "credentials",
 		result.ProviderReasonCode == "20", result.ProviderReasonCode == "30",
 		result.ProviderReasonCode == "31", result.ProviderReasonCode == "32",
-		result.ProviderAuthMessage == "DEADLINE_HAS_EXPIRED_ERROR", result.ProviderAuthMessage == "UNREGISTERED_IP_ERROR",
-		result.ProviderAuthMessage == "SERVICE_ACCESS_DENIED_ERROR", result.ProviderAuthMessage == "SERVICE_KEY_IS_NOT_REGISTERED_ERROR":
+		auth == "DEADLINE_HAS_EXPIRED", auth == "UNREGISTERED_IP", auth == "SERVICE_KEY_IS_NULL",
+		auth == "SERVICE_ACCESS_DENIED", auth == "SERVICE_KEY_IS_NOT_REGISTERED":
 		return "failed", "credentials"
 	case errors.Is(callErr, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded), result.Outcome == "timeout":
 		return "failed", "timeout"
