@@ -94,3 +94,32 @@ artifact name; Registry still needs to independently associate it with its
 producer revision, build the outer admission envelope, recheck freshness at
 admission time, and admit or reject it. Health does not admit itself or change
 prior handoff files. Offline rehearsal is not live evidence.
+
+## Scheduled keyless preflight (not live admission)
+
+`registry-observation-preflight.yml` runs daily at 03:37 UTC or by manual
+main dispatch, first attempt only. It builds a separate checker, checks the
+same immutable Registry revision and materialized source, manifest, policy,
+selection, all eight ordered membership digests and reviewed CLI archive and
+binary. The downloaded CLI is hashed, not executed. The checker receives only
+six GitHub identity fields, no service key. `credential_unavailable` describes
+this deliberately keyless process, not the existence of a repository secret,
+a refusal by the provider or the authorization state of an individual service.
+
+The immutable upload `health-registry-preflight-<sha>-<run>-1` contains only
+`preflight.json` (`datapan.health-registry-preflight.v1`). Record the Actions
+artifact ID and ZIP digest independently of the logged JSON SHA-256. Each
+shard has `checked_at` for the completed structural check, `skipped`,
+`request_started=false` and `response_observed=false`. A failed input check
+fails the job without an artifact. No preflight supplies `observed_at`, proves
+provider availability, increments verified coverage, or belongs under the
+live `runs/` or `shards/` paths. Do not re-date or promote these bytes.
+
+Live cutover still requires Infra-confirmed authorization and remaining quota
+for **all eight** fixed operations, exclusive use and temporary credential
+injection in the dedicated manual producer only. This is independent of the
+rotating subset. Before dispatch, coordinate a ready Registry admission
+consumer: authenticate the producer workflow, commit, run and logged digest,
+then admit the original aggregate and eight verified receipts only if each
+observation and the producer completion fall in `[admission time − 600s,
+admission time]`. No future timestamp, partial set or refreshed copy qualifies.
