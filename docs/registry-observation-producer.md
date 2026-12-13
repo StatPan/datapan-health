@@ -47,7 +47,8 @@ through flags or logs.
 The existing bounded Health runner isolates each subprocess, passes one typed
 shard, and enforces serial execution and a ten-second hard timeout. It waits
 one second after each completed shard before starting the next, outside the
-per-shard timeout. A private staging directory is
+per-shard timeout. The overall observation budget is 78 seconds so pacing
+does not relax the existing 80-second receipt bound. A private staging directory is
 always removed. Only a complete verified run, with each shard inside the
 600-second window, can export `runs/<run-id>.json` and all eight
 `shards/<index>/receipt.json` files. The aggregate contains the exact SHA-256 of

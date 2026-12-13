@@ -29,6 +29,9 @@ const (
 	freshness         = 600 * time.Second
 	operationTimeout  = 10 * time.Second
 	maxCLIReceipt     = 2048
+	// Leave two seconds for process teardown and receipt assembly within
+	// the existing eight-times-ten-second run schema cap.
+	maxProducerRun = 78 * time.Second
 
 	observeCapableRelease = "v0.1.43"
 )
@@ -71,7 +74,9 @@ func Produce(ctx context.Context, candidate Candidate, revision, runID, output, 
 		},
 		Binding: health.ObservationBindingGuard{Expected: candidate.registry, BindingVerifiedAt: now, ReferenceAt: now, MaxAge: freshness},
 	}
-	if _, err := runner.Run(ctx, runID, candidate.plans[:]); err != nil {
+	runCtx, cancel := context.WithTimeout(ctx, maxProducerRun)
+	defer cancel()
+	if _, err := runner.Run(runCtx, runID, candidate.plans[:]); err != nil {
 		return errors.New("bounded producer run failed")
 	}
 	runRoot := filepath.Join(staging, runID)
