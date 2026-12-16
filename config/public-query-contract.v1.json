@@ -1,0 +1,50 @@
+{
+  "schema_version": "datapan.health-public-query-contract.v1",
+  "routes": [
+    "/datapan/",
+    "/datapan/v1/liveness"
+  ],
+  "dashboard_route": "/datapan/",
+  "liveness_json_route": "/datapan/v1/liveness",
+  "query_params": {
+    "status": ["all", "operational", "degraded", "spec_broken", "pending"],
+    "sort": ["issues", "popular", "slowest"],
+    "q": {
+      "type": "string",
+      "max_bytes": 128
+    },
+    "page": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    }
+  },
+  "qa_queries": [
+    "/datapan/",
+    "/datapan/?status=operational",
+    "/datapan/?status=degraded",
+    "/datapan/?status=spec_broken",
+    "/datapan/?status=pending",
+    "/datapan/?q=%EA%B8%B0%EC%83%81%EC%B2%AD&sort=popular",
+    "/datapan/?sort=slowest",
+    "/datapan/?page=2"
+  ],
+  "allowed_verdict_labels": [
+    "게이트 정상",
+    "파라미터 검증 정상",
+    "정상 응답 (200)",
+    "경로 정상 (POST)",
+    "경로 없음 (스펙 오류)",
+    "응답 시간초과",
+    "호출 제한 (429)",
+    "원천 내부 오류",
+    "연결 실패",
+    "서버 오류",
+    "검사 대기"
+  ],
+  "allowed_verdict_patterns": [
+    "^경로 없음 \\([0-9]{3}\\)$",
+    "^서버 오류 \\([0-9]{3}\\)$",
+    "^HTTP [0-9]{3}$"
+  ]
+}

@@ -173,7 +173,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate liveness targets manifest from canonical registry.")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--limit", type=int, default=500)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Optional target cap (0 = include all valid REST datasets from canonical registry)",
+    )
     parser.add_argument("--verify-live", action="store_true", help="Pre-verify live endpoints and exclude stale/migrated Registry URLs")
     parser.add_argument("--drift-out", type=Path, default=None, help="Optional JSON report of excluded stale Registry URLs")
     parser.add_argument(
@@ -214,6 +219,7 @@ def main() -> int:
 
     total_rest = len(candidates)
     candidates.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
+    cap = args.limit if args.limit and args.limit > 0 else total_rest
 
     excluded_drift = []
     if args.verify_live:
@@ -221,13 +227,13 @@ def main() -> int:
         cursor = 0
         batch_size = 64
         with ThreadPoolExecutor(max_workers=8) as pool:
-            while len(admitted) < args.limit and cursor < len(candidates):
+            while len(admitted) < cap and cursor < len(candidates):
                 batch = candidates[cursor : cursor + batch_size]
                 cursor += len(batch)
                 for item, ok, reason in pool.map(verify_endpoint_not_stale, batch):
                     if ok:
                         admitted.append(item)
-                        if len(admitted) >= args.limit:
+                        if len(admitted) >= cap:
                             break
                     else:
                         excluded_drift.append(
@@ -239,9 +245,9 @@ def main() -> int:
                                 "reason": reason,
                             }
                         )
-        selected = admitted[: args.limit]
+        selected = admitted[:cap]
     else:
-        selected = candidates[: args.limit]
+        selected = candidates[:cap]
 
     selected.sort(key=lambda x: (-x["request_count"], x["dataset_id"]))
 

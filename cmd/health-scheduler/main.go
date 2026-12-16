@@ -95,7 +95,7 @@ func main() {
 	livenessSource := health.NewFileLivenessSource(livenessStatePath)
 	livenessTargets, livenessTargetsErr := health.LoadLivenessTargets(livenessTargetsPath)
 
-	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: withDeliveryAnchors(healthSchedulerHandlerWithLiveness(scheduler, preflight, planControl.currentStatus, livenessSource), anchors), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Addr: env("SCHEDULER_ADDR", ":8081"), Handler: withDeliveryAnchors(healthSchedulerHandlerWithLiveness(scheduler, preflight, planControl.currentStatus, livenessSource), anchors), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
 		log.Fatal("scheduler HTTP listener unavailable")
@@ -114,35 +114,37 @@ func main() {
 	defer cancelRun()
 
 	if livenessTargetsErr == nil && len(livenessTargets.Targets) > 0 {
-		livenessInterval := 10 * time.Minute
+		livenessInterval := 2 * time.Minute
 		if raw := os.Getenv("LIVENESS_INTERVAL"); raw != "" {
 			if parsed, parseErr := time.ParseDuration(raw); parseErr == nil && parsed >= time.Minute {
 				livenessInterval = parsed
 			}
 		}
 		prober := health.NewLivenessProber(health.LivenessProberConfig{
-			Workers:        6,
+			Workers:        8,
 			RequestTimeout: 6 * time.Second,
 			GatewayGap:     health.MinLivenessHostGap,
 			PerHostGap:     health.MinLivenessHostGap,
 		})
 		go func() {
-			runSweep := func() {
-				prev, _ := health.LoadLivenessSnapshotFile(livenessStatePath)
-				snap := prober.RunSweep(runCtx, livenessTargets, prev)
+			saveSnapshot := func(snap health.LivenessSnapshot) {
 				if err := health.SaveLivenessSnapshotAtomic(livenessStatePath, snap); err != nil {
 					log.Print("liveness snapshot save failed")
 				}
 			}
-			runSweep()
-			sweepTicker := time.NewTicker(livenessInterval)
-			defer sweepTicker.Stop()
+			runSweep := func() {
+				prev, _ := health.LoadLivenessSnapshotFile(livenessStatePath)
+				snap := prober.RunSweepWithProgress(runCtx, livenessTargets, prev, 50, saveSnapshot)
+				saveSnapshot(snap)
+			}
 			for {
+				runSweep()
+				timer := time.NewTimer(livenessInterval)
 				select {
 				case <-runCtx.Done():
+					timer.Stop()
 					return
-				case <-sweepTicker.C:
-					runSweep()
+				case <-timer.C:
 				}
 			}
 		}()

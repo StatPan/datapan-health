@@ -147,7 +147,7 @@ func main() {
 			resolvedLivenessURL = strings.TrimSuffix(strings.TrimSpace(*selfReadinessURL), "/status") + "/liveness"
 		}
 		if resolvedLivenessURL != "" {
-			handler.WithLivenessSource(health.NewHTTPLivenessSource(resolvedLivenessURL, 2*time.Second, 15*time.Second))
+			handler.WithLivenessSource(health.NewHTTPLivenessSource(resolvedLivenessURL, 15*time.Second, 15*time.Second))
 		}
 	}
 
@@ -155,7 +155,7 @@ func main() {
 	if err != nil {
 		fatalAt(startupStageReadGuard)
 	}
-	server := &http.Server{Addr: *listen, Handler: guard, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Addr: *listen, Handler: guard, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fatalAt(startupStageListener)
 	}
