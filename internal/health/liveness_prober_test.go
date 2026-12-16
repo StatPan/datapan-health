@@ -412,3 +412,73 @@ func TestLivenessRedirectKeepsCumulativeNetworkTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestHostPacerAdaptiveBackoffOn429(t *testing.T) {
+	pacer := newHostPacer(MinLivenessHostGap, MinLivenessHostGap)
+	host := "apis.data.go.kr"
+	if got := pacer.currentGapLocked(host, nil); got != MinLivenessHostGap {
+		t.Fatalf("initial gap=%v want %v", got, MinLivenessHostGap)
+	}
+	pacer.reportOutcome(host, true)
+	pacer.mu.Lock()
+	afterOne := pacer.currentGapLocked(host, pacer.hosts[host])
+	pacer.mu.Unlock()
+	if afterOne != 2*MinLivenessHostGap {
+		t.Fatalf("gap after first 429=%v want %v", afterOne, 2*MinLivenessHostGap)
+	}
+	for i := 0; i < 10; i++ {
+		pacer.reportOutcome(host, true)
+	}
+	pacer.mu.Lock()
+	capped := pacer.currentGapLocked(host, pacer.hosts[host])
+	pacer.mu.Unlock()
+	if capped != MaxLivenessBackoffGap {
+		t.Fatalf("capped gap=%v want %v", capped, MaxLivenessBackoffGap)
+	}
+	for i := 0; i < 5; i++ {
+		pacer.reportOutcome(host, false)
+	}
+	pacer.mu.Lock()
+	steppedDown := pacer.currentGapLocked(host, pacer.hosts[host])
+	pacer.mu.Unlock()
+	if steppedDown != MaxLivenessBackoffGap/2 {
+		t.Fatalf("gap after 5 clean=%v want %v", steppedDown, MaxLivenessBackoffGap/2)
+	}
+}
+
+func TestRunSweepWithProgressEmitsIncrementalSnapshots(t *testing.T) {
+	transport := livenessRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return livenessTestResponse(http.StatusUnauthorized, "SERVICE_KEY_IS_NULL"), nil
+	})
+	targets := LivenessTargetsDocument{
+		SchemaVersion:               LivenessTargetsSchemaVersion,
+		GeneratedAt:                 "2026-12-16T00:00:00Z",
+		TotalRestDatasetsInRegistry: 3,
+		Targets: []LivenessTarget{
+			{DatasetID: "15000001", Title: "A", EndpointURL: "https://example-a.kr/a", Host: "example-a.kr"},
+			{DatasetID: "15000002", Title: "B", EndpointURL: "https://example-b.kr/b", Host: "example-b.kr"},
+			{DatasetID: "15000003", Title: "C", EndpointURL: "https://example-c.kr/c", Host: "example-c.kr"},
+		},
+	}
+	prober := NewLivenessProber(LivenessProberConfig{
+		Workers:        1,
+		RequestTimeout: 2 * time.Second,
+		HTTPClient:     &http.Client{Transport: transport},
+	})
+	var progressSnapshots []LivenessSnapshot
+	final := prober.RunSweepWithProgress(context.Background(), targets, nil, 1, func(partial LivenessSnapshot) {
+		progressSnapshots = append(progressSnapshots, partial)
+	})
+	if len(progressSnapshots) != 2 {
+		t.Fatalf("expected 2 intermediate progress callbacks for 3 targets with every=1, got %d", len(progressSnapshots))
+	}
+	if progressSnapshots[0].Summary.TotalMonitored != 3 || progressSnapshots[0].Summary.Pending != 2 {
+		t.Fatalf("unexpected first partial summary: %+v", progressSnapshots[0].Summary)
+	}
+	if progressSnapshots[1].Summary.Operational != 2 || progressSnapshots[1].Summary.Pending != 1 {
+		t.Fatalf("unexpected second partial summary: %+v", progressSnapshots[1].Summary)
+	}
+	if final.Summary.Operational != 3 || final.Summary.Pending != 0 {
+		t.Fatalf("unexpected final summary: %+v", final.Summary)
+	}
+}

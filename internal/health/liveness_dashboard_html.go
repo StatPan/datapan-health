@@ -20,6 +20,7 @@ type livenessDashboardData struct {
 	ReadinessClass   string
 	Unavailable      bool
 	Summary          LivenessSummary
+	CheckedCount     int
 	GeneratedAtKST   string
 	SweepDurationSec string
 
@@ -37,6 +38,7 @@ type livenessDashboardData struct {
 	TabDegradedURL   string
 	TabSpecBrokenURL string
 	TabHealthyURL    string
+	TabPendingURL    string
 
 	Rows []livenessTableRow
 }
@@ -50,9 +52,8 @@ type livenessTableRow struct {
 	RequestCount  int
 	StatusClass   string
 	StatusLabel   string
-	TierClass     string
-	TierLabel     string
 	CodeLabel     string
+	CodeTooltip   string
 	LatencyLabel  string
 	LatencyClass  string
 	UptimeLabel   string
@@ -87,7 +88,7 @@ func parseLivenessDashboardQuery(u *url.URL) (statusFilter, searchQuery, sortMod
 	switch statusFilter {
 	case "", "all":
 		statusFilter = "all"
-	case LivenessStatusOperational, LivenessStatusSpecBroken, LivenessStatusDegraded:
+	case LivenessStatusOperational, LivenessStatusSpecBroken, LivenessStatusDegraded, LivenessStatusPending:
 	default:
 		return "", "", "", 0, fmt.Errorf("invalid status filter")
 	}
@@ -177,6 +178,54 @@ func formatKSTShort(iso string, now time.Time) (rel string, fullKST string) {
 	return rel, fullKST
 }
 
+func formatLivenessVerdict(httpStatus int, reason, status string) (label, tooltip string) {
+	if status == LivenessStatusPending {
+		return "검사 대기", "첫 순회 점검 대기 중"
+	}
+	switch reason {
+	case "AUTH_GATE_OK", "HTTP_401_AUTH", "HTTP_403_AUTH":
+		if httpStatus > 0 {
+			return "게이트 정상", fmt.Sprintf("무인증 호출에 인증 필요 응답(HTTP %d · %s) 확인 — 서버·경로 정상", httpStatus, reason)
+		}
+		return "게이트 정상", fmt.Sprintf("무인증 호출에 인증 게이트 응답(%s) 확인 — 서버·경로 정상", reason)
+	case "PARAM_GATE_OK":
+		if httpStatus > 0 {
+			return "파라미터 검증 정상", fmt.Sprintf("무인증 호출에 필수 파라미터 검증 응답(HTTP %d · %s) 확인 — 서버·경로 정상", httpStatus, reason)
+		}
+		return "파라미터 검증 정상", "무인증 호출에 필수 파라미터 검증 응답 확인 — 서버·경로 정상"
+	case "HTTP_200_OK":
+		return "정상 응답 (200)", "무인증 호출에 HTTP 200 정상 응답 확인"
+	case "HTTP_405_POST_ONLY":
+		return "경로 정상 (POST)", "GET 무인증 요청에 HTTP 405 반환 — POST 엔드포인트 존재 확인"
+	case "NO_OPENAPI_SERVICE", "HTTP_404", "HTTP_410":
+		if httpStatus > 0 {
+			return fmt.Sprintf("경로 없음 (%d)", httpStatus), fmt.Sprintf("레지스트리 엔드포인트 폐기·변경 가능성 (%s)", reason)
+		}
+		return "경로 없음 (스펙 오류)", fmt.Sprintf("레지스트리 엔드포인트 폐기·변경 가능성 (%s)", reason)
+	case "TIMEOUT":
+		return "응답 시간초과", "기관 서버 응답 시간 초과 (TIMEOUT)"
+	case "RATE_LIMITED":
+		return "호출 제한 (429)", "기관 게이트웨이 호출 속도 제한 (HTTP 429)"
+	case "UPSTREAM_ERROR":
+		return "원천 내부 오류", "기관 API 내부 오류 응답 (UPSTREAM_ERROR)"
+	case "DNS_ERROR", "TLS_ERROR", "CONN_REFUSED", "NET_ERROR":
+		return "연결 실패", fmt.Sprintf("네트워크 연결 오류 (%s)", reason)
+	}
+	if strings.HasPrefix(reason, "HTTP_5") || httpStatus >= 500 {
+		if httpStatus > 0 {
+			return fmt.Sprintf("서버 오류 (%d)", httpStatus), fmt.Sprintf("기관 서버 오류 응답 (HTTP %d · %s)", httpStatus, reason)
+		}
+		return "서버 오류", fmt.Sprintf("기관 서버 오류 응답 (%s)", reason)
+	}
+	if httpStatus > 0 {
+		return fmt.Sprintf("HTTP %d", httpStatus), fmt.Sprintf("응답 코드 %d (%s)", httpStatus, reason)
+	}
+	if reason != "" {
+		return reason, reason
+	}
+	return "-", ""
+}
+
 func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -201,6 +250,7 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 		TabDegradedURL:   buildLivenessURL(LivenessStatusDegraded, searchQuery, sortMode, 1),
 		TabSpecBrokenURL: buildLivenessURL(LivenessStatusSpecBroken, searchQuery, sortMode, 1),
 		TabHealthyURL:    buildLivenessURL(LivenessStatusOperational, searchQuery, sortMode, 1),
+		TabPendingURL:    buildLivenessURL(LivenessStatusPending, searchQuery, sortMode, 1),
 	}
 
 	if h.readiness != nil {
@@ -215,32 +265,9 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 		data.Unavailable = true
 	} else {
 		data.Summary = snap.Summary
+		data.CheckedCount = snap.Summary.Operational + snap.Summary.SpecBroken + snap.Summary.Degraded
 		_, data.GeneratedAtKST = formatKSTShort(snap.GeneratedAt, now)
 		data.SweepDurationSec = fmt.Sprintf("%.1f", float64(snap.SweepDuration)/1000.0)
-
-		// Overlay L1 canary operational/degraded signals when available
-		canaryByDataset := map[string]PublicOperationStatus{}
-		if h.source != nil {
-			if pubDoc, err := h.source.Snapshot(r.Context()); err == nil {
-				opToDataset := map[string]string{
-					"dpr-op-00000001": "15000480",
-					"dpr-op-00000002": "15000897",
-					"dpr-op-00000003": "15001697",
-					"dpr-op-00000004": "15001839",
-					"dpr-op-00000005": "15000863",
-					"dpr-op-00000006": "15025329",
-					"dpr-op-00000007": "15158782",
-					"dpr-op-00000008": "15052669",
-					"dpr-op-00000009": "15158559",
-					"dpr-op-00000010": "15029006",
-				}
-				for _, op := range pubDoc.Operations {
-					if dsID, ok := opToDataset[op.OperationID]; ok && op.ObservationState == "current" {
-						canaryByDataset[dsID] = op
-					}
-				}
-			}
-		}
 
 		lowerQ := strings.ToLower(searchQuery)
 		filtered := make([]LivenessEntry, 0, len(snap.Entries))
@@ -314,14 +341,8 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 				OperationName: e.OperationName,
 				Host:          e.Host,
 				RequestCount:  e.RequestCount,
-				TierClass:     "tier-l2",
-				TierLabel:     "L2 생존·경로",
 				UptimeLabel:   fmt.Sprintf("%.1f%%", e.UptimePct),
-				DetailURL:     "https://datapan.statpan.com/datasets/" + url.PathEscape(e.DatasetID),
-			}
-			if _, hasL1 := canaryByDataset[e.DatasetID]; hasL1 {
-				row.TierClass = "tier-l1"
-				row.TierLabel = "L1+L2 검증"
+				DetailURL:     "https://www.data.go.kr/data/" + url.PathEscape(e.DatasetID) + "/openapi.do",
 			}
 			switch e.Status {
 			case LivenessStatusOperational:
@@ -337,13 +358,7 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 				row.StatusClass = "st-muted"
 				row.StatusLabel = "대기"
 			}
-			if e.HTTPStatus > 0 {
-				row.CodeLabel = fmt.Sprintf("%d %s", e.HTTPStatus, e.Reason)
-			} else if e.Reason != "" {
-				row.CodeLabel = e.Reason
-			} else {
-				row.CodeLabel = "-"
-			}
+			row.CodeLabel, row.CodeTooltip = formatLivenessVerdict(e.HTTPStatus, e.Reason, e.Status)
 			if e.LatencyMS > 0 {
 				row.LatencyLabel = fmt.Sprintf("%dms", e.LatencyMS)
 				if e.LatencyMS >= 3000 {
@@ -363,11 +378,14 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 					cls = "sp-warn"
 				} else if hp.Status == LivenessStatusDegraded {
 					cls = "sp-err"
+				} else if hp.Status == LivenessStatusPending {
+					cls = "sp-wait"
 				}
 				_, kst := formatKSTShort(hp.CheckedAt, now)
+				verdictLabel, _ := formatLivenessVerdict(hp.HTTPStatus, hp.Reason, hp.Status)
 				pts = append(pts, livenessSparkPoint{
 					Class: cls,
-					Title: fmt.Sprintf("%s · %s (%dms)", kst, hp.Reason, hp.LatencyMS),
+					Title: fmt.Sprintf("%s · %s (%dms)", kst, verdictLabel, hp.LatencyMS),
 				})
 			}
 			row.History = pts
@@ -464,10 +482,7 @@ const livenessDashboardHTML = `<!doctype html>
     .api-id { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-left: 6px; }
     .api-sub { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-    .tier { display: inline-block; padding: 2px 7px; border-radius: 4px; font-family: var(--mono); font-size: 11px; font-weight: 700; white-space: nowrap; }
-    .tier-l1 { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
-    .tier-l2 { background: var(--subtle); color: var(--ink2); border: 1px solid var(--border); }
-
+    .beta-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; font-family: var(--mono); font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-bd); }
     .code-pill { font-family: var(--mono); font-size: 11.5px; color: var(--ink2); background: var(--subtle); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
     .lat-med { color: var(--warn); font-weight: 700; }
     .lat-slow { color: var(--err); font-weight: 700; }
@@ -477,6 +492,7 @@ const livenessDashboardHTML = `<!doctype html>
     .sp-ok { background: #10b981; }
     .sp-warn { background: #f59e0b; }
     .sp-err { background: #ef4444; }
+    .sp-wait { background: #cbd5e1; }
 
     .pager { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--ink2); }
     .pager-btns { display: flex; gap: 8px; }
@@ -502,12 +518,11 @@ const livenessDashboardHTML = `<!doctype html>
           <rect x="11" y="11" width="7" height="7" rx="1.5" fill="#047857"/>
         </svg>
         <span>DATAPAN STATUS</span>
+        <span class="beta-badge">BETA</span>
       </a>
       <nav class="nav" aria-label="상태 메뉴">
         <a href="/datapan/" class="active">실시간 API 상태</a>
-        <a href="/datapan/dependencies/">L1 실데이터 검증</a>
-        <a href="/datapan/services/">관제 상태</a>
-        <a href="https://datapan.statpan.com/datasets" target="_blank" rel="noreferrer">데이터 탐색기 ↗</a>
+        <a href="/datapan/v1/liveness">JSON API</a>
       </nav>
       <span class="{{.ReadinessClass}}"><span class="dot"></span>{{.ReadinessLabel}}</span>
     </div>
@@ -526,9 +541,9 @@ const livenessDashboardHTML = `<!doctype html>
     {{else}}
     <section class="kpi-grid" aria-label="실시간 점검 요약">
       <div class="kpi">
-        <div class="kpi-label">실시간 감시 대상</div>
+        <div class="kpi-label">전체 감시 대상</div>
         <div class="kpi-val">{{count .Summary.TotalMonitored}}개</div>
-        <div class="kpi-sub">전체 REST {{count .Summary.TotalRestInCatalog}}개 중 검증된 인기 상위</div>
+        <div class="kpi-sub">전체 REST {{count .Summary.TotalRestInCatalog}}개 전수 편입 ({{count .CheckedCount}} 완료{{if gt .Summary.Pending 0}} · {{count .Summary.Pending}} 대기{{end}})</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">정상 응답</div>
@@ -551,8 +566,9 @@ const livenessDashboardHTML = `<!doctype html>
       <div class="tabs">
         <a class="tab {{if eq .StatusFilter "all"}}active{{end}}" href="{{.TabAllURL}}">전체 <span class="cnt">{{count .Summary.TotalMonitored}}</span></a>
         <a class="tab {{if eq .StatusFilter "degraded"}}active{{end}}" href="{{.TabDegradedURL}}">장애 <span class="cnt">{{count .Summary.Degraded}}</span></a>
-        {{if gt .Summary.SpecBroken 0}}<a class="tab {{if eq .StatusFilter "spec_broken"}}active{{end}}" href="{{.TabSpecBrokenURL}}">스펙 변경 <span class="cnt">{{count .Summary.SpecBroken}}</span></a>{{end}}
+        <a class="tab {{if eq .StatusFilter "spec_broken"}}active{{end}}" href="{{.TabSpecBrokenURL}}">스펙 오류 <span class="cnt">{{count .Summary.SpecBroken}}</span></a>
         <a class="tab {{if eq .StatusFilter "operational"}}active{{end}}" href="{{.TabHealthyURL}}">정상 <span class="cnt">{{count .Summary.Operational}}</span></a>
+        {{if gt .Summary.Pending 0}}<a class="tab {{if eq .StatusFilter "pending"}}active{{end}}" href="{{.TabPendingURL}}">대기 <span class="cnt">{{count .Summary.Pending}}</span></a>{{end}}
       </div>
       <form class="search-form" action="/datapan/" method="get">
         {{if ne .StatusFilter "all"}}<input type="hidden" name="status" value="{{.StatusFilter}}">{{end}}
@@ -576,8 +592,7 @@ const livenessDashboardHTML = `<!doctype html>
             <tr>
               <th>상태</th>
               <th>API / 제공기관</th>
-              <th>감시 유형</th>
-              <th>응답 코드</th>
+              <th>점검 판정</th>
               <th class="num">응답시간</th>
               <th class="num">가동률</th>
               <th>최근 이력</th>
@@ -592,8 +607,7 @@ const livenessDashboardHTML = `<!doctype html>
                 <div><a class="api-title" href="{{.DetailURL}}" target="_blank" rel="noreferrer">{{.Title}}</a><span class="api-id">{{.DatasetID}}</span></div>
                 <div class="api-sub">{{.Organization}}{{if .OperationName}} · {{.OperationName}}{{end}} · {{.Host}}</div>
               </td>
-              <td><span class="tier {{.TierClass}}">{{.TierLabel}}</span></td>
-              <td><span class="code-pill">{{.CodeLabel}}</span></td>
+              <td><span class="code-pill" title="{{.CodeTooltip}}">{{.CodeLabel}}</span></td>
               <td class="num {{.LatencyClass}}">{{.LatencyLabel}}</td>
               <td class="num">{{.UptimeLabel}}</td>
               <td>
@@ -619,7 +633,7 @@ const livenessDashboardHTML = `<!doctype html>
     {{end}}
 
     <footer class="foot">
-      <span>L2 생존·경로 감시: 무인증 HTTP 응답·경로 유효성 · L1 실데이터 검증: 인증키 실응답 · JSON API: <a href="/datapan/v1/liveness">/datapan/v1/liveness</a></span>
+      <span>공공데이터포털(data.go.kr) REST API 전수 무인증 생존·경로 점검 (BETA) · JSON API: <a href="/datapan/v1/liveness">/datapan/v1/liveness</a></span>
       <span>© 2026 Datapan Health</span>
     </footer>
   </main>

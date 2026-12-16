@@ -25,17 +25,18 @@ const (
 	LivenessSnapshotSchemaVersion = "datapan.health-liveness.v1"
 	LivenessProberVersion         = "liveness-prober/v1.1"
 	MinLivenessHostGap            = time.Second
+	MaxLivenessBackoffGap         = 10 * time.Second
 
 	LivenessStatusOperational = "operational"
 	LivenessStatusSpecBroken  = "spec_broken"
 	LivenessStatusDegraded    = "degraded"
 	LivenessStatusPending     = "pending"
 
-	maxLivenessHistoryPoints = 30
+	maxLivenessHistoryPoints = 12
 	maxLivenessBodyReadBytes = 4096
 	maxLivenessRedirects     = 3
-	maxLivenessTargetsFile   = 8 * 1024 * 1024
-	maxLivenessStateFile     = 32 * 1024 * 1024
+	maxLivenessTargetsFile   = 16 * 1024 * 1024
+	maxLivenessStateFile     = 64 * 1024 * 1024
 )
 
 type LivenessTargetsDocument struct {
@@ -360,7 +361,9 @@ type hostPacer struct {
 
 type livenessHostGate struct {
 	busy        chan struct{}
-	nextAllowed time.Time // protected by ownership of busy
+	nextAllowed time.Time     // protected by ownership of busy
+	dynamicGap  time.Duration // adaptive backoff protected by hostPacer.mu
+	cleanStreak int           // protected by hostPacer.mu
 }
 
 func newHostPacer(gatewayGap, defaultGap time.Duration) *hostPacer {
@@ -371,14 +374,63 @@ func newHostPacer(gatewayGap, defaultGap time.Duration) *hostPacer {
 	}
 }
 
+func (p *hostPacer) baseGapForHost(host string) time.Duration {
+	if host == "apis.data.go.kr" {
+		return p.gatewayGap
+	}
+	return p.defaultGap
+}
+
+func (p *hostPacer) currentGapLocked(host string, gate *livenessHostGate) time.Duration {
+	gap := p.baseGapForHost(host)
+	if gate != nil && gate.dynamicGap > gap {
+		return gate.dynamicGap
+	}
+	return gap
+}
+
+// reportOutcome adapts per-host pacing when a gateway returns HTTP 429, doubling
+// the host gap up to MaxLivenessBackoffGap and stepping it back down after sustained clean checks.
+func (p *hostPacer) reportOutcome(host string, rateLimited bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	gate := p.hosts[host]
+	if gate == nil {
+		if !rateLimited {
+			return
+		}
+		gate = &livenessHostGate{busy: make(chan struct{}, 1)}
+		p.hosts[host] = gate
+	}
+	baseGap := p.baseGapForHost(host)
+	if rateLimited {
+		cur := p.currentGapLocked(host, gate)
+		next := cur * 2
+		if next > MaxLivenessBackoffGap {
+			next = MaxLivenessBackoffGap
+		}
+		gate.dynamicGap = next
+		gate.cleanStreak = 0
+		return
+	}
+	if gate.dynamicGap > baseGap {
+		gate.cleanStreak++
+		if gate.cleanStreak >= 5 {
+			halved := gate.dynamicGap / 2
+			if halved <= baseGap {
+				gate.dynamicGap = 0
+			} else {
+				gate.dynamicGap = halved
+			}
+			gate.cleanStreak = 0
+		}
+	}
+}
+
 // acquire holds a host through response headers or error. Starting the gap
 // then prevents bursts even if dialing or TLS delayed the request on the wire.
 // Waiting callers don't reserve future slots.
 func (p *hostPacer) acquire(ctx context.Context, host string) (func(), error) {
-	gap := p.defaultGap
-	if host == "apis.data.go.kr" {
-		gap = p.gatewayGap
-	}
 	p.mu.Lock()
 	gate := p.hosts[host]
 	if gate == nil {
@@ -405,6 +457,9 @@ func (p *hostPacer) acquire(ctx context.Context, host string) (func(), error) {
 		return nil, err
 	}
 	return func() {
+		p.mu.Lock()
+		gap := p.currentGapLocked(host, gate)
+		p.mu.Unlock()
 		gate.nextAllowed = time.Now().Add(gap)
 		<-gate.busy
 	}, nil
@@ -603,6 +658,9 @@ func (p *LivenessProber) probeOne(ctx context.Context, target LivenessTarget) Li
 	defer resp.Body.Close()
 	snippetBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxLivenessBodyReadBytes))
 	status, reason := ClassifyLivenessResponse(resp.StatusCode, string(snippetBytes), nil)
+	if p.pacer != nil {
+		p.pacer.reportOutcome(livenessDestinationHost(u), resp.StatusCode == http.StatusTooManyRequests || reason == "RATE_LIMITED")
+	}
 	return LivenessHistoryPoint{
 		CheckedAt:  checkedAt,
 		Status:     status,
@@ -613,8 +671,20 @@ func (p *LivenessProber) probeOne(ctx context.Context, target LivenessTarget) Li
 }
 
 // RunSweep probes all targets concurrently under bounded per-host pacing,
-// merges rolling 30-point history from prev (if present), and returns a complete snapshot.
+// merges rolling history from prev (if present), and returns a complete snapshot.
 func (p *LivenessProber) RunSweep(ctx context.Context, targetsDoc LivenessTargetsDocument, prev *LivenessSnapshot) LivenessSnapshot {
+	return p.RunSweepWithProgress(ctx, targetsDoc, prev, 0, nil)
+}
+
+// RunSweepWithProgress probes all targets concurrently while pre-populating prior or pending
+// states and invoking onProgress atomically after every progressEvery completed probes.
+func (p *LivenessProber) RunSweepWithProgress(
+	ctx context.Context,
+	targetsDoc LivenessTargetsDocument,
+	prev *LivenessSnapshot,
+	progressEvery int,
+	onProgress func(LivenessSnapshot),
+) LivenessSnapshot {
 	start := time.Now()
 	prevByID := make(map[string]LivenessEntry)
 	if prev != nil {
@@ -623,7 +693,20 @@ func (p *LivenessProber) RunSweep(ctx context.Context, targetsDoc LivenessTarget
 		}
 	}
 
+	snapDate := strings.TrimSpace(targetsDoc.RegistrySnapshotDate)
+	if snapDate == "" {
+		snapDate = strings.TrimSpace(targetsDoc.GeneratedAt)
+	}
+
 	results := make([]LivenessEntry, len(targetsDoc.Targets))
+	for i, t := range targetsDoc.Targets {
+		if prior, ok := prevByID[t.DatasetID]; ok {
+			results[i] = prior
+		} else {
+			results[i] = buildLivenessEntry(t, nil)
+		}
+	}
+
 	jobs := make(chan int, len(targetsDoc.Targets))
 	for i := range targetsDoc.Targets {
 		jobs <- i
@@ -631,6 +714,9 @@ func (p *LivenessProber) RunSweep(ctx context.Context, targetsDoc LivenessTarget
 	close(jobs)
 
 	var wg sync.WaitGroup
+	var resMu sync.Mutex
+	completed := 0
+
 	workerCount := p.workers
 	if len(targetsDoc.Targets) < workerCount {
 		workerCount = len(targetsDoc.Targets)
@@ -658,28 +744,29 @@ func (p *LivenessProber) RunSweep(ctx context.Context, targetsDoc LivenessTarget
 				if len(hist) > maxLivenessHistoryPoints {
 					hist = hist[len(hist)-maxLivenessHistoryPoints:]
 				}
-				results[idx] = buildLivenessEntry(target, hist)
+				entry := buildLivenessEntry(target, hist)
+
+				var partialCopy []LivenessEntry
+				resMu.Lock()
+				results[idx] = entry
+				completed++
+				if progressEvery > 0 && onProgress != nil && completed%progressEvery == 0 && completed < len(targetsDoc.Targets) {
+					partialCopy = make([]LivenessEntry, len(results))
+					copy(partialCopy, results)
+				}
+				resMu.Unlock()
+
+				if partialCopy != nil {
+					partial := BuildLivenessSnapshot(partialCopy, targetsDoc.TotalRestDatasetsInRegistry, int(time.Since(start).Milliseconds()), time.Now().UTC())
+					partial.RegistrySnapshotDate = snapDate
+					onProgress(partial)
+				}
 			}
 		}()
 	}
 	wg.Wait()
 
-	// Fill any skipped entries (e.g., context canceled) from prior state or pending
-	for i, t := range targetsDoc.Targets {
-		if results[i].DatasetID == "" {
-			if prior, ok := prevByID[t.DatasetID]; ok {
-				results[i] = prior
-			} else {
-				results[i] = buildLivenessEntry(t, nil)
-			}
-		}
-	}
-
 	snap := BuildLivenessSnapshot(results, targetsDoc.TotalRestDatasetsInRegistry, int(time.Since(start).Milliseconds()), time.Now().UTC())
-	snapDate := strings.TrimSpace(targetsDoc.RegistrySnapshotDate)
-	if snapDate == "" {
-		snapDate = strings.TrimSpace(targetsDoc.GeneratedAt)
-	}
 	snap.RegistrySnapshotDate = snapDate
 	return snap
 }
