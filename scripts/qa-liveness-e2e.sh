@@ -112,6 +112,27 @@ for query_path in contract["qa_queries"]:
             if not check_verdict(text):
                 failures.append(f"Disallowed verdict label {text!r} on {query_path}")
 
+# 3b. Contract-driven boundary & rejection checks
+query_params = contract["query_params"]
+q_max = int(query_params["q"]["max_bytes"])
+page_min = int(query_params["page"]["min"])
+page_max = int(query_params["page"]["max"])
+
+boundary_checks = [
+    ("q == max_bytes", f"/datapan/?q={'a' * q_max}", 200),
+    ("q == max_bytes + 1", f"/datapan/?q={'a' * (q_max + 1)}", 400),
+    ("page < min", f"/datapan/?page={page_min - 1}", 400),
+    ("page > max", f"/datapan/?page={page_max + 1}", 400),
+    ("invalid status", "/datapan/?status=invalid_status", 400),
+    ("invalid sort", "/datapan/?sort=invalid_sort", 400),
+]
+for label, path, expected_code in boundary_checks:
+    code, _ = fetch(path)
+    if code != expected_code:
+        failures.append(f"Boundary check {label} ({path}) expected HTTP {expected_code}, got {code}")
+    else:
+        print(f"PASS boundary {label} -> HTTP {expected_code}")
+
 # Verify data.go.kr row detail link format
 row_links = re.findall(r'<a class="api-title" href="([^"]+)"', html_root)
 if not row_links:

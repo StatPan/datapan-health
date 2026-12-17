@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const livenessPageSize = 50
+const (
+	livenessPageSize       = 50
+	maxLivenessSearchBytes = 128
+)
 
 type livenessDashboardData struct {
 	PageTitle        string
@@ -94,7 +97,7 @@ func parseLivenessDashboardQuery(u *url.URL) (statusFilter, searchQuery, sortMod
 	}
 
 	searchQuery = strings.TrimSpace(q.Get("q"))
-	if len(searchQuery) > maxPublicHTMLSearchBytes {
+	if len(searchQuery) > maxLivenessSearchBytes {
 		return "", "", "", 0, fmt.Errorf("search query too long")
 	}
 
