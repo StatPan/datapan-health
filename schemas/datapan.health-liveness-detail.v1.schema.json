@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-liveness-detail.v1.schema.json",
+  "title": "Datapan Health single-dataset liveness detail v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "prober_version",
+    "generated_at",
+    "entry",
+    "history_encoding",
+    "history_fields",
+    "history"
+  ],
+  "properties": {
+    "schema_version": { "const": "datapan.health-liveness-detail.v1" },
+    "prober_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "registry_snapshot_date": { "type": "string", "maxLength": 64 },
+    "generated_at": { "type": "string", "maxLength": 64 },
+    "entry": { "$ref": "#/$defs/entry" },
+    "history_encoding": { "const": "compact.v1" },
+    "history_fields": {
+      "const": ["t", "s", "c", "ms", "r"]
+    },
+    "history": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/historyTuple" }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_id",
+        "title",
+        "organization",
+        "category",
+        "operation_name",
+        "request_count",
+        "host",
+        "probe_tier",
+        "status",
+        "http_status",
+        "reason",
+        "latency_ms",
+        "avg_latency_ms",
+        "uptime_pct",
+        "consecutive_failures",
+        "last_checked_at",
+        "history_count"
+      ],
+      "properties": {
+        "dataset_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 1024 },
+        "organization": { "type": "string", "maxLength": 1024 },
+        "category": { "type": "string", "maxLength": 256 },
+        "operation_name": { "type": "string", "maxLength": 1024 },
+        "request_count": { "type": "integer", "minimum": 0 },
+        "host": { "type": "string", "maxLength": 256 },
+        "probe_tier": { "type": "string", "maxLength": 64 },
+        "status": { "enum": ["operational", "spec_broken", "degraded", "pending"] },
+        "http_status": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "reason": { "type": "string", "maxLength": 128 },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "avg_latency_ms": { "type": "integer", "minimum": 0 },
+        "uptime_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_checked_at": { "type": "string", "maxLength": 64 },
+        "history_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "historyTuple": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "enum": ["o", "d", "s", "p", "u"] },
+        { "type": "integer", "minimum": 0, "maximum": 599 },
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "maxLength": 128 }
+      ],
+      "items": false
+    }
+  }
+}

@@ -144,27 +144,109 @@ else:
     else:
         print(f"PASS all {len(row_links)} row detail links use https://www.data.go.kr/data/<id>/openapi.do")
 
-# 4. Verify /datapan/v1/liveness JSON completeness invariant
-code_json, body_json = fetch("/datapan/v1/liveness")
+# 4. Verify /datapan/v1/liveness paginated summary contract, compression, ETag, and detail endpoint
+import gzip
+
+
+def fetch_full(path_or_url: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
+    target = path_or_url if path_or_url.startswith(("http://", "https://")) else f"{base_url}{path_or_url}"
+    hdrs = {"User-Agent": "datapan-health-qa/1.0"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(target, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+    except Exception as exc:  # noqa: BLE001
+        return 0, {}, str(exc).encode("utf-8", "replace")
+
+
+code_json, hdrs_json, raw_json = fetch_full("/datapan/v1/liveness")
 if code_json != 200:
     failures.append(f"GET /datapan/v1/liveness returned HTTP {code_json}")
 else:
-    payload = json.loads(body_json)
+    payload = json.loads(raw_json.decode("utf-8"))
     summary = payload.get("summary") or {}
+    pagination = payload.get("pagination") or {}
     monitored = int(summary.get("total_monitored") or 0)
     total_rest = int(summary.get("total_rest_in_catalog") or 0)
+    pag_total = int(pagination.get("total") or 0)
+    pag_limit = int(pagination.get("limit") or 0)
     entries = payload.get("entries") or []
-    if monitored <= 0 or monitored != total_rest or len(entries) != monitored:
+    if monitored <= 0 or monitored != total_rest or pag_total != monitored:
         failures.append(
-            f"Liveness completeness mismatch: monitored={monitored}, total_rest={total_rest}, entries={len(entries)}"
+            f"Liveness completeness mismatch: monitored={monitored}, total_rest={total_rest}, pagination.total={pag_total}"
+        )
+    elif len(entries) > pag_limit or any("history" in e for e in entries):
+        failures.append(
+            f"Liveness list contract violation: len(entries)={len(entries)}, limit={pag_limit}, has_history={any('history' in e for e in entries)}"
         )
     else:
+        vary = hdrs_json.get("vary", "")
+        if "accept-encoding" not in vary.lower():
+            failures.append(f"GET /datapan/v1/liveness missing Accept-Encoding in Vary: {vary!r}")
         print(
-            f"PASS /datapan/v1/liveness -> HTTP 200 (monitored={monitored}, "
-            f"total_rest={total_rest}, operational={summary.get('operational')}, "
+            f"PASS /datapan/v1/liveness -> HTTP 200 ({len(raw_json)}B, monitored={monitored}, "
+            f"returned={len(entries)}/{pag_limit}, no_history=true, operational={summary.get('operational')}, "
             f"degraded={summary.get('degraded')}, spec_broken={summary.get('spec_broken')}, "
             f"pending={summary.get('pending')})"
         )
+
+    # Verify gzip negotiation and ETag / If-None-Match 304
+    code_gz, hdrs_gz, raw_gz = fetch_full("/datapan/v1/liveness", {"Accept-Encoding": "gzip"})
+    if code_gz != 200 or hdrs_gz.get("content-encoding") != "gzip":
+        failures.append(f"gzip negotiation failed: status={code_gz} content-encoding={hdrs_gz.get('content-encoding')!r}")
+    else:
+        decompressed = gzip.decompress(raw_gz)
+        if decompressed != raw_json:
+            failures.append("gzip decompressed payload does not match identity response")
+        else:
+            etag_gz = hdrs_gz.get("etag", "")
+            code_304, _, _ = fetch_full("/datapan/v1/liveness", {"Accept-Encoding": "gzip", "If-None-Match": etag_gz})
+            if code_304 != 304:
+                failures.append(f"If-None-Match expected HTTP 304, got {code_304}")
+            else:
+                print(f"PASS gzip ({len(raw_gz)}B vs {len(raw_json)}B raw) + ETag 304")
+
+    # Verify br negotiation header (decompress if brotli module available)
+    code_br, hdrs_br, raw_br = fetch_full("/datapan/v1/liveness", {"Accept-Encoding": "br"})
+    if code_br != 200 or hdrs_br.get("content-encoding") != "br":
+        failures.append(f"br negotiation failed: status={code_br} content-encoding={hdrs_br.get('content-encoding')!r}")
+    else:
+        print(f"PASS br ({len(raw_br)}B vs {len(raw_json)}B raw)")
+
+    # Verify detail endpoint with compact.v1 history
+    if entries:
+        first_id = urllib.parse.quote(str(entries[0]["dataset_id"]), safe="")
+        code_det, _, raw_det = fetch_full(f"/datapan/v1/liveness/{first_id}")
+        if code_det != 200:
+            failures.append(f"GET /datapan/v1/liveness/{first_id} returned HTTP {code_det}")
+        else:
+            det = json.loads(raw_det.decode("utf-8"))
+            if (
+                det.get("schema_version") != "datapan.health-liveness-detail.v1"
+                or det.get("history_encoding") != "compact.v1"
+                or det.get("history_fields") != ["t", "s", "c", "ms", "r"]
+            ):
+                failures.append(f"Unexpected detail contract payload: {det.get('schema_version')} / {det.get('history_encoding')}")
+            else:
+                print(f"PASS /datapan/v1/liveness/{first_id} -> HTTP 200 ({len(raw_det)}B, history_pts={len(det.get('history') or [])})")
+
+    # Liveness API boundary checks
+    for label, path, expected_code in [
+        ("liveness limit=0", "/datapan/v1/liveness?limit=0", 400),
+        ("liveness limit=501", "/datapan/v1/liveness?limit=501", 400),
+        ("liveness offset=-1", "/datapan/v1/liveness?offset=-1", 400),
+        ("liveness status=invalid", "/datapan/v1/liveness?status=invalid", 400),
+        ("liveness unknown dataset", "/datapan/v1/liveness/nonexistent-dataset-qa", 404),
+    ]:
+        c, _, _ = fetch_full(path)
+        if c != expected_code:
+            failures.append(f"Boundary check {label} ({path}) expected HTTP {expected_code}, got {c}")
+        else:
+            print(f"PASS boundary {label} -> HTTP {expected_code}")
 
 if failures:
     print("\nFAILURES:", file=sys.stderr)

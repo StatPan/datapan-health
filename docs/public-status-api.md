@@ -12,6 +12,8 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/apis/{registry_api_id}/` | Korean HTML API detail | Full source description and API functions, paged at 50 rows. Shows status only for an exact configured-function join; never infers API-wide health. |
 | `GET /datapan/services/` | Korean HTML | Datapan-owned service status and a separate aggregate scheduler readiness projection. |
 | `GET /datapan/dependencies/` | Korean HTML | Results for the ten configured external API functions, with allowlisted explanation/actions and up to 50 Gatus result-receipt history points per function. |
+| `GET /datapan/v1/liveness` | `datapan.health-liveness.v1` | Paginated summary-only liveness list (`limit` default 100, max 500; `offset` default 0, max 100000; `status`, `q` max 128B, `sort`). Strictly omits `history` arrays; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
+| `GET /datapan/v1/liveness/{dataset_id}` | `datapan.health-liveness-detail.v1` | Single-dataset liveness detail with `compact.v1` history tuples `[t, s, c, ms, r]`. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
 | `GET /datapan/v1/dependencies` | `datapan.dependency-observation.v1` | The ten Registry-owned `dpr-op-*` canaries. This is not a Datapan service SLA or catalogue-coverage claim. |
 | `GET /datapan/v1/status` | `datapan.dependency-status-legacy.v1` | Dependency-only compatibility alias for one release. It emits `Deprecation: true`, `Sunset: Thu, 31 Dec 2026 23:59:59 GMT`, and links to both successors. |
@@ -74,6 +76,51 @@ unsafe field states remain visible. Registry operation hashes and internal
 Health IDs are used for exact joins and internal navigation only; endpoint
 addresses, paths, request examples, query values, credentials, and response
 rows are not rendered.
+
+## Liveness API v1 contract
+
+The broad-coverage REST liveness JSON API separates the paginated summary list
+from single-dataset detail history to avoid multi-megabyte full-snapshot
+responses.
+
+### 1. List endpoint: `GET /datapan/v1/liveness`
+
+Accepted query parameters (duplicates or unknown keys return `400 Bad Request`):
+
+| Parameter | Type | Default | Bounds / allowed values |
+| --- | --- | --- | --- |
+| `limit` | integer | `100` | `1..500` |
+| `offset` | integer | `0` | `0..100000` |
+| `status` | string | `all` | `all`, `operational`, `degraded`, `spec_broken`, `pending` |
+| `q` | string | `""` | UTF-8 byte length `<= 128` (case-insensitive substring match over title, organization, dataset ID, operation name, host) |
+| `sort` | string | `issues` | `issues` (degraded → spec_broken → pending → operational, then popular), `popular` (`request_count` desc), `slowest` (`latency_ms` desc) |
+
+Schema: `schemas/datapan.health-liveness-list.v1.schema.json` (`schema_version`: `datapan.health-liveness.v1`).
+
+- `summary`: aggregate counts across the full monitored catalog (`total_monitored`, `total_rest_in_catalog`, `operational`, `spec_broken`, `degraded`, `pending`, `operational_pct`, `avg_latency_ms`).
+- `pagination`: `{ total, limit, offset, returned, has_more, next_offset }` where `next_offset` is `null` when `has_more` is `false`. Out-of-range offsets return `200 OK` with `entries: []`.
+- `entries`: summary-only records containing `history_count` and **strictly excluding `history`**.
+
+### 2. Detail endpoint: `GET /datapan/v1/liveness/{dataset_id}`
+
+- `dataset_id` must match `^[A-Za-z0-9._-]{1,64}$`; malformed IDs return `400 Bad Request`, missing IDs/trailing slash/nested paths return `404 Not Found`, and query strings return `404 Not Found`.
+- Schema: `schemas/datapan.health-liveness-detail.v1.schema.json` (`schema_version`: `datapan.health-liveness-detail.v1`).
+- Returns `entry` (same summary shape as list entries), `history_encoding: "compact.v1"`, `history_fields: ["t", "s", "c", "ms", "r"]`, and `history` as an array of 5-tuples:
+  - `t`: Unix timestamp in seconds (UTC; `0` if absent/unparseable)
+  - `s`: 1-char status code (`o` = `operational`, `d` = `degraded`, `s` = `spec_broken`, `p` = `pending`, `u` = unknown)
+  - `c`: HTTP status code (`0` when no HTTP response)
+  - `ms`: latency in milliseconds
+  - `r`: bounded reason token (e.g., `AUTH_GATE_OK`, `HTTP_200_OK`, `TIMEOUT`)
+
+### 3. Compression, caching, and conditional requests
+
+- `Accept-Encoding` negotiation selects `br` (Brotli level 4) > `gzip` (default level) > identity, honoring `;q=` weights (`q=0` disables).
+- Responses emit `Vary: Origin, Accept-Encoding` and `Content-Encoding: br` or `gzip` when compressed.
+- `ETag` is derived from the SHA-256 of the encoded body (`"sha256-<hex>"`, `"sha256-<hex>-br"`, or `"sha256-<hex>-gzip"`). Matching `If-None-Match` returns `304 Not Modified`.
+- Cache policy:
+  - Non-search list and detail responses: `Cache-Control: public, max-age=30, stale-if-error=60` (no `no-transform`) backed by a bounded snapshot-scoped in-memory response cache keyed by snapshot metadata, canonical query, and encoding.
+  - Search list responses (`q` non-empty): `Cache-Control: no-store` (bypass cache).
+- Note: Other JSON routes (`/datapan/v1/services`, `/datapan/v1/dependencies`, `/datapan/v1/status`, `/v1/status`, `/datapan/v2/operations`) retain their existing `Vary: Origin` and `no-transform` headers unchanged.
 
 ## Dependency observation and incident meaning
 

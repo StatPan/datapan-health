@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -272,45 +271,7 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 		_, data.GeneratedAtKST = formatKSTShort(snap.GeneratedAt, now)
 		data.SweepDurationSec = fmt.Sprintf("%.1f", float64(snap.SweepDuration)/1000.0)
 
-		lowerQ := strings.ToLower(searchQuery)
-		filtered := make([]LivenessEntry, 0, len(snap.Entries))
-		for _, e := range snap.Entries {
-			if statusFilter != "all" && e.Status != statusFilter {
-				continue
-			}
-			if lowerQ != "" {
-				if !strings.Contains(strings.ToLower(e.Title), lowerQ) &&
-					!strings.Contains(strings.ToLower(e.Organization), lowerQ) &&
-					!strings.Contains(strings.ToLower(e.DatasetID), lowerQ) &&
-					!strings.Contains(strings.ToLower(e.OperationName), lowerQ) &&
-					!strings.Contains(strings.ToLower(e.Host), lowerQ) {
-					continue
-				}
-			}
-			filtered = append(filtered, e)
-		}
-
-		sort.SliceStable(filtered, func(i, j int) bool {
-			switch sortMode {
-			case "popular":
-				if filtered[i].RequestCount != filtered[j].RequestCount {
-					return filtered[i].RequestCount > filtered[j].RequestCount
-				}
-			case "slowest":
-				if filtered[i].LatencyMS != filtered[j].LatencyMS {
-					return filtered[i].LatencyMS > filtered[j].LatencyMS
-				}
-			default: // issues first, then popular
-				ri, rj := statusSortRank(filtered[i].Status), statusSortRank(filtered[j].Status)
-				if ri != rj {
-					return ri < rj
-				}
-				if filtered[i].RequestCount != filtered[j].RequestCount {
-					return filtered[i].RequestCount > filtered[j].RequestCount
-				}
-			}
-			return filtered[i].DatasetID < filtered[j].DatasetID
-		})
+		filtered := filterAndSortLivenessEntries(snap.Entries, statusFilter, searchQuery, sortMode)
 
 		data.FilteredCount = len(filtered)
 		totalPages := (len(filtered) + livenessPageSize - 1) / livenessPageSize

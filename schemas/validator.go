@@ -60,6 +60,12 @@ var healthRegistryAPIMetadataSourcePinSchema []byte
 //go:embed datapan.health-operation-plan-probe.v1.schema.json
 var healthOperationPlanProbeV1Schema []byte
 
+//go:embed datapan.health-liveness-list.v1.schema.json
+var healthLivenessListV1Schema []byte
+
+//go:embed datapan.health-liveness-detail.v1.schema.json
+var healthLivenessDetailV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -106,6 +112,12 @@ var (
 	healthOperationPlanProbeV1Once     sync.Once
 	healthOperationPlanProbeV1         *jsonschema.Schema
 	healthOperationPlanProbeV1Err      error
+	healthLivenessListV1Once           sync.Once
+	healthLivenessListV1               *jsonschema.Schema
+	healthLivenessListV1Err            error
+	healthLivenessDetailV1Once         sync.Once
+	healthLivenessDetailV1             *jsonschema.Schema
+	healthLivenessDetailV1Err          error
 )
 
 var (
@@ -231,6 +243,24 @@ func ValidateHealthRegistryOperationsPageV2(data []byte) error {
 		healthRegistryOperationsPageV2, healthRegistryOperationsPageV2Err = compile(healthRegistryOperationsPageV2Schema, "https://schemas.datapan.dev/datapan.health-registry-operations-page.v2.schema.json")
 	})
 	return validate(data, healthRegistryOperationsPageV2, healthRegistryOperationsPageV2Err, "Registry operations page v2")
+}
+
+// ValidateHealthLivenessListV1 validates the paginated summary-only
+// /datapan/v1/liveness response. Entries must not include history.
+func ValidateHealthLivenessListV1(data []byte) error {
+	healthLivenessListV1Once.Do(func() {
+		healthLivenessListV1, healthLivenessListV1Err = compile(healthLivenessListV1Schema, "https://schemas.datapan.dev/datapan.health-liveness-list.v1.schema.json")
+	})
+	return validate(data, healthLivenessListV1, healthLivenessListV1Err, "liveness list v1")
+}
+
+// ValidateHealthLivenessDetailV1 validates the single-dataset
+// /datapan/v1/liveness/{dataset_id} response with compact.v1 history tuples.
+func ValidateHealthLivenessDetailV1(data []byte) error {
+	healthLivenessDetailV1Once.Do(func() {
+		healthLivenessDetailV1, healthLivenessDetailV1Err = compile(healthLivenessDetailV1Schema, "https://schemas.datapan.dev/datapan.health-liveness-detail.v1.schema.json")
+	})
+	return validate(data, healthLivenessDetailV1, healthLivenessDetailV1Err, "liveness detail v1")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned
