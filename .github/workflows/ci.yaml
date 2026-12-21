@@ -2,14 +2,64 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  go:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      reason: ${{ steps.scope.outputs.reason }}
+      file_count: ${{ steps.scope.outputs.file_count }}
+      run_full: ${{ steps.scope.outputs.run_full }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      run_governance: ${{ steps.scope.outputs.run_governance }}
+      run_go_unit: ${{ steps.scope.outputs.run_go_unit }}
+      run_go_race: ${{ steps.scope.outputs.run_go_race }}
+      run_docker: ${{ steps.scope.outputs.run_docker }}
+      run_archive_smoke: ${{ steps.scope.outputs.run_archive_smoke }}
+      run_diagnostics: ${{ steps.scope.outputs.run_diagnostics }}
+      run_visual: ${{ steps.scope.outputs.run_visual }}
+      go_test_packages: ${{ steps.scope.outputs.go_test_packages }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Self-test scope classifier
+        run: python3 scripts/ci-select-scope-test.py
+      - name: Classify changed scope
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "$HAS_FULL_LABEL" = "true" ]; then
+            python3 scripts/ci-select-scope.py --event "$EVENT_NAME" --force-full --github-output "$GITHUB_OUTPUT"
+          else
+            git diff --name-only "$BASE_SHA" "$HEAD_SHA" > /tmp/changed-files.txt
+            echo "Changed files:"
+            cat /tmp/changed-files.txt
+            python3 scripts/ci-select-scope.py --event "$EVENT_NAME" --files-file /tmp/changed-files.txt --github-output "$GITHUB_OUTPUT"
+          fi
+
+  governance:
+    needs: changes
+    if: needs.changes.outputs.run_governance == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -23,16 +73,63 @@ jobs:
       - run: make release-provenance-smoke
       - run: make runtime-publication-contract
       - run: sh scripts/check-go-build-info-test.sh
-      - run: make test
-      - run: make manifest-verify
 
-      - run: make schedule-coverage
-      - run: make schedule-coverage-doctor
-      - run: make quality
+  go-tests:
+    needs: changes
+    if: needs.changes.outputs.run_go_unit == 'true' || needs.changes.outputs.run_archive_smoke == 'true' || needs.changes.outputs.run_visual == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          # Exercise the same Go release as the official live builder.
+          go-version: 1.26.12
+      - name: Go format, vet, targeted tests, and manifest verify
+        if: needs.changes.outputs.run_go_unit == 'true'
+        env:
+          GO_TEST_PACKAGES: ${{ needs.changes.outputs.go_test_packages }}
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test $GO_TEST_PACKAGES
+          make manifest-verify
+      - name: Full quality suite (race + compose config)
+        if: needs.changes.outputs.run_go_race == 'true'
+        run: make quality
+      - name: Archive smoke
+        if: needs.changes.outputs.run_archive_smoke == 'true'
+        run: make archive-smoke
+      - name: Visual evidence check
+        if: needs.changes.outputs.run_visual == 'true'
+        run: make visual
+
+  docker-smoke:
+    needs: changes
+    if: needs.changes.outputs.run_docker == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          # Exercise the same Go release as the official live builder.
+          go-version: 1.26.12
+      - run: docker compose config --quiet
       - run: make build
       - run: make image-smoke
-      - run: make archive-smoke
-      - run: make visual
+
+  diagnostics:
+    needs: changes
+    if: needs.changes.outputs.run_diagnostics == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          # Exercise the same Go release as the official live builder.
+          go-version: 1.26.12
+      - run: make schedule-coverage
+      - run: make schedule-coverage-doctor
       - run: make diagnostic-compatibility HEALTH_HEAD="${{ github.event.pull_request.head.sha || github.sha }}" TESTED_REVISION="$GITHUB_SHA"
       - run: make assertion-policy-compatibility HEALTH_HEAD="${{ github.event.pull_request.head.sha || github.sha }}" TESTED_REVISION="$GITHUB_SHA"
       - run: make correlation-replay
@@ -51,3 +148,50 @@ jobs:
             out/schedule-coverage.json
             out/schedule-coverage-doctor.json
           if-no-files-found: error
+
+  # Stable required check gate: always runs so skipped selective jobs never
+  # leave the `go` status check stuck in pending.
+  go:
+    if: always()
+    needs: [changes, governance, go-tests, docker-smoke, diagnostics]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate selective CI gate
+        env:
+          REASON: ${{ needs.changes.outputs.reason }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          RUN_FULL: ${{ needs.changes.outputs.run_full }}
+          RES_CHANGES: ${{ needs.changes.result }}
+          RES_GOVERNANCE: ${{ needs.governance.result }}
+          RES_GO_TESTS: ${{ needs.go-tests.result }}
+          RES_DOCKER: ${{ needs.docker-smoke.result }}
+          RES_DIAGNOSTICS: ${{ needs.diagnostics.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Selective CI Gate (\`go\`)"
+            echo "- reason: \`${REASON:-unknown}\` (docs_only=\`${DOCS_ONLY:-unknown}\`, run_full=\`${RUN_FULL:-unknown}\`)"
+            echo "- changes: \`${RES_CHANGES}\`"
+            echo "- governance: \`${RES_GOVERNANCE}\`"
+            echo "- go-tests: \`${RES_GO_TESTS}\`"
+            echo "- docker-smoke: \`${RES_DOCKER}\`"
+            echo "- diagnostics: \`${RES_DIAGNOSTICS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$RES_CHANGES" != "success" ]; then
+            echo "changes job failed: $RES_CHANGES" >&2
+            exit 1
+          fi
+          for pair in \
+            "governance:$RES_GOVERNANCE" \
+            "go-tests:$RES_GO_TESTS" \
+            "docker-smoke:$RES_DOCKER" \
+            "diagnostics:$RES_DIAGNOSTICS"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "job $name did not succeed: $res" >&2
+              exit 1
+            fi
+          done
+          echo "Selective CI gate passed."
