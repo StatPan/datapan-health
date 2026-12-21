@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: 0
       - name: Self-test scope classifier
         run: python3 scripts/ci-select-scope-test.py
       - name: Classify changed scope
@@ -51,7 +51,7 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ] || [ "$HAS_FULL_LABEL" = "true" ]; then
             python3 scripts/ci-select-scope.py --event "$EVENT_NAME" --force-full --github-output "$GITHUB_OUTPUT"
           else
-            git diff --name-only "$BASE_SHA" "$HEAD_SHA" > /tmp/changed-files.txt
+            git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
             echo "Changed files:"
             cat /tmp/changed-files.txt
             python3 scripts/ci-select-scope.py --event "$EVENT_NAME" --files-file /tmp/changed-files.txt --github-output "$GITHUB_OUTPUT"
