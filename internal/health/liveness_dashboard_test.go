@@ -155,12 +155,18 @@ func TestLivenessTableDashboardAndJSONEndpoint(t *testing.T) {
 	if recJSON.Header().Get("Access-Control-Allow-Origin") != "https://datapan.statpan.com" {
 		t.Fatalf("missing CORS header on /datapan/v1/liveness")
 	}
-	var decoded LivenessSnapshot
+	var decoded LivenessListResponse
 	if err := json.Unmarshal(recJSON.Body.Bytes(), &decoded); err != nil {
 		t.Fatalf("invalid JSON from /datapan/v1/liveness: %v", err)
 	}
 	if decoded.Summary.TotalMonitored != 3 || decoded.Summary.Operational != 1 || decoded.Summary.SpecBroken != 1 || decoded.Summary.Degraded != 1 {
 		t.Fatalf("unexpected JSON summary: %+v", decoded.Summary)
+	}
+	if decoded.Pagination.Total != 3 || decoded.Pagination.Returned != 3 || decoded.Pagination.HasMore || decoded.Pagination.NextOffset != nil {
+		t.Fatalf("unexpected pagination: %+v", decoded.Pagination)
+	}
+	if strings.Contains(recJSON.Body.String(), `"history":`) {
+		t.Fatalf("list response must strictly exclude history field")
 	}
 }
 

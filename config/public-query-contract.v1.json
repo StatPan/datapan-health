@@ -2,10 +2,12 @@
   "schema_version": "datapan.health-public-query-contract.v1",
   "routes": [
     "/datapan/",
-    "/datapan/v1/liveness"
+    "/datapan/v1/liveness",
+    "/datapan/v1/liveness/{dataset_id}"
   ],
   "dashboard_route": "/datapan/",
   "liveness_json_route": "/datapan/v1/liveness",
+  "liveness_detail_route": "/datapan/v1/liveness/{dataset_id}",
   "query_params": {
     "status": ["all", "operational", "degraded", "spec_broken", "pending"],
     "sort": ["issues", "popular", "slowest"],
@@ -19,6 +21,26 @@
       "max": 1000
     }
   },
+  "liveness_query_params": {
+    "status": ["all", "operational", "degraded", "spec_broken", "pending"],
+    "sort": ["issues", "popular", "slowest"],
+    "q": {
+      "type": "string",
+      "max_bytes": 128
+    },
+    "limit": {
+      "type": "integer",
+      "default": 100,
+      "min": 1,
+      "max": 500
+    },
+    "offset": {
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 100000
+    }
+  },
   "qa_queries": [
     "/datapan/",
     "/datapan/?status=operational",
@@ -28,6 +50,12 @@
     "/datapan/?q=%EA%B8%B0%EC%83%81%EC%B2%AD&sort=popular",
     "/datapan/?sort=slowest",
     "/datapan/?page=2"
+  ],
+  "liveness_qa_queries": [
+    "/datapan/v1/liveness",
+    "/datapan/v1/liveness?limit=50&offset=0",
+    "/datapan/v1/liveness?status=degraded&sort=slowest&limit=20",
+    "/datapan/v1/liveness?q=%EA%B8%B0%EC%83%81%EC%B2%AD&sort=popular&limit=20"
   ],
   "allowed_verdict_labels": [
     "게이트 정상",

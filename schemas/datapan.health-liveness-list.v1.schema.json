@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-liveness-list.v1.schema.json",
+  "title": "Datapan Health paginated liveness summary list v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "prober_version",
+    "generated_at",
+    "sweep_duration_ms",
+    "summary",
+    "pagination",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": { "const": "datapan.health-liveness.v1" },
+    "prober_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "registry_snapshot_date": { "type": "string", "maxLength": 64 },
+    "generated_at": { "type": "string", "maxLength": 64 },
+    "sweep_duration_ms": { "type": "integer", "minimum": 0 },
+    "summary": { "$ref": "#/$defs/summary" },
+    "pagination": { "$ref": "#/$defs/pagination" },
+    "entries": {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_monitored",
+        "total_rest_in_catalog",
+        "operational",
+        "spec_broken",
+        "degraded",
+        "pending",
+        "operational_pct",
+        "avg_latency_ms"
+      ],
+      "properties": {
+        "total_monitored": { "type": "integer", "minimum": 0 },
+        "total_rest_in_catalog": { "type": "integer", "minimum": 0 },
+        "operational": { "type": "integer", "minimum": 0 },
+        "spec_broken": { "type": "integer", "minimum": 0 },
+        "degraded": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 },
+        "operational_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "avg_latency_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "pagination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "limit",
+        "offset",
+        "returned",
+        "has_more",
+        "next_offset"
+      ],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "offset": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "returned": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "has_more": { "type": "boolean" },
+        "next_offset": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_id",
+        "title",
+        "organization",
+        "category",
+        "operation_name",
+        "request_count",
+        "host",
+        "probe_tier",
+        "status",
+        "http_status",
+        "reason",
+        "latency_ms",
+        "avg_latency_ms",
+        "uptime_pct",
+        "consecutive_failures",
+        "last_checked_at",
+        "history_count"
+      ],
+      "properties": {
+        "dataset_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 1024 },
+        "organization": { "type": "string", "maxLength": 1024 },
+        "category": { "type": "string", "maxLength": 256 },
+        "operation_name": { "type": "string", "maxLength": 1024 },
+        "request_count": { "type": "integer", "minimum": 0 },
+        "host": { "type": "string", "maxLength": 256 },
+        "probe_tier": { "type": "string", "maxLength": 64 },
+        "status": { "enum": ["operational", "spec_broken", "degraded", "pending"] },
+        "http_status": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "reason": { "type": "string", "maxLength": 128 },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "avg_latency_ms": { "type": "integer", "minimum": 0 },
+        "uptime_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_checked_at": { "type": "string", "maxLength": 64 },
+        "history_count": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

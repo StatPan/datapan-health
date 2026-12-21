@@ -747,14 +747,15 @@ func projectIncidentState(results []gatusPublicResult, threshold int) (rawState,
 }
 
 type PublicStatusHandler struct {
-	source     PublicStatusSource
-	services   PublicServiceStatusSource
-	readiness  HealthSelfReadinessSource
-	origins    map[string]bool
-	registry   *RegistryAPIMetadata
-	operations PublicRegistryOperationsSource
-	display    *PublicOperationDisplayMetadata
-	liveness   LivenessSnapshotSource
+	source        PublicStatusSource
+	services      PublicServiceStatusSource
+	readiness     HealthSelfReadinessSource
+	origins       map[string]bool
+	registry      *RegistryAPIMetadata
+	operations    PublicRegistryOperationsSource
+	display       *PublicOperationDisplayMetadata
+	liveness      LivenessSnapshotSource
+	livenessCache *livenessResponseCache
 }
 
 // WithLivenessSource attaches a real broad-coverage HTTP liveness source so
@@ -796,7 +797,7 @@ func NewPublicStatusHandler(source PublicStatusSource, origins []string) (*Publi
 		}
 		allowed[origin] = true
 	}
-	return &PublicStatusHandler{source: source, services: DefaultOwnedServiceStatusSource(), origins: allowed}, nil
+	return &PublicStatusHandler{source: source, services: DefaultOwnedServiceStatusSource(), origins: allowed, livenessCache: newLivenessResponseCache()}, nil
 }
 
 func NewPublicStatusHandlerWithRegistryMetadata(source PublicStatusSource, origins []string, metadata RegistryAPIMetadata) (*PublicStatusHandler, error) {
@@ -851,7 +852,9 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	operationPageRoute := r.URL.Path == "/datapan/v2/operations"
-	if r.URL.RawQuery != "" && !operationPageRoute {
+	livenessListRoute := r.URL.Path == "/datapan/v1/liveness"
+	livenessDetailRoute := strings.HasPrefix(r.URL.Path, "/datapan/v1/liveness/")
+	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute {
 		writePublicError(w, http.StatusNotFound)
 		return
 	}
@@ -895,6 +898,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		writePublicError(w, http.StatusMethodNotAllowed)
 		return
 	}
+	if livenessListRoute || livenessDetailRoute {
+		h.serveLivenessJSON(w, r, livenessListRoute)
+		return
+	}
 	var data []byte
 	var err error
 	switch r.URL.Path {
@@ -909,16 +916,6 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				if err == nil && schemas.ValidateHealthRegistryOperationsPageV2(data) != nil {
 					err = errors.New("Registry operations page invalid")
 				}
-			}
-		}
-	case "/datapan/v1/liveness":
-		if h.liveness == nil {
-			err = errors.New("liveness source unavailable")
-		} else {
-			var snap LivenessSnapshot
-			snap, err = h.liveness.Snapshot(r.Context())
-			if err == nil {
-				data, err = json.Marshal(snap)
 			}
 		}
 	case "/datapan/v1/services":
@@ -985,7 +982,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/liveness" || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {
