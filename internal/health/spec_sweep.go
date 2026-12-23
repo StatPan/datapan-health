@@ -124,6 +124,11 @@ const (
 	coverageCacheControl        = "public, max-age=30, stale-if-error=60"
 	maxSpecSweepSummaryAge      = 24 * time.Hour
 	summaryStaleReason          = "summary_generated_at_older_than_24h"
+	inputLivenessStaleReason    = "liveness_generated_at_older_than_24h"
+	availabilityReasonProbes    = "authenticated end-to-end payload probes are not wired across full catalog"
+	availabilityReasonNotLoaded = "sweep report not loaded"
+	redactedReasonPlaceholder   = "redacted_reason"
+	maxLookupCadenceHours       = 3660 * 24
 )
 
 var (
@@ -131,11 +136,35 @@ var (
 	secretRedactPattern      = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|servicekey=[^&\s"']+|api[_-]?key=[^&\s"']+|token=[^&\s"']+|secret=[^&\s"']+)`)
 	queryValueRedactPattern  = regexp.MustCompile(`(?i)([?&][a-z0-9_.-]+=)[^&\s"'<>]+`)
 	safeLookupSourcePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	safeHostPattern          = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
+	safeOrganizationPattern  = regexp.MustCompile(`^[\p{L}\p{N} .,()·&-]{0,256}$`)
+	httpStatusReasonPattern  = regexp.MustCompile(`^http_status_[0-9]{3}$`)
 	sha256HexPattern         = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	commitHexPattern         = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 	safeInventoryPathPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,512}$`)
 	inventoryBasePattern     = regexp.MustCompile(`(?i)^[a-z0-9._-]*inventory[a-z0-9._-]*\.json$`)
-	validStalledBases        = map[string]bool{
+	knownSummarySourceIDs    = map[string]bool{
+		"data_go_kr": true, "ecos": true, "kosis": true, "open_assembly": true,
+		"seoul_open_data": true, "unknown": true,
+	}
+	knownInputReasons = map[string]bool{
+		InputReasonHTTP400Pagination: true, InputReasonFetchFailed: true, InputReasonParseFailed: true,
+		InputReasonIncompletePage: true, InputReasonNoObservations: true, InputReasonPageGeneratedAtMismatch: true,
+	}
+	knownProvisionalReasons = map[string]bool{
+		"inferred_cadence_healthy": true, "inferred_cadence_stalled": true,
+		"fallback_365d_healthy": true, "fallback_365d_stalled": true,
+		"degraded_not_reprobed_stalled": true, "spec_broken_unconfirmed_stalled": true,
+	}
+	knownDirectRecheckReasons = map[string]bool{
+		DirectRecheckReasonDisabled: true, DirectRecheckReasonNotRequested: true,
+		DirectRecheckReasonLivenessIncomplete: true, DirectRecheckReasonSkippedWithoutAttempt: true,
+		DirectRecheckReasonNotRecorded: true,
+	}
+	knownAvailabilityReasons = map[string]bool{
+		availabilityReasonProbes: true, availabilityReasonNotLoaded: true,
+	}
+	validStalledBases = map[string]bool{
 		StalledBasisDeclaredCadence: true, StalledBasisInferredCadence: true, StalledBasisFallback365d: true,
 		StalledBasisDegradedNotReprobe: true, StalledBasisSpecBrokenUnconfirmed: true,
 		StalledBasisConnectionFailure: true, StalledBasisSourceDeleted: true, StalledBasisSchemaMismatch: true,
@@ -1915,7 +1944,7 @@ func RunSpecSweepWithInputs(
 		LiveReprobeScopePct:       roundPct2(reprobeSummary.Attempted, total),
 		ActualAvailabilityPct:     nil,
 		ActualAvailabilityStatus:  ActualAvailabilityNotComputable,
-		ActualAvailabilityReason:  "authenticated end-to-end payload probes are not wired across full catalog",
+		ActualAvailabilityReason:  availabilityReasonProbes,
 	}
 
 	excDoc := ExceptionQueueDocument{
@@ -2043,7 +2072,7 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 			MissingValueRatePct:      roundPct2(totalRegistered, totalRegistered),
 			ActualAvailabilityPct:    nil,
 			ActualAvailabilityStatus: ActualAvailabilityNotComputable,
-			ActualAvailabilityReason: "sweep report not loaded",
+			ActualAvailabilityReason: availabilityReasonNotLoaded,
 		},
 		FallbackCadenceDays: DefaultFallbackCadenceDays,
 		RetryPolicy:         RetryPolicy{MaxRetries: 3, RetryIntervalMS: 1000},
@@ -2111,6 +2140,70 @@ func sanitizeServedHex(raw string, pattern *regexp.Regexp) string {
 	return trimmed
 }
 
+func sanitizeServedSourceName(raw string) string {
+	trimmed := strings.TrimSpace(redactArtifactString(raw))
+	if knownSummarySourceIDs[trimmed] {
+		return trimmed
+	}
+	return "unknown"
+}
+
+func sanitizeServedInputReason(raw string) string {
+	trimmed := strings.TrimSpace(redactArtifactString(raw))
+	if knownInputReasons[trimmed] || httpStatusReasonPattern.MatchString(trimmed) {
+		return trimmed
+	}
+	return ""
+}
+
+func sanitizeServedAvailabilityReason(raw string) string {
+	trimmed := strings.TrimSpace(redactArtifactString(raw))
+	if knownAvailabilityReasons[trimmed] {
+		return trimmed
+	}
+	return redactedReasonPlaceholder
+}
+
+func sanitizeServedHost(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(redactArtifactString(raw)))
+	if safeHostPattern.MatchString(trimmed) {
+		return trimmed
+	}
+	return "unknown-host"
+}
+
+func sanitizeServedOrganization(raw string) string {
+	trimmed := strings.TrimSpace(redactArtifactString(raw))
+	if safeOrganizationPattern.MatchString(trimmed) {
+		return trimmed
+	}
+	return ""
+}
+
+func sanitizeServedSampleDatasetIDs(rawIDs []string) []string {
+	out := make([]string, 0, len(rawIDs))
+	seen := map[string]bool{}
+	for _, raw := range rawIDs {
+		id := strings.TrimSpace(redactArtifactString(raw))
+		if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+			continue
+		}
+		prefix, _, hasPrefix := strings.Cut(id, ":")
+		if !hasPrefix || !knownSummarySourceIDs[prefix] || !coverageDatasetIDPattern.MatchString(id) {
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) >= 20 {
+			break
+		}
+	}
+	return out
+}
+
 // normalizeServedSummary validates the untrusted summary file at the public
 // serving boundary: reject future/invalid sweep clocks, remove non-contract
 // provenance text, flag stale snapshots, and never advertise a stale snapshot
@@ -2119,11 +2212,12 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 	if doc == nil {
 		return errors.New("spec sweep summary is empty")
 	}
+	nowUTC := now.UTC()
 	generatedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(doc.GeneratedAt))
 	if err != nil || generatedAt.IsZero() {
 		return errors.New("spec sweep generated_at is invalid")
 	}
-	if generatedAt.After(now.UTC().Add(5 * time.Minute)) {
+	if generatedAt.After(nowUTC.Add(5 * time.Minute)) {
 		return errors.New("spec sweep generated_at is in the future")
 	}
 	doc.SourceRegistrySHA256 = sanitizeServedHex(doc.SourceRegistrySHA256, sha256HexPattern)
@@ -2134,7 +2228,7 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 	doc.Provenance.InventoryFileSHA256 = sanitizeServedHex(doc.Provenance.InventoryFileSHA256, sha256HexPattern)
 	if sweptAt := strings.TrimSpace(doc.Provenance.SweptAt); sweptAt != "" {
 		parsed, parseErr := time.Parse(time.RFC3339Nano, sweptAt)
-		if parseErr != nil || parsed.IsZero() || parsed.After(now.UTC().Add(5*time.Minute)) {
+		if parseErr != nil || parsed.IsZero() || parsed.After(nowUTC.Add(5*time.Minute)) {
 			return errors.New("spec sweep provenance swept_at is invalid")
 		}
 		if parsed.Before(generatedAt) {
@@ -2146,13 +2240,64 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 	if doc.BaselineComparison != nil {
 		doc.BaselineComparison.BaselineGeneratedAt = sanitizeServedTimestamp(doc.BaselineComparison.BaselineGeneratedAt, now)
 	}
+	for i := range doc.BySource {
+		doc.BySource[i].Source = sanitizeServedSourceName(doc.BySource[i].Source)
+	}
+	failedSources := make([]string, 0, len(doc.FailedSources))
+	failedSeen := map[string]bool{}
+	for _, raw := range doc.FailedSources {
+		source := sanitizeServedSourceName(raw)
+		if !failedSeen[source] {
+			failedSeen[source] = true
+			failedSources = append(failedSources, source)
+		}
+	}
+	doc.FailedSources = failedSources
+	for i := range doc.ProviderIncidents {
+		inc := &doc.ProviderIncidents[i]
+		inc.Host = sanitizeServedHost(inc.Host)
+		inc.Organization = sanitizeServedOrganization(inc.Organization)
+		inc.SampleDatasetIDs = sanitizeServedSampleDatasetIDs(inc.SampleDatasetIDs)
+	}
+	doc.Metrics.ActualAvailabilityReason = sanitizeServedAvailabilityReason(doc.Metrics.ActualAvailabilityReason)
+	provisionalReasons := make([]string, 0, len(doc.ProvisionalBreakdown.Reasons))
+	provisionalSeen := map[string]bool{}
+	for _, raw := range doc.ProvisionalBreakdown.Reasons {
+		reason := strings.TrimSpace(redactArtifactString(raw))
+		if knownProvisionalReasons[reason] && !provisionalSeen[reason] {
+			provisionalSeen[reason] = true
+			provisionalReasons = append(provisionalReasons, reason)
+		}
+	}
+	sort.Strings(provisionalReasons)
+	doc.ProvisionalBreakdown.Reasons = provisionalReasons
+	if doc.DirectRecheck.Performed {
+		doc.DirectRecheck.NoDirectRecheckReason = ""
+	} else if !knownDirectRecheckReasons[strings.TrimSpace(redactArtifactString(doc.DirectRecheck.NoDirectRecheckReason))] {
+		doc.DirectRecheck.NoDirectRecheckReason = DirectRecheckReasonNotRecorded
+	}
+	livenessInputStale := false
 	if doc.InputCompleteness != nil {
 		ic := doc.InputCompleteness
+		ic.LivenessReason = sanitizeServedInputReason(ic.LivenessReason)
+		ic.DependenciesReason = sanitizeServedInputReason(ic.DependenciesReason)
+		if ic.LivenessRequested && ic.LivenessComplete && doc.LivenessSummary.Joined == 0 {
+			ic.LivenessComplete = false
+			if ic.LivenessReason == "" {
+				ic.LivenessReason = InputReasonNoObservations
+			}
+		}
+		if ic.DependenciesRequested && ic.DependenciesComplete && doc.CanarySummary.Total == 0 {
+			ic.DependenciesComplete = false
+			if ic.DependenciesReason == "" {
+				ic.DependenciesReason = InputReasonNoObservations
+			}
+		}
 		// Page generation requires an instant, unlike date-only dataset updates.
 		pageTime := func(raw string) string {
 			value := strings.TrimSpace(raw)
 			parsed, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil || parsed.IsZero() || parsed.After(now) {
+			if err != nil || parsed.IsZero() || parsed.After(nowUTC) {
 				return ""
 			}
 			return value
@@ -2167,22 +2312,65 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 			if !ic.LivenessGeneratedAtConsistent || ic.LivenessPages < 1 || !doc.LivenessSummary.FetchComplete {
 				ic.LivenessComplete = false
 			}
+			for _, raw := range []string{ic.LivenessGeneratedAtFirst, ic.LivenessGeneratedAtLast} {
+				if raw == "" {
+					continue
+				}
+				if parsed, parseErr := time.Parse(time.RFC3339Nano, raw); parseErr == nil &&
+					!parsed.IsZero() && nowUTC.Sub(parsed) > maxSpecSweepSummaryAge {
+					livenessInputStale = true
+				}
+			}
 		}
 		doc.LivenessSummary.FetchComplete = ic.LivenessRequested && ic.LivenessComplete
 		if ic.Status == InputStatusComplete && ((ic.LivenessRequested && !ic.LivenessComplete) || (ic.DependenciesRequested && !ic.DependenciesComplete)) {
 			ic.Status = InputStatusPartial
 		}
 	}
-	doc.Stale = false
-	doc.StaleReason = ""
-	if now.UTC().Sub(generatedAt) > maxSpecSweepSummaryAge {
-		doc.Stale = true
-		doc.StaleReason = summaryStaleReason
-		if doc.InputCompleteness != nil && doc.InputCompleteness.Status == InputStatusComplete {
-			doc.InputCompleteness.Status = InputStatusPartial
-		}
+	staleReason := ""
+	if nowUTC.Sub(generatedAt) > maxSpecSweepSummaryAge {
+		staleReason = summaryStaleReason
+	} else if livenessInputStale {
+		staleReason = inputLivenessStaleReason
+	}
+	doc.Stale = staleReason != ""
+	doc.StaleReason = staleReason
+	if doc.Stale && doc.InputCompleteness != nil && doc.InputCompleteness.Status == InputStatusComplete {
+		doc.InputCompleteness.Status = InputStatusPartial
 	}
 	return nil
+}
+
+func cloneSpecSweepDocument(in SpecSweepDocument) SpecSweepDocument {
+	out := in
+	if in.InputCompleteness != nil {
+		ic := *in.InputCompleteness
+		out.InputCompleteness = &ic
+	}
+	if in.BaselineComparison != nil {
+		bc := *in.BaselineComparison
+		out.BaselineComparison = &bc
+	}
+	if in.ProvisionalBreakdown.Reasons != nil {
+		out.ProvisionalBreakdown.Reasons = append([]string{}, in.ProvisionalBreakdown.Reasons...)
+	}
+	if in.BySource != nil {
+		out.BySource = append([]SpecSweepSourceSummary{}, in.BySource...)
+	}
+	if in.FailedSources != nil {
+		out.FailedSources = append([]string{}, in.FailedSources...)
+	}
+	if in.ProviderIncidents != nil {
+		incidents := make([]ProviderIncident, len(in.ProviderIncidents))
+		for i, inc := range in.ProviderIncidents {
+			incidents[i] = inc
+			if inc.SampleDatasetIDs != nil {
+				incidents[i].SampleDatasetIDs = append([]string{}, inc.SampleDatasetIDs...)
+			}
+		}
+		out.ProviderIncidents = incidents
+	}
+	return out
 }
 
 func (s *FileSpecSweepSource) loadSummary() (SpecSweepDocument, error) {
@@ -2202,23 +2390,27 @@ func (s *FileSpecSweepSource) loadSummaryAt(now time.Time) (SpecSweepDocument, e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.hasSummary && info.ModTime().Equal(s.summaryMtime) {
-		// An unchanged file can cross the freshness boundary while cached.
-		generated, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s.cachedSummary.GeneratedAt))
-		if err == nil && s.cachedSummary.Stale == (now.Sub(generated) > maxSpecSweepSummaryAge) {
-			return s.cachedSummary, nil
-		}
-	}
-	data, err := os.ReadFile(s.summaryPath)
-	if err != nil {
-		return SpecSweepDocument{}, err
-	}
-	if err := schemas.ValidateHealthSpecSweepV1(data); err != nil {
-		return SpecSweepDocument{}, err
-	}
 	var doc SpecSweepDocument
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return SpecSweepDocument{}, err
+	if s.hasSummary && info.ModTime().Equal(s.summaryMtime) {
+		// Re-normalize a clone on every load: freshness and stale state move
+		// with the request clock even while the file itself is unchanged.
+		doc = cloneSpecSweepDocument(s.cachedSummary)
+	} else {
+		data, readErr := os.ReadFile(s.summaryPath)
+		if readErr != nil {
+			return SpecSweepDocument{}, readErr
+		}
+		if validateErr := schemas.ValidateHealthSpecSweepV1(data); validateErr != nil {
+			return SpecSweepDocument{}, validateErr
+		}
+		var raw SpecSweepDocument
+		if unmarshalErr := json.Unmarshal(data, &raw); unmarshalErr != nil {
+			return SpecSweepDocument{}, unmarshalErr
+		}
+		s.cachedSummary = cloneSpecSweepDocument(raw)
+		s.summaryMtime = info.ModTime()
+		s.hasSummary = true
+		doc = raw
 	}
 	if err := normalizeServedSummary(&doc, now); err != nil {
 		return SpecSweepDocument{}, err
@@ -2230,9 +2422,6 @@ func (s *FileSpecSweepSource) loadSummaryAt(now time.Time) (SpecSweepDocument, e
 		doc.DirectRecheck.Status = DirectRecheckNotPerformed
 		doc.DirectRecheck.NoDirectRecheckReason = DirectRecheckReasonNotRecorded
 	}
-	s.cachedSummary = doc
-	s.summaryMtime = info.ModTime()
-	s.hasSummary = true
 	return doc, nil
 }
 
@@ -2246,7 +2435,7 @@ func (s *FileSpecSweepSource) loadEntries() map[string]DatasetSweepResult {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cachedEntries != nil && !info.ModTime().After(s.entriesMtime) {
+	if s.cachedEntries != nil && info.ModTime().Equal(s.entriesMtime) {
 		return s.cachedEntries
 	}
 	f, err := os.Open(s.entriesPath)
@@ -2263,13 +2452,19 @@ func (s *FileSpecSweepSource) loadEntries() map[string]DatasetSweepResult {
 			continue
 		}
 		var item DatasetSweepResult
-		if err := json.Unmarshal([]byte(line), &item); err != nil || item.DatasetID == "" {
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
 			continue
 		}
-		normalizeLookupEvidence(&item)
-		table[item.DatasetID] = item
-		if strings.HasPrefix(item.DatasetID, "data_go_kr:") {
-			table[strings.TrimPrefix(item.DatasetID, "data_go_kr:")] = item
+		key := redactArtifactString(strings.TrimSpace(item.DatasetID))
+		if key == "" {
+			continue
+		}
+		// Keep raw rows cached; summary-relative normalization runs per request
+		// so cached evidence cannot outlive its timestamp or cadence window.
+		item.DatasetID = key
+		table[key] = item
+		if strings.HasPrefix(key, "data_go_kr:") {
+			table[strings.TrimPrefix(key, "data_go_kr:")] = item
 		}
 	}
 	if scanner.Err() != nil {
@@ -2323,7 +2518,7 @@ func sanitizeLookupPrimaryReason(reason string) string {
 	if isKnownLookupPrimaryReason(reason) {
 		return reason
 	}
-	return "redacted_reason"
+	return redactedReasonPlaceholder
 }
 
 func sanitizeLookupEnumPtr(value *string, allowed map[string]bool) *string {
@@ -2356,6 +2551,62 @@ func validLookupUpdatedAt(raw string, now time.Time) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+func lookupStallThreshold(item DatasetSweepResult) (time.Duration, bool) {
+	thresholds := make([]float64, 0, 2)
+	if item.CadenceHours != nil && isFiniteFloat(*item.CadenceHours) &&
+		*item.CadenceHours > 0 && *item.CadenceHours <= maxLookupCadenceHours {
+		thresholds = append(thresholds, *item.CadenceHours*2)
+	}
+	if item.StallThresholdHours != nil && isFiniteFloat(*item.StallThresholdHours) &&
+		*item.StallThresholdHours > 0 && *item.StallThresholdHours <= 2*maxLookupCadenceHours {
+		thresholds = append(thresholds, *item.StallThresholdHours)
+	}
+	if len(thresholds) == 0 {
+		return 0, false
+	}
+	// Use the most conservative stated threshold so a tampered value cannot
+	// inflate the freshness window.
+	hours := thresholds[0]
+	for _, value := range thresholds[1:] {
+		if value < hours {
+			hours = value
+		}
+	}
+	return time.Duration(hours * float64(time.Hour)), true
+}
+
+func cloneDatasetSweepResult(in DatasetSweepResult) DatasetSweepResult {
+	out := in
+	if in.StalledBasis != nil {
+		v := *in.StalledBasis
+		out.StalledBasis = &v
+	}
+	if in.MissingCause != nil {
+		v := *in.MissingCause
+		out.MissingCause = &v
+	}
+	if in.PrimaryDefect != nil {
+		v := *in.PrimaryDefect
+		out.PrimaryDefect = &v
+	}
+	if in.DefectCodes != nil {
+		out.DefectCodes = append([]string{}, in.DefectCodes...)
+	}
+	if in.CadenceHours != nil {
+		v := *in.CadenceHours
+		out.CadenceHours = &v
+	}
+	if in.StallThresholdHours != nil {
+		v := *in.StallThresholdHours
+		out.StallThresholdHours = &v
+	}
+	if in.LastUpdatedAt != nil {
+		v := *in.LastUpdatedAt
+		out.LastUpdatedAt = &v
+	}
+	return out
 }
 
 func normalizeLookupEvidence(item *DatasetSweepResult) {
@@ -2408,23 +2659,32 @@ func normalizeLookupEvidenceFor(item *DatasetSweepResult, allowedSources map[str
 		}
 		item.DefectCodes = cleaned
 	}
-	if item.CadenceHours != nil && (!isFiniteFloat(*item.CadenceHours) || *item.CadenceHours < 0) {
+	if item.CadenceHours != nil && (!isFiniteFloat(*item.CadenceHours) || *item.CadenceHours <= 0 || *item.CadenceHours > maxLookupCadenceHours) {
 		item.CadenceHours = nil
 	}
-	if item.StallThresholdHours != nil && (!isFiniteFloat(*item.StallThresholdHours) || *item.StallThresholdHours < 0) {
+	if item.StallThresholdHours != nil && (!isFiniteFloat(*item.StallThresholdHours) || *item.StallThresholdHours <= 0 || *item.StallThresholdHours > 2*maxLookupCadenceHours) {
 		item.StallThresholdHours = nil
 	}
 
 	validTimestamp := false
+	var updatedAt time.Time
 	if item.LastUpdatedAt != nil {
 		if cleaned, ok := validLookupUpdatedAt(*item.LastUpdatedAt, now); ok {
-			item.LastUpdatedAt = &cleaned
-			validTimestamp = true
+			if parsed, parseOK := parseDatasetUpdatedAt(cleaned); parseOK {
+				item.LastUpdatedAt = &cleaned
+				updatedAt = parsed
+				validTimestamp = true
+			} else {
+				item.LastUpdatedAt = nil
+			}
 		} else {
 			item.LastUpdatedAt = nil
 		}
 	}
 
+	snapshotConfirmed := item.Confirmed
+	snapshotFresh := item.FreshnessVerified
+	sourceDeletedStalled := item.Verdict == SpecVerdictStalled && item.StalledBasis != nil && *item.StalledBasis == StalledBasisSourceDeleted
 	knownVerdict := item.Verdict == SpecVerdictHealthy || item.Verdict == SpecVerdictStalled
 	if item.Verdict == SpecVerdictMissingValue || !knownVerdict {
 		item.Provisional = false
@@ -2435,16 +2695,23 @@ func normalizeLookupEvidenceFor(item *DatasetSweepResult, allowedSources map[str
 		return
 	}
 
-	sourceDeletedStalled := item.Verdict == SpecVerdictStalled && item.StalledBasis != nil && *item.StalledBasis == StalledBasisSourceDeleted
-	provisional := item.Provisional || item.EvidenceState == "provisional" || sourceRejected ||
+	threshold, thresholdKnown := lookupStallThreshold(*item)
+	withinCadence := thresholdKnown && validTimestamp && now.UTC().Sub(updatedAt) <= threshold
+	provisional := item.Provisional || item.EvidenceState == "provisional" || !snapshotConfirmed || sourceRejected ||
 		item.CadenceSource == CadenceSourceInferred || item.CadenceSource == CadenceSourceDefaultFallback
-	if item.Verdict == SpecVerdictHealthy && item.CadenceSource != CadenceSourceDeclared {
-		provisional = true
+	if item.Verdict == SpecVerdictHealthy {
+		if item.CadenceSource != CadenceSourceDeclared || !withinCadence {
+			provisional = true
+		}
 	}
 	if item.StalledBasis != nil {
 		switch *item.StalledBasis {
 		case StalledBasisInferredCadence, StalledBasisFallback365d, StalledBasisDegradedNotReprobe, StalledBasisSpecBrokenUnconfirmed:
 			provisional = true
+		case StalledBasisDeclaredCadence:
+			if item.CadenceSource != CadenceSourceDeclared || !thresholdKnown || !validTimestamp || withinCadence {
+				provisional = true
+			}
 		}
 	}
 	if !validTimestamp && !sourceDeletedStalled {
@@ -2453,8 +2720,8 @@ func normalizeLookupEvidenceFor(item *DatasetSweepResult, allowedSources map[str
 	item.Provisional = provisional
 	item.Confirmed = !provisional
 	item.EvidenceState = evidenceStateFor(item.Verdict, provisional)
-	item.FreshnessVerified = item.Confirmed && item.Verdict == SpecVerdictHealthy &&
-		item.CadenceSource == CadenceSourceDeclared && validTimestamp
+	item.FreshnessVerified = !provisional && snapshotFresh && item.Verdict == SpecVerdictHealthy &&
+		item.CadenceSource == CadenceSourceDeclared && validTimestamp && withinCadence
 	item.LabelKO = verdictLabelKO(item.Verdict)
 }
 
@@ -2464,7 +2731,11 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 	var allowedSources map[string]bool
 	var sweepStale bool
 	var sweepStaleReason string
-	if doc, err := s.loadSummary(); err == nil {
+	if s != nil && strings.TrimSpace(s.summaryPath) != "" {
+		doc, err := s.loadSummaryAt(now)
+		if err != nil {
+			return CoverageLookupDocument{}, err
+		}
 		if doc.GeneratedAt != "" {
 			ts := doc.GeneratedAt
 			sweepGeneratedAt = &ts
@@ -2483,18 +2754,23 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 		sweepStale = doc.Stale
 		sweepStaleReason = doc.StaleReason
 	}
-	entries := s.loadEntries()
+	var entries map[string]DatasetSweepResult
+	if s != nil {
+		entries = s.loadEntries()
+	}
 	results := make([]DatasetSweepResult, 0, len(datasetIDs))
 	for _, id := range datasetIDs {
 		if entries != nil {
 			if hit, ok := entries[id]; ok {
-				normalizeLookupEvidenceFor(&hit, allowedSources, now)
-				results = append(results, hit)
+				item := cloneDatasetSweepResult(hit)
+				normalizeLookupEvidenceFor(&item, allowedSources, now)
+				results = append(results, item)
 				continue
 			}
 			if hit, ok := entries["data_go_kr:"+id]; ok {
-				normalizeLookupEvidenceFor(&hit, allowedSources, now)
-				results = append(results, hit)
+				item := cloneDatasetSweepResult(hit)
+				normalizeLookupEvidenceFor(&item, allowedSources, now)
+				results = append(results, item)
 				continue
 			}
 		}
@@ -2619,9 +2895,6 @@ func (h *PublicStatusHandler) serveCoverageLookupJSON(w http.ResponseWriter, r *
 	} else {
 		var empty FileSpecSweepSource
 		doc, _ = empty.Lookup(r.Context(), ids, now)
-	}
-	for i := range doc.Results {
-		normalizeLookupEvidence(&doc.Results[i])
 	}
 	data, err := json.Marshal(doc)
 	if err != nil || schemas.ValidateHealthCoverageLookupV1(data) != nil {

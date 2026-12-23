@@ -17,15 +17,27 @@ import (
 	"github.com/StatPan/datapan-health/schemas"
 )
 
+func freshTimestamp(age time.Duration) string {
+	return time.Now().UTC().Add(-age).Format(time.RFC3339Nano)
+}
+
 func livenessPage(generatedAt string, offset, total int, hasMore bool, next any, ids ...string) string {
+	return livenessPageWithLastCheckedAt(generatedAt, "", offset, total, hasMore, next, ids...)
+}
+
+func livenessPageWithLastCheckedAt(generatedAt, lastCheckedAt string, offset, total int, hasMore bool, next any, ids ...string) string {
 	entries := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
-		entries = append(entries, map[string]any{
+		entry := map[string]any{
 			"dataset_id":  id,
 			"status":      "operational",
 			"http_status": 200,
 			"reason":      "",
-		})
+		}
+		if lastCheckedAt != "" {
+			entry["last_checked_at"] = lastCheckedAt
+		}
+		entries = append(entries, entry)
 	}
 	payload := map[string]any{
 		"generated_at": generatedAt,
@@ -46,7 +58,7 @@ func livenessPage(generatedAt string, offset, total int, hasMore bool, next any,
 func dependencyOperation(id string) map[string]any {
 	return map[string]any{
 		"operation_id":                  id,
-		"observed_at":                   "2026-12-23T14:00:01Z",
+		"observed_at":                   freshTimestamp(time.Minute),
 		"observation_state":             "current",
 		"raw_observation_state":         "succeeded",
 		"incident_state":                "operational",
@@ -63,17 +75,19 @@ func dependencyOperation(id string) map[string]any {
 	}
 }
 
-func dependencyDocument(ids []string, mutate func([]map[string]any)) string {
+func dependencyDocumentAt(ids []string, generatedAt string, mutate func([]map[string]any)) string {
 	operations := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
-		operations = append(operations, dependencyOperation(id))
+		op := dependencyOperation(id)
+		op["observed_at"] = generatedAt
+		operations = append(operations, op)
 	}
 	if mutate != nil {
 		mutate(operations)
 	}
 	payload := map[string]any{
 		"schema_version": "datapan.dependency-observation.v1",
-		"generated_at":   "2026-12-23T14:00:05Z",
+		"generated_at":   generatedAt,
 		"scope": map[string]any{
 			"kind":         "external_dependency_observations",
 			"canary_count": len(operations),
@@ -85,17 +99,22 @@ func dependencyDocument(ids []string, mutate func([]map[string]any)) string {
 	return string(raw)
 }
 
+func dependencyDocument(ids []string, mutate func([]map[string]any)) string {
+	return dependencyDocumentAt(ids, time.Now().UTC().Format(time.RFC3339Nano), mutate)
+}
+
 func validDependencyDocument() string {
 	return dependencyDocument(health.ExpectedDependencyOperationIDs(), nil)
 }
 
 func TestFetchLivenessHTTP400PaginationIsPartial(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			http.Error(w, "bad query", http.StatusBadRequest)
 			return
 		}
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer server.Close()
 
@@ -108,7 +127,7 @@ func TestFetchLivenessHTTP400PaginationIsPartial(t *testing.T) {
 	if res.Reason != health.InputReasonHTTP400Pagination {
 		t.Fatalf("reason=%q want=%q", res.Reason, health.InputReasonHTTP400Pagination)
 	}
-	if res.GeneratedAtFirst != "2026-12-23T08:00:00Z" || res.GeneratedAtLast != "2026-12-23T08:00:00Z" {
+	if res.GeneratedAtFirst != generatedAt || res.GeneratedAtLast != generatedAt {
 		t.Fatalf("unexpected generated_at fields: %+v", res)
 	}
 	if !res.Observations["data_go_kr:1"].Present {
@@ -128,13 +147,14 @@ func TestFetchLivenessHTTP400PaginationIsPartial(t *testing.T) {
 }
 
 func TestFetchLivenessCompletePagination(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		offset := r.URL.Query().Get("offset")
 		switch offset {
 		case "0":
-			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 2, true, 1, "data_go_kr:1")))
+			_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 2, true, 1, "data_go_kr:1")))
 		case "1":
-			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 1, 2, false, nil, "data_go_kr:2")))
+			_, _ = w.Write([]byte(livenessPage(generatedAt, 1, 2, false, nil, "data_go_kr:2")))
 		default:
 			http.Error(w, "unexpected offset", http.StatusBadRequest)
 		}
@@ -223,23 +243,26 @@ func TestFetchLivenessRejectsMalformedAndInconsistentPages(t *testing.T) {
 }
 
 func TestFetchLivenessGeneratedAtMismatchCaveat(t *testing.T) {
+	generatedAtFirst := freshTimestamp(2 * time.Minute)
+	generatedAtLast := freshTimestamp(time.Minute)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("offset") == "0" {
-			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 2, true, 1, "data_go_kr:1")))
+			_, _ = w.Write([]byte(livenessPage(generatedAtFirst, 0, 2, true, 1, "data_go_kr:1")))
 			return
 		}
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:05:00Z", 1, 2, false, nil, "data_go_kr:2")))
+		_, _ = w.Write([]byte(livenessPage(generatedAtLast, 1, 2, false, nil, "data_go_kr:2")))
 	}))
 	defer server.Close()
 	var calls atomic.Int64
 	var exceptions []health.ExceptionQueueItem
 	res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
-	if !res.Complete || res.GeneratedAtConsistent || res.GeneratedAtFirst != "2026-12-23T08:00:00Z" || res.GeneratedAtLast != "2026-12-23T08:05:00Z" {
+	if !res.Complete || res.GeneratedAtConsistent || res.GeneratedAtFirst != generatedAtFirst || res.GeneratedAtLast != generatedAtLast {
 		t.Fatalf("generated_at caveat missing: %+v", res)
 	}
-	inv := health.SpecSweepInventory{GeneratedAt: "2026-12-23T08:00:00Z", Entries: []health.DatasetSpecInput{
-		{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23T07:00:00Z"},
-		{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23T07:00:00Z"},
+	now := time.Now().UTC()
+	inv := health.SpecSweepInventory{GeneratedAt: now.Add(-2 * time.Minute).Format(time.RFC3339), Entries: []health.DatasetSpecInput{
+		{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+		{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
 	}}
 	consistent := res.GeneratedAtConsistent
 	inputs := health.SpecSweepInputs{
@@ -249,7 +272,7 @@ func TestFetchLivenessGeneratedAtMismatchCaveat(t *testing.T) {
 		DependenciesRequested:         true, DependenciesComplete: true, ReprobeDisabled: true,
 	}
 	report := health.RunSpecSweepWithInputs(inv, nil, res.Observations, health.SpecSweepCanarySummary{Total: 1, Operational: 1}, nil, 5, nil,
-		health.RetryPolicy{}, nil, time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC), time.Millisecond, 1, health.SpecAutomationScheduled, inputs)
+		health.RetryPolicy{}, nil, now, time.Millisecond, 1, health.SpecAutomationScheduled, inputs)
 	if report.Summary.InputCompleteness == nil || report.Summary.InputCompleteness.Status != health.InputStatusPartial || report.Summary.InputCompleteness.LivenessReason != health.InputReasonPageGeneratedAtMismatch {
 		t.Fatalf("differing page generated_at caveat not recorded: %+v", report.Summary.InputCompleteness)
 	}
@@ -295,12 +318,13 @@ func TestReprobePreflightURLDefectNotCountedAsAttempted(t *testing.T) {
 }
 
 func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			http.Error(w, "bad query", http.StatusBadRequest)
 			return
 		}
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer livenessServer.Close()
 	depsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -403,14 +427,15 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 }
 
 func TestFetchLivenessRequiresGeneratedAtOnEveryPage(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("offset") {
 		case "0":
-			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 3, true, 1, "data_go_kr:1")))
+			_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 3, true, 1, "data_go_kr:1")))
 		case "1":
 			_, _ = w.Write([]byte(livenessPage("", 1, 3, true, 2, "data_go_kr:2")))
 		case "2":
-			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:10:00Z", 2, 3, false, nil, "data_go_kr:3")))
+			_, _ = w.Write([]byte(livenessPage(generatedAt, 2, 3, false, nil, "data_go_kr:3")))
 		default:
 			http.Error(w, "unexpected offset", http.StatusBadRequest)
 		}
@@ -435,7 +460,7 @@ func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
 		delete(ops[0], "observed_at")
 	})
 	futureObserved := dependencyDocument(expectedIDs, func(ops []map[string]any) {
-		ops[0]["observed_at"] = "2026-12-23T14:00:06Z"
+		ops[0]["observed_at"] = time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
 	})
 	invalidIncident := dependencyDocument(expectedIDs, func(ops []map[string]any) {
 		ops[0]["incident_state"] = "invalid-incident"
@@ -446,7 +471,7 @@ func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
 	duplicateID := dependencyDocument(expectedIDs, func(ops []map[string]any) {
 		ops[1]["operation_id"] = ops[0]["operation_id"]
 	})
-	futureGeneratedAt := strings.Replace(validBody, `"2026-12-23T14:00:05Z"`, `"2099-01-01T00:00:00Z"`, 1)
+	futureGeneratedAt := dependencyDocumentAt(expectedIDs, "2099-01-01T00:00:00Z", nil)
 	notObservedWithTimestamp := dependencyDocument(expectedIDs, func(ops []map[string]any) {
 		ops[0]["observation_state"] = "not_observed"
 		ops[0]["raw_observation_state"] = "unknown"
@@ -521,13 +546,14 @@ func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string
 
 func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) {
 	dependencyBody := validDependencyDocument()
+	generatedAt := freshTimestamp(time.Minute)
 	var failLiveness atomic.Bool
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failLiveness.Load() {
 			_, _ = w.Write([]byte(livenessPage("", 0, 1, false, nil, "data_go_kr:1")))
 			return
 		}
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer livenessServer.Close()
 	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -666,8 +692,9 @@ func TestFetchLivenessRejectsNonTimestampGeneratedAt(t *testing.T) {
 }
 
 func TestRunOnceIOFailurePreservesEntireCanonicalSnapshot(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer livenessServer.Close()
 	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -726,8 +753,9 @@ func TestRunOnceIOFailurePreservesEntireCanonicalSnapshot(t *testing.T) {
 }
 
 func TestNonfiniteGatePolicyStillWritesGateDiagnostic(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer livenessServer.Close()
 	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1104,5 +1132,360 @@ func TestCommitSweepOutputsRollsBackFromPrivateHardlinks(t *testing.T) {
 		if names := sweepDirNames(t, dir); len(names) != 1 || names[0] != "existing-second.json" {
 			t.Fatalf("rollback left artifacts: %v", names)
 		}
+	})
+}
+
+func TestFetchLivenessRejectsStaleGenerationAndObservedTimes(t *testing.T) {
+	fresh := freshTimestamp(time.Minute)
+	old := freshTimestamp(14 * 24 * time.Hour)
+	withinDay := freshTimestamp(23 * time.Hour)
+	cases := []struct {
+		name         string
+		body         string
+		wantComplete bool
+	}{
+		{
+			name:         "fresh generation and observed time",
+			body:         livenessPageWithLastCheckedAt(fresh, fresh, 0, 1, false, nil, "data_go_kr:1"),
+			wantComplete: true,
+		},
+		{
+			name: "stale generation",
+			body: livenessPage(old, 0, 1, false, nil, "data_go_kr:1"),
+		},
+		{
+			name: "stale observed time with fresh generation",
+			body: livenessPageWithLastCheckedAt(fresh, old, 0, 1, false, nil, "data_go_kr:1"),
+		},
+		{
+			name:         "within 24h generation and observed time",
+			body:         livenessPageWithLastCheckedAt(withinDay, withinDay, 0, 1, false, nil, "data_go_kr:1"),
+			wantComplete: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if tc.wantComplete {
+				if !res.Complete || res.Reason != "" || res.Err != nil {
+					t.Fatalf("fresh liveness rejected: %+v", res)
+				}
+				return
+			}
+			if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil {
+				t.Fatalf("stale liveness accepted/failed wrong: %+v", res)
+			}
+		})
+	}
+}
+
+func TestFetchDependenciesRejectsStaleGenerationAndObservedTimes(t *testing.T) {
+	ids := health.ExpectedDependencyOperationIDs()
+	fresh := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	old := freshTimestamp(14 * 24 * time.Hour)
+	withinDay := freshTimestamp(23 * time.Hour)
+	cases := []struct {
+		name         string
+		body         string
+		wantComplete bool
+	}{
+		{
+			name:         "fresh generation and observed times",
+			body:         dependencyDocumentAt(ids, fresh, nil),
+			wantComplete: true,
+		},
+		{
+			name: "stale generation",
+			body: dependencyDocumentAt(ids, old, nil),
+		},
+		{
+			name: "stale observed time with fresh generation",
+			body: dependencyDocumentAt(ids, fresh, func(ops []map[string]any) {
+				ops[0]["observed_at"] = old
+			}),
+		},
+		{
+			name:         "within 24h generation and observed times",
+			body:         dependencyDocumentAt(ids, withinDay, nil),
+			wantComplete: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchDependencies(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if tc.wantComplete {
+				if !res.Complete || res.Err != nil || res.Reason != "" || res.Summary.Total != len(ids) {
+					t.Fatalf("fresh dependency document rejected: %+v", res)
+				}
+				return
+			}
+			if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil || res.Summary.Total != 0 || len(res.Details) != 0 {
+				t.Fatalf("stale dependency document accepted/failed wrong: %+v", res)
+			}
+		})
+	}
+}
+
+func TestRunOnceStaleInputsPreserveCanonicalAndWriteDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	inventoryPath := writeSingleDatasetInventory(t, dir, time.Now().UTC())
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "queue.json")
+	gatePath := filepath.Join(dir, "gate.json")
+	paths := []string{outPath, entriesPath, excPath, gatePath}
+
+	var staleLivenessGen, staleLivenessObs, staleDepsGen, staleDepsObs atomic.Bool
+	reset := func() {
+		staleLivenessGen.Store(false)
+		staleLivenessObs.Store(false)
+		staleDepsGen.Store(false)
+		staleDepsObs.Store(false)
+	}
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fresh := freshTimestamp(time.Minute)
+		old := freshTimestamp(14 * 24 * time.Hour)
+		switch {
+		case staleLivenessGen.Load():
+			_, _ = w.Write([]byte(livenessPage(old, 0, 1, false, nil, "data_go_kr:1")))
+		case staleLivenessObs.Load():
+			_, _ = w.Write([]byte(livenessPageWithLastCheckedAt(fresh, old, 0, 1, false, nil, "data_go_kr:1")))
+		default:
+			_, _ = w.Write([]byte(livenessPageWithLastCheckedAt(fresh, fresh, 0, 1, false, nil, "data_go_kr:1")))
+		}
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids := health.ExpectedDependencyOperationIDs()
+		fresh := time.Now().UTC().Format(time.RFC3339Nano)
+		old := freshTimestamp(14 * 24 * time.Hour)
+		switch {
+		case staleDepsGen.Load():
+			_, _ = w.Write([]byte(dependencyDocumentAt(ids, old, nil)))
+		case staleDepsObs.Load():
+			_, _ = w.Write([]byte(dependencyDocumentAt(ids, fresh, func(ops []map[string]any) {
+				ops[0]["observed_at"] = old
+			})))
+		default:
+			_, _ = w.Write([]byte(dependencyDocumentAt(ids, fresh, nil)))
+		}
+	}))
+	defer dependenciesServer.Close()
+
+	run := func() (bool, error) {
+		return runOnce(
+			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+			outPath, entriesPath, excPath, gatePath, "",
+			false, 1, time.Second, 5,
+			health.RetryPolicy{MaxRetries: 0}, true, health.DefaultSpecSweepGatePolicy(), health.SpecAutomationScheduled,
+		)
+	}
+
+	reset()
+	passed, err := run()
+	if err != nil || !passed {
+		t.Fatalf("fresh prime run failed: passed=%v err=%v", passed, err)
+	}
+	canonical := make(map[string]string, len(paths))
+	for _, path := range paths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("fresh prime missing canonical %s: %v", path, readErr)
+		}
+		canonical[path] = string(raw)
+	}
+
+	cases := []struct {
+		name               string
+		set                func()
+		wantLivenessReason string
+		wantDepsReason     string
+	}{
+		{
+			name:               "stale liveness generation",
+			set:                func() { staleLivenessGen.Store(true) },
+			wantLivenessReason: health.InputReasonParseFailed,
+		},
+		{
+			name:               "stale liveness observed time",
+			set:                func() { staleLivenessObs.Store(true) },
+			wantLivenessReason: health.InputReasonParseFailed,
+		},
+		{
+			name:           "stale dependency generation",
+			set:            func() { staleDepsGen.Store(true) },
+			wantDepsReason: health.InputReasonParseFailed,
+		},
+		{
+			name:           "stale dependency observed time",
+			set:            func() { staleDepsObs.Store(true) },
+			wantDepsReason: health.InputReasonParseFailed,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reset()
+			tc.set()
+			defer reset()
+			passed, err := run()
+			if err != nil {
+				t.Fatalf("stale refresh returned error instead of diagnostics: %v", err)
+			}
+			if passed {
+				t.Fatal("stale refresh unexpectedly passed")
+			}
+			for _, path := range paths {
+				raw, readErr := os.ReadFile(path)
+				if readErr != nil || string(raw) != canonical[path] {
+					t.Fatalf("stale refresh replaced canonical output %s: err=%v", path, readErr)
+				}
+				if _, diagErr := os.Stat(failedOutputPath(path)); diagErr != nil {
+					t.Fatalf("stale refresh missing diagnostic %s: %v", failedOutputPath(path), diagErr)
+				}
+			}
+			failedSummaryBytes, readErr := os.ReadFile(failedOutputPath(outPath))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if err := schemas.ValidateHealthSpecSweepV1(failedSummaryBytes); err != nil {
+				t.Fatalf("stale diagnostic summary schema invalid: %v", err)
+			}
+			var failedSummary health.SpecSweepDocument
+			if err := json.Unmarshal(failedSummaryBytes, &failedSummary); err != nil {
+				t.Fatal(err)
+			}
+			if failedSummary.InputCompleteness == nil || failedSummary.InputCompleteness.Status != health.InputStatusPartial {
+				t.Fatalf("stale diagnostic completeness wrong: %+v", failedSummary.InputCompleteness)
+			}
+			ic := failedSummary.InputCompleteness
+			if tc.wantLivenessReason != "" && (ic.LivenessComplete || ic.LivenessReason != tc.wantLivenessReason) {
+				t.Fatalf("stale liveness diagnostic wrong: %+v", ic)
+			}
+			if tc.wantDepsReason != "" && (ic.DependenciesComplete || ic.DependenciesReason != tc.wantDepsReason) {
+				t.Fatalf("stale dependency diagnostic wrong: %+v", ic)
+			}
+			failedGateBytes, readErr := os.ReadFile(failedOutputPath(gatePath))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var failedGate health.SpecSweepGateResult
+			if err := json.Unmarshal(failedGateBytes, &failedGate); err != nil {
+				t.Fatalf("stale gate diagnostic not decodable: %v", err)
+			}
+			if failedGate.Passed || len(failedGate.FailedChecks) == 0 {
+				t.Fatalf("stale gate diagnostic unexpectedly passed: %+v", failedGate)
+			}
+		})
+	}
+
+	reset()
+	passed, err = run()
+	if err != nil || !passed {
+		t.Fatalf("fresh recovery control failed: passed=%v err=%v", passed, err)
+	}
+	gateBytes, err := os.ReadFile(gatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gate health.SpecSweepGateResult
+	if err := json.Unmarshal(gateBytes, &gate); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.Passed || len(gate.FailedChecks) != 0 {
+		t.Fatalf("fresh recovery gate did not pass: %+v", gate)
+	}
+}
+
+func TestCrossStateDiagnosticAliasPreservesCanonicalOutputs(t *testing.T) {
+	dir := t.TempDir()
+	inventoryPath := writeSingleDatasetInventory(t, dir, time.Now().UTC())
+	generatedAt := freshTimestamp(time.Minute)
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPageWithLastCheckedAt(generatedAt, generatedAt, 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer livenessServer.Close()
+	dependencyBody := validDependencyDocument()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(dependencyBody))
+	}))
+	defer dependenciesServer.Close()
+
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "queue.json")
+	gatePath := outPath + ".failed"
+	canonicalPaths := []string{outPath, entriesPath, excPath, gatePath}
+	run := func(policy health.SpecSweepGatePolicy) (bool, error) {
+		return runOnce(
+			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+			outPath, entriesPath, excPath, gatePath, "",
+			false, 1, time.Second, 5,
+			health.RetryPolicy{MaxRetries: 0}, true, policy, health.SpecAutomationScheduled,
+		)
+	}
+
+	passed, err := run(health.DefaultSpecSweepGatePolicy())
+	if err != nil || !passed {
+		t.Fatalf("cross-state prime run failed: passed=%v err=%v", passed, err)
+	}
+	canonical := make(map[string]string, len(canonicalPaths))
+	for _, path := range canonicalPaths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("cross-state prime missing canonical %s: %v", path, readErr)
+		}
+		canonical[path] = string(raw)
+	}
+	var primedGate health.SpecSweepGateResult
+	if err := json.Unmarshal([]byte(canonical[gatePath]), &primedGate); err != nil || !primedGate.Passed {
+		t.Fatalf("cross-state prime gate artifact wrong: gate=%+v err=%v", primedGate, err)
+	}
+
+	rejected := health.DefaultSpecSweepGatePolicy()
+	rejected.MinJudgedRatePct = -1
+	passed, err = run(rejected)
+	if err == nil || passed {
+		t.Fatalf("cross-state failed refresh accepted: passed=%v err=%v", passed, err)
+	}
+	if !strings.Contains(err.Error(), "protected canonical output") {
+		t.Fatalf("cross-state rejection missing protected canonical diagnostic: %v", err)
+	}
+	for _, path := range canonicalPaths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil || string(raw) != canonical[path] {
+			t.Fatalf("cross-state rejected refresh replaced canonical output %s: err=%v", path, readErr)
+		}
+	}
+	assertPathAbsent(t, entriesPath+".failed")
+	assertPathAbsent(t, outPath+".failed.failed")
+
+	t.Run("staging path also cannot alias protected canonical output", func(t *testing.T) {
+		stageDir := t.TempDir()
+		protectedCanonical := filepath.Join(stageDir, "summary.failed.tmp")
+		if err := os.WriteFile(protectedCanonical, []byte("guard"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		diagTarget := filepath.Join(stageDir, "summary.failed")
+		err := commitSweepOutputsWithProtected(
+			[]sweepOutput{{name: "summary", target: diagTarget, content: []byte("diag")}},
+			[]string{protectedCanonical},
+		)
+		if err == nil {
+			t.Fatal("diagnostic staging path aliasing protected canonical output was accepted")
+		}
+		assertFileContentAndMode(t, protectedCanonical, "guard", 0o600)
+		assertPathAbsent(t, diagTarget)
 	})
 }

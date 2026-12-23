@@ -202,17 +202,15 @@ func parseContractTimestamp(value string) (time.Time, bool) {
 	return parsed, true
 }
 
-func isValidContractTimestamp(value string) bool {
-	_, ok := parseContractTimestamp(value)
-	return ok
-}
+const maxInputEvidenceAge = 24 * time.Hour
 
-func isPlausibleContractTimestamp(value string, now time.Time) bool {
+func isFreshContractTimestamp(value string, now time.Time) bool {
 	parsed, ok := parseContractTimestamp(value)
 	if !ok {
 		return false
 	}
-	return !parsed.After(now.UTC().Add(5 * time.Minute))
+	age := now.Sub(parsed)
+	return age >= -5*time.Minute && age <= maxInputEvidenceAge
 }
 
 func safeReproduceCurl(raw string) string {
@@ -285,12 +283,14 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 	if info.HasMore && (info.NextOffset == nil || info.Returned == 0) {
 		return livenessPageInfo{}, fmt.Errorf("liveness has_more without next_offset/returned progress")
 	}
+	checkedAt := time.Now().UTC()
 	for _, rawEntry := range entries {
 		var e struct {
-			DatasetID  string `json:"dataset_id"`
-			Status     string `json:"status"`
-			HTTPStatus int    `json:"http_status"`
-			Reason     string `json:"reason"`
+			DatasetID     string  `json:"dataset_id"`
+			Status        string  `json:"status"`
+			HTTPStatus    int     `json:"http_status"`
+			Reason        string  `json:"reason"`
+			LastCheckedAt *string `json:"last_checked_at"`
 		}
 		if err := json.Unmarshal(rawEntry, &e); err != nil {
 			return livenessPageInfo{}, fmt.Errorf("malformed liveness entry: %w", err)
@@ -298,6 +298,12 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 		id := strings.TrimSpace(e.DatasetID)
 		if id == "" {
 			return livenessPageInfo{}, fmt.Errorf("liveness entry missing dataset_id")
+		}
+		if e.LastCheckedAt != nil {
+			lastChecked := strings.TrimSpace(*e.LastCheckedAt)
+			if lastChecked != "" && !isFreshContractTimestamp(lastChecked, checkedAt) {
+				return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid or stale last_checked_at", id)
+			}
 		}
 		if seen != nil {
 			if seen[id] {
@@ -422,7 +428,7 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 				result.Err = fmt.Errorf("liveness bare fallback page missing generated_at")
 				return result
 			}
-			if !isPlausibleContractTimestamp(info.GeneratedAt, time.Now()) {
+			if !isFreshContractTimestamp(info.GeneratedAt, time.Now()) {
 				result.Reason = health.InputReasonParseFailed
 				result.Err = fmt.Errorf("liveness bare fallback page has invalid generated_at")
 				return result
@@ -462,7 +468,7 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 			result.Err = fmt.Errorf("liveness page at offset %d missing generated_at", offset)
 			return result
 		}
-		pageTimestampValid := isPlausibleContractTimestamp(info.GeneratedAt, time.Now())
+		pageTimestampValid := isFreshContractTimestamp(info.GeneratedAt, time.Now())
 		if !pageTimestampValid {
 			invalidTimestamp = true
 		} else {
@@ -703,10 +709,11 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 		result.Err = fmt.Errorf("dependencies generated_at is not a valid timestamp")
 		return result
 	}
+	checkedAt := time.Now().UTC()
 	generatedAt, timestampOK := parseContractTimestamp(doc.GeneratedAt)
-	if !timestampOK || generatedAt.After(time.Now().UTC().Add(5*time.Minute)) {
+	if !timestampOK || !isFreshContractTimestamp(doc.GeneratedAt, checkedAt) {
 		result.Reason = health.InputReasonParseFailed
-		result.Err = fmt.Errorf("dependencies generated_at is invalid or in the future")
+		result.Err = fmt.Errorf("dependencies generated_at is invalid, stale, or in the future")
 		return result
 	}
 	expectedIDs := health.ExpectedDependencyOperationIDs()
@@ -754,9 +761,9 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 		observedAt := ""
 		if op.ObservedAt != nil {
 			trimmed := strings.TrimSpace(*op.ObservedAt)
-			if trimmed == "" || !isValidContractTimestamp(trimmed) {
+			if trimmed == "" || !isFreshContractTimestamp(trimmed, checkedAt) {
 				result.Reason = health.InputReasonParseFailed
-				result.Err = fmt.Errorf("dependency operation %q has invalid observed_at", op.OperationID)
+				result.Err = fmt.Errorf("dependency operation %q has invalid or stale observed_at", op.OperationID)
 				return result
 			}
 			observedAt = trimmed
@@ -821,6 +828,21 @@ func failedOutputPath(path string) string {
 		return ""
 	}
 	return path + ".failed"
+}
+
+// protectedCanonicalOutputPaths returns the canonical outputs that must not be
+// overwritten when this run writes only diagnostics to *.failed paths.
+func protectedCanonicalOutputPaths(promoteOutputs bool, paths ...string) []string {
+	if promoteOutputs {
+		return nil
+	}
+	protected := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.TrimSpace(path) != "" {
+			protected = append(protected, path)
+		}
+	}
+	return protected
 }
 
 type sweepOutput struct {
@@ -941,6 +963,10 @@ func rollbackStagedSweepOutput(item *stagedSweepOutput) error {
 }
 
 func planSweepOutputs(outputs []sweepOutput) ([]stagedSweepOutput, map[string]bool, error) {
+	return planSweepOutputsWithProtected(outputs, nil)
+}
+
+func planSweepOutputsWithProtected(outputs []sweepOutput, protectedPaths []string) ([]stagedSweepOutput, map[string]bool, error) {
 	active := make([]sweepOutput, 0, len(outputs))
 	for _, output := range outputs {
 		if strings.TrimSpace(output.target) != "" {
@@ -949,6 +975,17 @@ func planSweepOutputs(outputs []sweepOutput) ([]stagedSweepOutput, map[string]bo
 	}
 	if len(active) == 0 {
 		return nil, map[string]bool{}, nil
+	}
+	protected := make([]string, 0, len(protectedPaths))
+	for _, path := range protectedPaths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		canonical, err := canonicalSweepPath(filepath.Clean(path))
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving protected canonical output path: %w", err)
+		}
+		protected = append(protected, canonical)
 	}
 	staged := make([]stagedSweepOutput, len(active))
 	targetPaths := make(map[string]int, len(active))
@@ -970,6 +1007,11 @@ func planSweepOutputs(outputs []sweepOutput) ([]stagedSweepOutput, map[string]bo
 		canonicalStaging, err := canonicalSweepPath(stagingPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("writing %s: resolving staging path: %w", output.name, err)
+		}
+		for _, guarded := range protected {
+			if sweepPathsConflict(canonicalTarget, guarded) || sweepPathsConflict(canonicalStaging, guarded) {
+				return nil, nil, fmt.Errorf("writing %s: target or staging path conflicts with protected canonical output", output.name)
+			}
 		}
 		if previous, exists := targetPaths[canonicalTarget]; exists {
 			return nil, nil, fmt.Errorf("writing %s: target duplicates %s", output.name, staged[previous].name)
@@ -1031,7 +1073,11 @@ func planSweepOutputs(outputs []sweepOutput) ([]stagedSweepOutput, map[string]bo
 // Any failure rolls back already replaced targets by renaming the preserved
 // hardlinks; existing files are never truncated or directly rewritten.
 func commitSweepOutputs(outputs []sweepOutput) error {
-	staged, reserved, err := planSweepOutputs(outputs)
+	return commitSweepOutputsWithProtected(outputs, nil)
+}
+
+func commitSweepOutputsWithProtected(outputs []sweepOutput, protectedPaths []string) error {
+	staged, reserved, err := planSweepOutputsWithProtected(outputs, protectedPaths)
 	if err != nil {
 		return err
 	}
@@ -1278,7 +1324,7 @@ func runOnce(
 		}
 		outputs = append(outputs, sweepOutput{name: "gate result", target: target, content: append(gateJSON, '\n')})
 	}
-	if err := commitSweepOutputs(outputs); err != nil {
+	if err := commitSweepOutputsWithProtected(outputs, protectedCanonicalOutputPaths(promoteOutputs, outPath, outEntriesPath, outExceptionQueuePath, outGatePath)); err != nil {
 		return false, err
 	}
 
