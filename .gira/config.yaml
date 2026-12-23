@@ -1,5 +1,5 @@
 repo: StatPan/datapan-health
-finish_review_policy: none
+finish_review_policy: required_or_recorded_independent
 profiles:
   default:
     labels:
@@ -14,3 +14,5 @@ profiles:
     review_policy:
       required_approvals: 0
       require_code_owners: false
+branch_policy:
+  mode: github-flow
