@@ -23,14 +23,22 @@ TS_1="2026-12-23T09:00:00Z"
 TS_2="2026-12-23T09:10:00Z"
 TS_3="2026-12-23T09:20:00Z"
 
-POLICY_FILE="$TMP_DIR/policy.yaml"
+POLICY_FILE="$TMP_DIR/policy.json"
 cat <<'EOF' > "$POLICY_FILE"
-repository: StatPan/test
-recorded_review:
-  allowed_recorders:
-    - StatPan
-  allowed_base_branches:
-    - main
+{
+  "repository": "StatPan/test",
+  "allowed_recorders": ["StatPan"],
+  "allowed_base_branches": ["main"]
+}
+EOF
+
+EMPTY_REC_POLICY="$TMP_DIR/policy-empty-recorders.json"
+cat <<'EOF' > "$EMPTY_REC_POLICY"
+{
+  "repository": "StatPan/test",
+  "allowed_recorders": [],
+  "allowed_base_branches": ["main"]
+}
 EOF
 
 # Shared spy gira binary
@@ -331,6 +339,10 @@ write_reviews "$TMP_DIR/r_go.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" St
 expect_exit_stdout "verify valid GO receipt -> exit 0" 0 "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$" \
   "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$POLICY_FILE"
 
+# Empty allowed_recorders rejected (never allow-all)
+expect_exit_stdout "verify empty allowed_recorders rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_invalid$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$EMPTY_REC_POLICY"
+
 # Untrusted recorder ignored
 UNTRUSTED_BODY="$(make_receipt_body '{"recorder":"evil-user"}')"
 write_reviews "$TMP_DIR/r_untrusted.json" "$(make_review_obj 102 COMMENTED "$HEAD_A" evil-user "$TS_1" "$UNTRUSTED_BODY")"
@@ -468,11 +480,8 @@ if [[ "\$*" == *"/pulls/191"* ]]; then
   echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
   exit 0
 fi
-if [[ "\$*" == *"/contents/.gira/config.yaml"* ]]; then
-  exit 1
-fi
-if [[ "\$*" == *"/contents/.gira/recorded-review.yaml"* && "\$*" == *"ref=${BASE_A}"* ]]; then
-  echo '{"type":"file","path":".gira/recorded-review.yaml","encoding":"base64","content":"${POLICY_B64}"}'
+if [[ "\$*" == *"/contents/config/independent-review-gate.v1.json"* && "\$*" == *"ref=${BASE_A}"* ]]; then
+  echo '{"type":"file","path":"config/independent-review-gate.v1.json","encoding":"base64","content":"${POLICY_B64}"}'
   exit 0
 fi
 exit 1
