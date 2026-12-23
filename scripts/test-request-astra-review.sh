@@ -924,6 +924,27 @@ else
 fi
 check_no_verdict_words "verify valid GO combined stdout+stderr" "$LAST_BOTH"
 
+# A valid later response must not repair an invalid first PR identity.
+for number in '192' 'missing' 'null' 'true' '191.0' '"191"'; do
+  gh_mock_state "$TMP_DIR/r_go.json"
+  python3 - "$GH_MOCK_STATE/pr.json" "$number" > "$GH_MOCK_STATE/initial-pr.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    pr = json.load(f)
+if sys.argv[2] == "missing":
+    del pr["number"]
+else:
+    pr["number"] = json.loads(sys.argv[2])
+json.dump(pr, sys.stdout)
+PY
+  run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = 'STATE=UNOBSERVABLE reason=pr_metadata_invalid' ]; then
+    record_pass "verify rejects initial PR number $number"
+  else
+    record_fail "initial PR number $number rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+  fi
+done
+
 # Actual Gira sees a valid receipt on a different branch at the same commit.
 alt_body="$(make_receipt_body '{"base_ref":"review-alt"}')"
 write_reviews "$TMP_DIR/alt.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" StatPan "$TS_1" "$alt_body")"

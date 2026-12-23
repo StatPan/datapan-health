@@ -983,14 +983,19 @@ cmd_verify() {
   fi
 
   local meta_out
-  if ! meta_out="$(python3 - "$pr_tmp" <<'PY'
+  if ! meta_out="$(python3 - "$pr_tmp" "$pr_num" <<'PY'
 import json, re, sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    pr = json.load(f)
-if not isinstance(pr, dict):
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        pr = json.load(f)
+except (OSError, ValueError):
     sys.exit(1)
-head = (pr.get("head") or {}).get("sha")
-base = pr.get("base") or {}
+if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] != int(sys.argv[2]):
+    sys.exit(1)
+if not isinstance(pr.get("head"), dict) or not isinstance(pr.get("base"), dict):
+    sys.exit(1)
+head = pr["head"].get("sha")
+base = pr["base"]
 base_sha = base.get("sha")
 base_ref = base.get("ref")
 hex40 = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -998,9 +1003,9 @@ if not isinstance(head, str) or not hex40.fullmatch(head):
     sys.exit(1)
 if not isinstance(base_sha, str) or not hex40.fullmatch(base_sha):
     sys.exit(1)
-if not isinstance(base_ref, str) or not base_ref.strip():
+if not isinstance(base_ref, str) or not base_ref or re.search(r"[\s\x00-\x1f\x7f]", base_ref):
     sys.exit(1)
-print(f"{head.lower()}\t{base_sha.lower()}\t{base_ref.strip()}")
+print(f"{head.lower()}\t{base_sha.lower()}\t{base_ref}")
 PY
 )"; then
     echo "STATE=UNOBSERVABLE reason=pr_metadata_invalid"
