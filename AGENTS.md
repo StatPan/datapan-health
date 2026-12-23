@@ -36,7 +36,7 @@ Health must preserve the boundary that upstream/source state is not Datapan serv
 - Before merge, run functional, code-quality, container, and mobile/desktop visual checks.
 - Record current-HEAD source review and the required QA evidence on the PR before `gira ticket finish`; resolve outstanding review findings first.
 - 머지 전 저장소 안에서 별도 리뷰어 프로세스(`scripts/request-astra-review.sh request` → `gira run start --role reviewer`)를 실행한다. 전송 완료(`REQUEST_SENT`)나 실행 완료(`completed`/`RESULT_RECEIVED`)는 승인이 아니다.
-- 머지 게이트는 `scripts/request-astra-review.sh verify`만 사용하며, base 커밋 정책·원격 `head`/`base`에 결속되고 이전 차단 사항이 해소된 `<!-- gira:independent-review/v1 -->` PR review(`COMMENTED`) 영수증이 `APPROVED`(종료 코드 `0`)가 아니면 머지하지 않는다. 머지 직전 `scripts/request-astra-review.sh merge`로 재검증하고 검증한 `head` 커밋에 고정(`--match-head-commit`)한다.
+- 머지 게이트는 `scripts/request-astra-review.sh verify`만 사용하며, base 커밋의 `config/independent-review-gate.v1.json` 정책(없거나 읽을 수 없으면 fail-closed, 종료 코드 `1`)·원격 `head`/`base`에 결속되고 이전 차단 사항이 해소된 `<!-- gira:independent-review/v1 -->` PR review(`COMMENTED`) 영수증이 `APPROVED`(종료 코드 `0`)가 아니면 머지하지 않는다. 머지 직전 `scripts/request-astra-review.sh merge`로 재검증하고 검증한 `head` 커밋에 고정(`--match-head-commit`)한다. 전용 GitHub App 신원이 붙기 전까지 영수증의 리뷰어≠구현자 항목은 자기 신고 기반 절차 준수 확인이며, 작성자 자기 승인을 암호학적으로 차단하지는 못한다.
 - `finish_review_policy: none` follows the existing zero-approval GitHub profile. It removes only the GitHub `APPROVED` gate, never source review, QA, or deployment authorization.
 
 ## Agent runbook

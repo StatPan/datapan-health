@@ -13,7 +13,11 @@ set -euo pipefail
 #       running   -> STATE=IN_REVIEW
 #       missing/failed -> STATE=UNOBSERVABLE (exit 1)
 #   - verify: validate GitHub PR reviews (COMMENTED) containing `<!-- gira:independent-review/v1 -->`
-#     against immutable base-commit policy and remote PR head/base (parity with gira finish_review_policy.go).
+#     against immutable base-commit policy `config/independent-review-gate.v1.json` and remote PR
+#     head/base (receipt schema parity with gira finish_review_policy.go).
+#     NOTE: Until a dedicated GitHub App identity is attached, reviewer != implementer in the
+#     receipt is self-declared procedural attestation, NOT cryptographic identity separation
+#     or technical prevention of author self-approval.
 #       exit 0 = STATE=APPROVED ...
 #       exit 1 = STATE=UNOBSERVABLE reason=...
 #       exit 2 = usage error
@@ -451,53 +455,16 @@ fetch_base_policy() {
   local repo="$1"
   local base_sha="$2"
   local out_file="$3"
+  local policy_path="config/independent-review-gate.v1.json"
   local api_tmp
   api_tmp="$(make_tmp)"
 
-  # 1) Try .gira/config.yaml at exact base_sha; use it only if it defines recorded_review.
-  if gh api "repos/${repo}/contents/.gira/config.yaml" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>/dev/null; then
-    if python3 - "$repo" ".gira/config.yaml" "$api_tmp" "$out_file" <<'PY'
-import base64, json, sys, yaml
-
-repo, expected_path, api_path, out_path = sys.argv[1:5]
-with open(api_path, "r", encoding="utf-8") as f:
-    meta = json.load(f)
-if not isinstance(meta, dict):
-    sys.exit(2)
-if meta.get("type") != "file" or meta.get("path") != expected_path or meta.get("encoding") != "base64":
-    sys.exit(2)
-content_b64 = meta.get("content")
-if not isinstance(content_b64, str) or not content_b64.strip():
-    sys.exit(2)
-raw = base64.b64decode("".join(content_b64.split())).decode("utf-8")
-cfg = yaml.safe_load(raw)
-if not isinstance(cfg, dict):
-    sys.exit(2)
-bound = cfg.get("repo") or cfg.get("repository")
-if isinstance(bound, str) and bound.strip() and bound.strip().lower() != repo.lower():
-    sys.exit(2)
-if cfg.get("recorded_review") is None:
-    sys.exit(3) # present config without recorded_review -> check .gira/recorded-review.yaml
-with open(out_path, "w", encoding="utf-8") as f:
-    f.write(raw)
-sys.exit(0)
-PY
-    then
-      return 0
-    else
-      local py_rc=$?
-      if [ "$py_rc" -ne 3 ]; then
-        return 1
-      fi
-    fi
-  fi
-
-  # 2) Fallback to .gira/recorded-review.yaml at exact base_sha.
-  if ! gh api "repos/${repo}/contents/.gira/recorded-review.yaml" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>/dev/null; then
+  # Read strictly from immutable base_sha; PR candidate and local checkout are never trusted.
+  if ! gh api "repos/${repo}/contents/${policy_path}" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>/dev/null; then
     return 1
   fi
-  python3 - "$repo" ".gira/recorded-review.yaml" "$api_tmp" "$out_file" <<'PY'
-import base64, json, sys, yaml
+  python3 - "$repo" "$policy_path" "$api_tmp" "$out_file" <<'PY'
+import base64, json, sys
 
 repo, expected_path, api_path, out_path = sys.argv[1:5]
 with open(api_path, "r", encoding="utf-8") as f:
@@ -510,7 +477,7 @@ content_b64 = meta.get("content")
 if not isinstance(content_b64, str) or not content_b64.strip():
     sys.exit(1)
 raw = base64.b64decode("".join(content_b64.split())).decode("utf-8")
-cfg = yaml.safe_load(raw)
+cfg = json.loads(raw)
 if not isinstance(cfg, dict):
     sys.exit(1)
 bound = cfg.get("repo") or cfg.get("repository")
@@ -730,7 +697,7 @@ PY
   local result rc
   set +e
   result="$(python3 - "$repo" "$pr_num" "$target_head" "$target_base_sha" "$target_base_ref" "$policy_tmp" "$reviews_tmp" <<'PY'
-import datetime, json, re, sys, urllib.parse, yaml
+import datetime, json, re, sys, urllib.parse
 
 MARKER = "<!-- gira:independent-review/v1 -->"
 SCHEMA_VERSION = "gira-independent-review/v1"
@@ -803,10 +770,10 @@ def non_empty_strings(vals):
         return False
     return all(type(v) is str and bool(v.strip()) for v in vals)
 
-# Load and validate policy
+# Load and validate policy (JSON from config/independent-review-gate.v1.json)
 try:
     with open(policy_path, "r", encoding="utf-8") as f:
-        policy_cfg = yaml.safe_load(f.read())
+        policy_cfg = json.loads(f.read())
 except Exception:
     fail("UNOBSERVABLE", "review_policy_invalid", 1)
 
@@ -817,10 +784,7 @@ bound_repo = policy_cfg.get("repo") or policy_cfg.get("repository")
 if isinstance(bound_repo, str) and bound_repo.strip() and bound_repo.strip().lower() != repo.lower():
     fail("UNOBSERVABLE", "review_policy_invalid", 1)
 
-rec_cfg = policy_cfg.get("recorded_review")
-if not isinstance(rec_cfg, dict):
-    fail("UNOBSERVABLE", "review_policy_not_configured", 1)
-
+rec_cfg = policy_cfg.get("recorded_review") if isinstance(policy_cfg.get("recorded_review"), dict) else policy_cfg
 allowed_recorders_raw = rec_cfg.get("allowed_recorders")
 allowed_branches_raw = rec_cfg.get("allowed_base_branches")
 if not non_empty_strings(allowed_recorders_raw) or not non_empty_strings(allowed_branches_raw):
