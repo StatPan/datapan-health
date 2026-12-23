@@ -861,9 +861,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	operationPageRoute := r.URL.Path == "/datapan/v2/operations"
+	pipelineGateRoute := r.URL.Path == "/datapan/v1/pipelines/gate"
 	livenessListRoute := r.URL.Path == "/datapan/v1/liveness"
 	livenessDetailRoute := strings.HasPrefix(r.URL.Path, "/datapan/v1/liveness/")
-	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute {
+	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute {
 		writePublicError(w, http.StatusNotFound)
 		return
 	}
@@ -913,6 +914,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.URL.Path == "/datapan/v1/pipelines" {
 		h.servePipelinesJSON(w, r)
+		return
+	}
+	if pipelineGateRoute {
+		h.servePipelineGateJSON(w, r)
 		return
 	}
 	var data []byte
@@ -995,7 +1000,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/pipelines" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/pipelines" || path == "/datapan/v1/pipelines/gate" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {

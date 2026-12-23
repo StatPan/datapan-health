@@ -6,7 +6,9 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 const (
 	PipelineFreshnessReceiptSchemaVersion = "datapan.pipeline-freshness-receipt.v1"
 	PipelineFreshnessStatusSchemaVersion  = "datapan.pipeline-freshness-status.v1"
+	PipelineReleaseGateSchemaVersion      = "datapan.pipeline-release-gate.v1"
 
 	PipelineReceiptStateFresh       = "fresh"
 	PipelineReceiptStateStale       = "stale"
@@ -30,6 +33,7 @@ const (
 	PipelineOverallUnknown  = "unknown"
 
 	PipelineStateHealthy           = "healthy"
+	PipelineStateContentStalled    = "content_stalled"
 	PipelineStateProjectionLag     = "projection_lag"
 	PipelineStateProjectionStalled = "projection_stalled"
 	PipelineStateDataDateStalled   = "data_date_stalled"
@@ -51,13 +55,16 @@ const (
 )
 
 var (
-	trackedPipelineDomains = []string{"assembly", "camping", "fsc", "macro"}
+	trackedPipelineDomains = []string{"assembly", "camping", "fsc", "macro", "weather"}
 
 	ErrPipelineReceiptUnavailable = errors.New("pipeline freshness receipt unavailable")
 	ErrPipelineReceiptInvalid     = errors.New("pipeline freshness receipt invalid")
+	ErrPipelineGateQueryInvalid   = errors.New("invalid pipeline gate query")
 )
 
 type pipelineDomainThreshold struct {
+	expectedRefresh time.Duration
+	contentStall    time.Duration // 2 * expectedRefresh
 	warnLag         time.Duration
 	criticalLag     time.Duration
 	staleSuccess    time.Duration
@@ -66,7 +73,18 @@ type pipelineDomainThreshold struct {
 }
 
 var pipelineDomainThresholds = map[string]pipelineDomainThreshold{
+	"weather": {
+		expectedRefresh: 6 * time.Hour,
+		contentStall:    12 * time.Hour,
+		warnLag:         3 * time.Hour,
+		criticalLag:     12 * time.Hour,
+		staleSuccess:    12 * time.Hour,
+		warnDataAgeDays: 1,
+		critDataAgeDays: 2,
+	},
 	"fsc": {
+		expectedRefresh: 24 * time.Hour,
+		contentStall:    48 * time.Hour,
 		warnLag:         6 * time.Hour,
 		criticalLag:     24 * time.Hour,
 		staleSuccess:    36 * time.Hour,
@@ -74,6 +92,8 @@ var pipelineDomainThresholds = map[string]pipelineDomainThreshold{
 		critDataAgeDays: 7,
 	},
 	"macro": {
+		expectedRefresh: 24 * time.Hour,
+		contentStall:    48 * time.Hour,
 		warnLag:         6 * time.Hour,
 		criticalLag:     24 * time.Hour,
 		staleSuccess:    36 * time.Hour,
@@ -81,6 +101,8 @@ var pipelineDomainThresholds = map[string]pipelineDomainThreshold{
 		critDataAgeDays: 7,
 	},
 	"camping": {
+		expectedRefresh: 24 * time.Hour,
+		contentStall:    48 * time.Hour,
 		warnLag:         12 * time.Hour,
 		criticalLag:     48 * time.Hour,
 		staleSuccess:    72 * time.Hour,
@@ -88,6 +110,8 @@ var pipelineDomainThresholds = map[string]pipelineDomainThreshold{
 		critDataAgeDays: 14,
 	},
 	"assembly": {
+		expectedRefresh: 24 * time.Hour,
+		contentStall:    48 * time.Hour,
 		warnLag:         6 * time.Hour,
 		criticalLag:     24 * time.Hour,
 		staleSuccess:    36 * time.Hour,
@@ -106,6 +130,12 @@ type PipelineDomainReceipt struct {
 	LastProjectOKAt       *string `json:"last_project_ok_at"`
 	LatestDataDate        *string `json:"latest_data_date"`
 	ProjectedRowsPositive bool    `json:"projected_rows_positive"`
+	ContentSHA256         *string `json:"content_sha256,omitempty"`
+	PreviousContentSHA256 *string `json:"previous_content_sha256,omitempty"`
+	LastContentChangedAt  *string `json:"last_content_changed_at,omitempty"`
+	MaxDataTimestamp      *string `json:"max_data_timestamp,omitempty"`
+	RowCount              *int64  `json:"row_count,omitempty"`
+	PreviousRowCount      *int64  `json:"previous_row_count,omitempty"`
 	RedactedNote          string  `json:"redacted_note,omitempty"`
 }
 
@@ -127,9 +157,16 @@ type PipelineFreshnessSummary struct {
 type PipelineDomainStatus struct {
 	Domain                string   `json:"domain"`
 	ScheduleState         string   `json:"schedule_state"`
+	ExpectedRefreshHours  int      `json:"expected_refresh_hours"`
+	StallThresholdHours   int      `json:"stall_threshold_hours"`
 	State                 string   `json:"state"`
 	Severity              string   `json:"severity"`
 	Reason                string   `json:"reason"`
+	ContentAdvanced       *bool    `json:"content_advanced"`
+	ContentStallHours     *float64 `json:"content_stall_hours"`
+	LastContentChangedAt  *string  `json:"last_content_changed_at"`
+	MaxDataTimestamp      *string  `json:"max_data_timestamp"`
+	RowCount              *int64   `json:"row_count"`
 	LastCollectOKAt       *string  `json:"last_collect_ok_at"`
 	LastProjectOKAt       *string  `json:"last_project_ok_at"`
 	LatestDataDate        *string  `json:"latest_data_date"`
@@ -144,8 +181,20 @@ type PipelineFreshnessStatusDocument struct {
 	ReceiptReportedAt *string                  `json:"receipt_reported_at"`
 	ReceiptState      string                   `json:"receipt_state"`
 	OverallState      string                   `json:"overall_state"`
+	GatePassed        bool                     `json:"gate_passed"`
+	BlockedDomains    []string                 `json:"blocked_domains"`
 	Summary           PipelineFreshnessSummary `json:"summary"`
 	Domains           []PipelineDomainStatus   `json:"domains"`
+}
+
+type PipelineReleaseGateDocument struct {
+	SchemaVersion    string            `json:"schema_version"`
+	GeneratedAt      string            `json:"generated_at"`
+	ReceiptState     string            `json:"receipt_state"`
+	GatePassed       bool              `json:"gate_passed"`
+	RequestedDomains []string          `json:"requested_domains"`
+	BlockedDomains   []string          `json:"blocked_domains"`
+	Reasons          map[string]string `json:"reasons"`
 }
 
 type PipelineFreshnessSource interface {
@@ -263,24 +312,72 @@ func parseOptionalDataDate(raw *string) (time.Time, bool) {
 }
 
 func unknownPipelineDomainStatus(domain, reason string) PipelineDomainStatus {
+	th := pipelineDomainThresholds[domain]
 	return PipelineDomainStatus{
-		Domain:        domain,
-		ScheduleState: "unknown",
-		State:         PipelineStateUnknown,
-		Severity:      PipelineSeverityUnknown,
-		Reason:        reason,
+		Domain:               domain,
+		ScheduleState:        "unknown",
+		ExpectedRefreshHours: int(th.expectedRefresh.Hours()),
+		StallThresholdHours:  int(th.contentStall.Hours()),
+		State:                PipelineStateUnknown,
+		Severity:             PipelineSeverityUnknown,
+		Reason:               reason,
 	}
 }
 
-// EvaluatePipelineFreshness deterministically evaluates all four tracked
-// domains against the redacted receipt and threshold policy, failing closed
-// when receipt evidence is missing, invalid, or stale.
+func isValidPipelineDomain(name string) bool {
+	_, ok := pipelineDomainThresholds[name]
+	return ok
+}
+
+// ParsePipelineGateDomains parses an optional comma-separated domains filter.
+// Empty input means all tracked domains.
+func ParsePipelineGateDomains(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		out := make([]string, len(trackedPipelineDomains))
+		copy(out, trackedPipelineDomains)
+		return out, nil
+	}
+	seen := make(map[string]bool)
+	var domains []string
+	for _, part := range strings.Split(trimmed, ",") {
+		d := strings.TrimSpace(part)
+		if !isValidPipelineDomain(d) || seen[d] {
+			return nil, ErrPipelineGateQueryInvalid
+		}
+		seen[d] = true
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+	return domains, nil
+}
+
+func parsePipelineGateQuery(u *url.URL) ([]string, error) {
+	if u == nil || u.RawQuery == "" {
+		return ParsePipelineGateDomains("")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, ErrPipelineGateQueryInvalid
+	}
+	for k, vals := range q {
+		if k != "domains" || len(vals) != 1 {
+			return nil, ErrPipelineGateQueryInvalid
+		}
+	}
+	return ParsePipelineGateDomains(q.Get("domains"))
+}
+
+// EvaluatePipelineFreshness deterministically evaluates all tracked domains
+// against content-advancement and HF-to-DB projection thresholds, failing
+// closed when evidence is missing, invalid, or stale.
 func EvaluatePipelineFreshness(receipt *PipelineFreshnessReceipt, receiptErr error, now time.Time) PipelineFreshnessStatusDocument {
 	nowUTC := now.UTC()
 	doc := PipelineFreshnessStatusDocument{
-		SchemaVersion: PipelineFreshnessStatusSchemaVersion,
-		GeneratedAt:   nowUTC.Format(time.RFC3339),
-		Domains:       make([]PipelineDomainStatus, 0, len(trackedPipelineDomains)),
+		SchemaVersion:  PipelineFreshnessStatusSchemaVersion,
+		GeneratedAt:    nowUTC.Format(time.RFC3339),
+		BlockedDomains: []string{},
+		Domains:        make([]PipelineDomainStatus, 0, len(trackedPipelineDomains)),
 	}
 
 	if receiptErr != nil || receipt == nil {
@@ -295,6 +392,8 @@ func EvaluatePipelineFreshness(receipt *PipelineFreshnessReceipt, receiptErr err
 		}
 		doc.Summary = summarizePipelineDomains(doc.Domains)
 		doc.OverallState = PipelineOverallUnknown
+		doc.BlockedDomains = blockedPipelineDomains(doc.Domains)
+		doc.GatePassed = len(doc.BlockedDomains) == 0
 		return doc
 	}
 
@@ -306,6 +405,8 @@ func EvaluatePipelineFreshness(receipt *PipelineFreshnessReceipt, receiptErr err
 		}
 		doc.Summary = summarizePipelineDomains(doc.Domains)
 		doc.OverallState = PipelineOverallUnknown
+		doc.BlockedDomains = blockedPipelineDomains(doc.Domains)
+		doc.GatePassed = len(doc.BlockedDomains) == 0
 		return doc
 	}
 
@@ -334,14 +435,66 @@ func EvaluatePipelineFreshness(receipt *PipelineFreshnessReceipt, receiptErr err
 
 	doc.Summary = summarizePipelineDomains(doc.Domains)
 	doc.OverallState = computePipelineOverallState(doc.Summary)
+	doc.BlockedDomains = blockedPipelineDomains(doc.Domains)
+	doc.GatePassed = len(doc.BlockedDomains) == 0
 	return doc
 }
 
+func blockedPipelineDomains(domains []PipelineDomainStatus) []string {
+	blocked := []string{}
+	for _, d := range domains {
+		if d.State != PipelineStateHealthy && d.State != PipelineStatePaused {
+			blocked = append(blocked, d.Domain)
+		}
+	}
+	return blocked
+}
+
+func EvaluatePipelineReleaseGate(status PipelineFreshnessStatusDocument, requestedDomains []string) PipelineReleaseGateDocument {
+	if len(requestedDomains) == 0 {
+		requestedDomains = append([]string(nil), trackedPipelineDomains...)
+	}
+	byDomain := make(map[string]PipelineDomainStatus, len(status.Domains))
+	for _, d := range status.Domains {
+		byDomain[d.Domain] = d
+	}
+	blocked := []string{}
+	reasons := make(map[string]string)
+	for _, name := range requestedDomains {
+		d, ok := byDomain[name]
+		if !ok {
+			blocked = append(blocked, name)
+			reasons[name] = "domain_missing"
+			continue
+		}
+		if d.State != PipelineStateHealthy && d.State != PipelineStatePaused {
+			blocked = append(blocked, name)
+			reasons[name] = d.State + ":" + d.Reason
+		}
+	}
+	sort.Strings(blocked)
+	return PipelineReleaseGateDocument{
+		SchemaVersion:    PipelineReleaseGateSchemaVersion,
+		GeneratedAt:      status.GeneratedAt,
+		ReceiptState:     status.ReceiptState,
+		GatePassed:       len(blocked) == 0,
+		RequestedDomains: requestedDomains,
+		BlockedDomains:   blocked,
+		Reasons:          reasons,
+	}
+}
+
 func evaluatePipelineDomain(entry PipelineDomainReceipt, receiptStale bool, now time.Time) PipelineDomainStatus {
+	th := pipelineDomainThresholds[entry.Domain]
 	rowsPos := entry.ProjectedRowsPositive
 	st := PipelineDomainStatus{
 		Domain:                entry.Domain,
 		ScheduleState:         entry.ScheduleState,
+		ExpectedRefreshHours:  int(th.expectedRefresh.Hours()),
+		StallThresholdHours:   int(th.contentStall.Hours()),
+		LastContentChangedAt:  entry.LastContentChangedAt,
+		MaxDataTimestamp:      entry.MaxDataTimestamp,
+		RowCount:              entry.RowCount,
 		LastCollectOKAt:       entry.LastCollectOKAt,
 		LastProjectOKAt:       entry.LastProjectOKAt,
 		LatestDataDate:        entry.LatestDataDate,
@@ -368,6 +521,49 @@ func evaluatePipelineDomain(entry PipelineDomainReceipt, receiptStale bool, now 
 		st.DataAgeDays = &ageDays
 	}
 
+	// Compute content stall age from max_data_timestamp and last_content_changed_at.
+	maxDataTS, hasMaxDataTS := parseOptionalRFC3339(entry.MaxDataTimestamp)
+	lastChangedAt, hasLastChanged := parseOptionalRFC3339(entry.LastContentChangedAt)
+	var worstStall time.Duration
+	hasStallMeasure := false
+	if hasMaxDataTS {
+		d := now.Sub(maxDataTS)
+		if d < 0 {
+			d = 0
+		}
+		worstStall = d
+		hasStallMeasure = true
+	}
+	if hasLastChanged {
+		d := now.Sub(lastChangedAt)
+		if d < 0 {
+			d = 0
+		}
+		if !hasStallMeasure || d > worstStall {
+			worstStall = d
+			hasStallMeasure = true
+		}
+	}
+	if hasStallMeasure {
+		stallHours := math.Round(worstStall.Hours()*10) / 10
+		st.ContentStallHours = &stallHours
+	}
+
+	// Determine whether content actually advanced compared to prior run.
+	hasBothHashes := entry.ContentSHA256 != nil && *entry.ContentSHA256 != "" &&
+		entry.PreviousContentSHA256 != nil && *entry.PreviousContentSHA256 != ""
+	hasBothRows := entry.RowCount != nil && entry.PreviousRowCount != nil
+	if hasBothHashes {
+		adv := *entry.ContentSHA256 != *entry.PreviousContentSHA256
+		st.ContentAdvanced = &adv
+	} else if hasBothRows {
+		adv := *entry.RowCount != *entry.PreviousRowCount
+		st.ContentAdvanced = &adv
+	} else if hasStallMeasure {
+		adv := worstStall <= th.contentStall
+		st.ContentAdvanced = &adv
+	}
+
 	if entry.ScheduleState == PipelineSchedulePaused {
 		st.State = PipelineStatePaused
 		st.Severity = PipelineSeverityOK
@@ -382,9 +578,31 @@ func evaluatePipelineDomain(entry PipelineDomainReceipt, receiptStale bool, now 
 		return st
 	}
 
-	th := pipelineDomainThresholds[entry.Domain]
+	// 1. Content-advancement check takes precedence over execution success!
+	// Even if collect/project exited 0 minutes ago, frozen content is CRITICAL.
+	if hasMaxDataTS && now.Sub(maxDataTS) > th.contentStall {
+		st.State = PipelineStateContentStalled
+		st.Severity = PipelineSeverityCritical
+		st.Reason = "content_watermark_stalled"
+		return st
+	}
+	if hasLastChanged && now.Sub(lastChangedAt) > th.contentStall {
+		st.State = PipelineStateContentStalled
+		st.Severity = PipelineSeverityCritical
+		st.Reason = "content_unchanged_beyond_threshold"
+		return st
+	}
+	if hasBothHashes && *entry.ContentSHA256 == *entry.PreviousContentSHA256 {
+		rowsUnchanged := !hasBothRows || *entry.RowCount == *entry.PreviousRowCount
+		if rowsUnchanged && (!hasLastChanged || now.Sub(lastChangedAt) > th.contentStall) {
+			st.State = PipelineStateContentStalled
+			st.Severity = PipelineSeverityCritical
+			st.Reason = "content_hash_unchanged"
+			return st
+		}
+	}
 
-	// 1. Collection succeeded while DB projection is missing or critically lagged.
+	// 2. Collection succeeded while DB projection is missing or lagged.
 	if hasCollect {
 		if !hasProject {
 			st.State = PipelineStateProjectionStalled
@@ -407,7 +625,7 @@ func evaluatePipelineDomain(entry PipelineDomainReceipt, receiptStale bool, now 
 		}
 	}
 
-	// 2. Data date freshness or zero projected rows.
+	// 3. Data date freshness or zero projected rows.
 	if st.DataAgeDays == nil {
 		st.State = PipelineStateDataDateStalled
 		st.Severity = PipelineSeverityCritical
@@ -433,7 +651,7 @@ func evaluatePipelineDomain(entry PipelineDomainReceipt, receiptStale bool, now 
 		return st
 	}
 
-	// 3. Stale last successful collect/project timestamps.
+	// 4. Stale last successful collect/project timestamps.
 	if !hasCollect || now.Sub(collectAt) > th.staleSuccess {
 		st.State = PipelineStateStale
 		st.Severity = PipelineSeverityWarn
@@ -530,4 +748,42 @@ func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
+}
+
+func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *http.Request) {
+	requested, qErr := parsePipelineGateQuery(r.URL)
+	if qErr != nil {
+		writePublicError(w, http.StatusBadRequest)
+		return
+	}
+	var receipt *PipelineFreshnessReceipt
+	var receiptErr error
+	if h.pipelines == nil {
+		receiptErr = ErrPipelineReceiptUnavailable
+	} else {
+		receipt, receiptErr = h.pipelines.Receipt(r.Context())
+	}
+	status := EvaluatePipelineFreshness(receipt, receiptErr, time.Now().UTC())
+	gate := EvaluatePipelineReleaseGate(status, requested)
+	raw, err := json.Marshal(gate)
+	if err != nil || schemas.ValidatePipelineReleaseGateV1(raw) != nil {
+		writePublicError(w, http.StatusServiceUnavailable)
+		return
+	}
+	raw = append(raw, '\n')
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	httpStatus := http.StatusOK
+	if !gate.GatePassed {
+		httpStatus = http.StatusServiceUnavailable
+	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(httpStatus)
+		return
+	}
+	w.WriteHeader(httpStatus)
+	_, _ = w.Write(raw)
 }

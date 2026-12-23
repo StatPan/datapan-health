@@ -157,7 +157,7 @@ class RuntimeInventoryTest(unittest.TestCase):
         self.assertFalse(inventory['deployment_admissible'])
         self.assertEqual(self.go_seen, sorted(BINARIES))
         self.assertEqual(self.jq_seen.count('true'), 1)
-        self.assertEqual(self.jq_seen.count('false'), 6)
+        self.assertEqual(self.jq_seen.count('false'), len(WRITER['HEALTH_BINARIES']))
         self.assertEqual([item['path'] for item in inventory['binaries']], ['/' + name for name in sorted(BINARIES)])
         self.assertEqual(inventory['go_modules'], [{'path': 'golang.org/x/net', 'version': 'v0.64.0'},
                                                    {'path': 'golang.org/x/text', 'version': 'v0.41.0'}])

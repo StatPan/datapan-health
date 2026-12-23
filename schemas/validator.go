@@ -72,6 +72,9 @@ var pipelineFreshnessReceiptV1Schema []byte
 //go:embed datapan.pipeline-freshness-status.v1.schema.json
 var pipelineFreshnessStatusV1Schema []byte
 
+//go:embed datapan.pipeline-release-gate.v1.schema.json
+var pipelineReleaseGateV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -130,6 +133,9 @@ var (
 	pipelineFreshnessStatusV1Once      sync.Once
 	pipelineFreshnessStatusV1          *jsonschema.Schema
 	pipelineFreshnessStatusV1Err       error
+	pipelineReleaseGateV1Once          sync.Once
+	pipelineReleaseGateV1              *jsonschema.Schema
+	pipelineReleaseGateV1Err           error
 )
 
 var (
@@ -291,6 +297,15 @@ func ValidatePipelineFreshnessStatusV1(data []byte) error {
 		pipelineFreshnessStatusV1, pipelineFreshnessStatusV1Err = compile(pipelineFreshnessStatusV1Schema, "https://schemas.datapan.dev/datapan.pipeline-freshness-status.v1.schema.json")
 	})
 	return validate(data, pipelineFreshnessStatusV1, pipelineFreshnessStatusV1Err, "pipeline freshness status v1")
+}
+
+// ValidatePipelineReleaseGateV1 validates the /datapan/v1/pipelines/gate and
+// health-pipeline-gate CLI verdict.
+func ValidatePipelineReleaseGateV1(data []byte) error {
+	pipelineReleaseGateV1Once.Do(func() {
+		pipelineReleaseGateV1, pipelineReleaseGateV1Err = compile(pipelineReleaseGateV1Schema, "https://schemas.datapan.dev/datapan.pipeline-release-gate.v1.schema.json")
+	})
+	return validate(data, pipelineReleaseGateV1, pipelineReleaseGateV1Err, "pipeline release gate v1")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned

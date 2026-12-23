@@ -23,7 +23,7 @@ CLI = 'opt/datapan-cli/datapan'
 HEALTH_MODULE = 'github.com/StatPan/datapan-health'
 CLI_MODULE = 'github.com/StatPan/datapan-cli'
 HEALTH_BINARIES = (
-    'health-gatus-config', 'health-liveness', 'health-public', 'health-runner',
+    'health-gatus-config', 'health-liveness', 'health-pipeline-gate', 'health-public', 'health-runner',
     'health-runtime-dependencies', 'health-scheduler',
 )
 BINARIES = {name: (HEALTH_MODULE, name) for name in HEALTH_BINARIES} | {CLI: (CLI_MODULE, 'datapan')}

@@ -17,18 +17,21 @@ import (
 )
 
 func strPtr(s string) *string { return &s }
+func i64Ptr(v int64) *int64   { return &v }
 
 func makeHealthyPipelineReceipt(now time.Time) *PipelineFreshnessReceipt {
 	collect := now.Add(-2 * time.Hour).Format(time.RFC3339)
 	project := now.Add(-1 * time.Hour).Format(time.RFC3339)
 	dataDate := now.Add(-24 * time.Hour).Format("2006-01-02")
+	recentTS := now.Add(-2 * time.Hour).Format(time.RFC3339)
 	return &PipelineFreshnessReceipt{
 		SchemaVersion: PipelineFreshnessReceiptSchemaVersion,
 		ReportedAt:    now.Add(-5 * time.Minute).Format(time.RFC3339),
 		Domains: []PipelineDomainReceipt{
-			{Domain: "fsc", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, RedactedNote: "none"},
-			{Domain: "macro", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, RedactedNote: "none"},
-			{Domain: "camping", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, RedactedNote: "none"},
+			{Domain: "fsc", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, LastContentChangedAt: strPtr(recentTS), MaxDataTimestamp: strPtr(recentTS), RowCount: i64Ptr(1200), PreviousRowCount: i64Ptr(1190), RedactedNote: "none"},
+			{Domain: "macro", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, LastContentChangedAt: strPtr(recentTS), MaxDataTimestamp: strPtr(recentTS), RowCount: i64Ptr(300), PreviousRowCount: i64Ptr(295), RedactedNote: "none"},
+			{Domain: "camping", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(dataDate), ProjectedRowsPositive: true, LastContentChangedAt: strPtr(recentTS), MaxDataTimestamp: strPtr(recentTS), RowCount: i64Ptr(4200), PreviousRowCount: i64Ptr(4198), RedactedNote: "none"},
+			{Domain: "weather", ScheduleState: PipelineScheduleActive, LastCollectOKAt: strPtr(collect), LastProjectOKAt: strPtr(project), LatestDataDate: strPtr(now.Format("2006-01-02")), ProjectedRowsPositive: true, LastContentChangedAt: strPtr(recentTS), MaxDataTimestamp: strPtr(recentTS), RowCount: i64Ptr(840), PreviousRowCount: i64Ptr(810), RedactedNote: "none"},
 			{Domain: "assembly", ScheduleState: PipelineSchedulePaused, LastCollectOKAt: nil, LastProjectOKAt: nil, LatestDataDate: nil, ProjectedRowsPositive: false, RedactedNote: "paused_by_policy"},
 		},
 	}
@@ -46,19 +49,19 @@ func assertValidPipelineStatus(t *testing.T, doc PipelineFreshnessStatusDocument
 }
 
 func TestPipelineFreshnessHealthyAndPaused(t *testing.T) {
-	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
 	doc := EvaluatePipelineFreshness(makeHealthyPipelineReceipt(now), nil, now)
 	assertValidPipelineStatus(t, doc)
-	if doc.ReceiptState != PipelineReceiptStateFresh || doc.OverallState != PipelineOverallHealthy {
-		t.Fatalf("unexpected state: receipt=%s overall=%s", doc.ReceiptState, doc.OverallState)
+	if doc.ReceiptState != PipelineReceiptStateFresh || doc.OverallState != PipelineOverallHealthy || !doc.GatePassed {
+		t.Fatalf("unexpected state: receipt=%s overall=%s gate=%v blocked=%v", doc.ReceiptState, doc.OverallState, doc.GatePassed, doc.BlockedDomains)
 	}
-	if doc.Summary.Healthy != 3 || doc.Summary.Paused != 1 || doc.Summary.Warn != 0 || doc.Summary.Critical != 0 || doc.Summary.Unknown != 0 {
+	if doc.Summary.Healthy != 4 || doc.Summary.Paused != 1 || doc.Summary.Warn != 0 || doc.Summary.Critical != 0 || doc.Summary.Unknown != 0 {
 		t.Fatalf("unexpected summary: %+v", doc.Summary)
 	}
 }
 
 func TestPipelineFreshnessDetectsProjectionStalledAndLag(t *testing.T) {
-	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
 	receipt := makeHealthyPipelineReceipt(now)
 	// fsc: Prefect collect succeeded 1h ago, DB projection stuck in September -> critical projection_stalled
 	receipt.Domains[0].LastCollectOKAt = strPtr(now.Add(-1 * time.Hour).Format(time.RFC3339))
@@ -70,8 +73,8 @@ func TestPipelineFreshnessDetectsProjectionStalledAndLag(t *testing.T) {
 
 	doc := EvaluatePipelineFreshness(receipt, nil, now)
 	assertValidPipelineStatus(t, doc)
-	if doc.OverallState != PipelineOverallCritical {
-		t.Fatalf("expected critical overall state, got %s", doc.OverallState)
+	if doc.OverallState != PipelineOverallCritical || doc.GatePassed {
+		t.Fatalf("expected critical/blocked overall state, got %s gate=%v", doc.OverallState, doc.GatePassed)
 	}
 	byDomain := map[string]PipelineDomainStatus{}
 	for _, d := range doc.Domains {
@@ -86,7 +89,7 @@ func TestPipelineFreshnessDetectsProjectionStalledAndLag(t *testing.T) {
 }
 
 func TestPipelineFreshnessDetectsDataDateStalledAndEmptyRows(t *testing.T) {
-	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
 	receipt := makeHealthyPipelineReceipt(now)
 	// fsc: collect & project both recent, but latest_data_date is 10 days old -> critical data_date_stalled
 	receipt.Domains[0].LatestDataDate = strPtr(now.Add(-10 * 24 * time.Hour).Format("2006-01-02"))
@@ -108,26 +111,23 @@ func TestPipelineFreshnessDetectsDataDateStalledAndEmptyRows(t *testing.T) {
 }
 
 func TestPipelineFreshnessReceiptStaleAndFailClosed(t *testing.T) {
-	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
-	// Stale receipt (> 30m heartbeat)
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
 	staleReceipt := makeHealthyPipelineReceipt(now)
 	staleReceipt.ReportedAt = now.Add(-45 * time.Minute).Format(time.RFC3339)
 	docStale := EvaluatePipelineFreshness(staleReceipt, nil, now)
 	assertValidPipelineStatus(t, docStale)
-	if docStale.ReceiptState != PipelineReceiptStateStale || docStale.OverallState != PipelineOverallDegraded {
-		t.Fatalf("expected stale/degraded, got %s/%s", docStale.ReceiptState, docStale.OverallState)
+	if docStale.ReceiptState != PipelineReceiptStateStale || docStale.OverallState != PipelineOverallDegraded || docStale.GatePassed {
+		t.Fatalf("expected stale/degraded/blocked, got %s/%s gate=%v", docStale.ReceiptState, docStale.OverallState, docStale.GatePassed)
 	}
 
-	// Missing receipt -> unavailable + unknown
 	docMissing := EvaluatePipelineFreshness(nil, ErrPipelineReceiptUnavailable, now)
 	assertValidPipelineStatus(t, docMissing)
-	if docMissing.ReceiptState != PipelineReceiptStateUnavailable || docMissing.OverallState != PipelineOverallUnknown || docMissing.Summary.Unknown != 4 {
-		t.Fatalf("expected unavailable/unknown(4), got %+v", docMissing)
+	if docMissing.ReceiptState != PipelineReceiptStateUnavailable || docMissing.OverallState != PipelineOverallUnknown || docMissing.Summary.Unknown != 5 || docMissing.GatePassed {
+		t.Fatalf("expected unavailable/unknown(5)/blocked, got %+v", docMissing)
 	}
 
-	// Invalid receipt (e.g. forbidden DSN field) rejected by schema
 	tmp := filepath.Join(t.TempDir(), "receipt.json")
-	if err := os.WriteFile(tmp, []byte(`{"schema_version":"datapan.pipeline-freshness-receipt.v1","reported_at":"2026-12-23T00:55:00Z","db_dsn":"postgres://secret","domains":[]}`), 0600); err != nil {
+	if err := os.WriteFile(tmp, []byte(`{"schema_version":"datapan.pipeline-freshness-receipt.v1","reported_at":"2026-12-23T02:55:00Z","db_dsn":"postgres://secret","domains":[]}`), 0600); err != nil {
 		t.Fatalf("write temp receipt: %v", err)
 	}
 	src := NewFilePipelineFreshnessSource(tmp)
@@ -137,8 +137,8 @@ func TestPipelineFreshnessReceiptStaleAndFailClosed(t *testing.T) {
 	}
 	docInvalid := EvaluatePipelineFreshness(nil, err, now)
 	assertValidPipelineStatus(t, docInvalid)
-	if docInvalid.ReceiptState != PipelineReceiptStateInvalid || docInvalid.Summary.Unknown != 4 {
-		t.Fatalf("expected invalid/unknown(4), got %+v", docInvalid)
+	if docInvalid.ReceiptState != PipelineReceiptStateInvalid || docInvalid.Summary.Unknown != 5 || docInvalid.GatePassed {
+		t.Fatalf("expected invalid/unknown(5)/blocked, got %+v", docInvalid)
 	}
 }
 
@@ -154,7 +154,6 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 	}
 	handler.WithPipelineFreshnessSource(StaticPipelineFreshnessSource{Doc: receipt})
 
-	// Identity + CORS + Vary
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
 	req.Header.Set("Origin", "https://datapan.statpan.com")
@@ -173,7 +172,6 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 	}
 	rawBody := rec.Body.Bytes()
 
-	// gzip + 304
 	recGz := httptest.NewRecorder()
 	reqGz := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
 	reqGz.Header.Set("Accept-Encoding", "gzip")
@@ -199,7 +197,6 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 		t.Fatalf("expected 304, got %d", rec304.Code)
 	}
 
-	// br
 	recBr := httptest.NewRecorder()
 	reqBr := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
 	reqBr.Header.Set("Accept-Encoding", "br")
@@ -212,14 +209,12 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 		t.Fatalf("br payload mismatch")
 	}
 
-	// Reject query string with 404
 	recQ := httptest.NewRecorder()
 	handler.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines?domain=fsc", nil))
 	if recQ.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 on query string, got %d", recQ.Code)
 	}
 
-	// Unconfigured pipeline source fails closed to 200 with receipt_state=unavailable & all unknown
 	emptyHandler, err := NewPublicStatusHandler(pubSource, []string{"https://datapan.statpan.com"})
 	if err != nil {
 		t.Fatalf("NewPublicStatusHandler: %v", err)
@@ -233,7 +228,7 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 	if err := json.Unmarshal(recUnconf.Body.Bytes(), &unconf); err != nil {
 		t.Fatalf("unmarshal unconfigured: %v", err)
 	}
-	if unconf.ReceiptState != PipelineReceiptStateUnavailable || unconf.OverallState != PipelineOverallUnknown || unconf.Summary.Unknown != 4 {
+	if unconf.ReceiptState != PipelineReceiptStateUnavailable || unconf.OverallState != PipelineOverallUnknown || unconf.Summary.Unknown != 5 || unconf.GatePassed {
 		t.Fatalf("unexpected unconfigured response: %+v", unconf)
 	}
 }
