@@ -35,6 +35,8 @@ Health must preserve the boundary that upstream/source state is not Datapan serv
 - Do not deploy or modify `statpan-infra` from this repository.
 - Before merge, run functional, code-quality, container, and mobile/desktop visual checks.
 - Record current-HEAD source review and the required QA evidence on the PR before `gira ticket finish`; resolve outstanding review findings first.
+- 머지 전 `scripts/request-astra-review.sh`로 `product-main`에 Astra 리뷰를 요청한다.
+- Astra 리뷰 판정(`확인됨` / `확인 안 됨` / `관측 불가`)이 `확인됨`이 아니면 머지하지 않는다.
 - `finish_review_policy: none` follows the existing zero-approval GitHub profile. It removes only the GitHub `APPROVED` gate, never source review, QA, or deployment authorization.
 
 ## Agent runbook
