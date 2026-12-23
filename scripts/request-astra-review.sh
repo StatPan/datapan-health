@@ -15,9 +15,13 @@ set -euo pipefail
 #   - verify: validate GitHub PR reviews (COMMENTED) containing `<!-- gira:independent-review/v1 -->`
 #     against immutable base-commit policy `config/independent-review-gate.v1.json` and remote PR
 #     head/base (receipt schema parity with gira finish_review_policy.go).
-#     NOTE: Until a dedicated GitHub App identity is attached, reviewer != implementer in the
-#     receipt is self-declared procedural attestation, NOT cryptographic identity separation
-#     or technical prevention of author self-approval.
+#     Independence model:
+#       - Separation is tracked by agent/process execution unit (`reviewer.id`/`run_ref` distinct
+#         from `implementer.id`/`run_ref`), NOT by separate GitHub accounts.
+#       - `allowed_recorders` is a hygiene check, not proof of independence.
+#       - Evidence must reflect actual execution (command, input, observed output, verdict) plus
+#         a falsification check ("what would be visible if wrong" and what was observed), with
+#         any substitute/mock conditions disclosed in `limitations`.
 #       exit 0 = STATE=APPROVED ...
 #       exit 1 = STATE=UNOBSERVABLE reason=...
 #       exit 2 = usage error
@@ -331,7 +335,7 @@ cmd_request() {
   fi
 
   local context
-  context="$(printf 'Independent PR review request. repo=%s pr=%s head=%s reviewer_run_id=%s scope=%s acceptance=%s Submit a GitHub COMMENTED PR review starting with <!-- gira:independent-review/v1 --> followed by strict JSON (schema_version=gira-independent-review/v1) bound to exact head_sha, base_sha, and base_ref.' \
+  context="$(printf 'Independent PR review request. repo=%s pr=%s head=%s reviewer_run_id=%s scope=%s acceptance=%s Requirements: (1) Run in a separate session/process from the implementer and record distinct reviewer.id/run_ref vs implementer.id/run_ref (account separation is not assumed). (2) Evidence must be based on actual execution (command, input, observed output, verdict) plus a falsification check (what would appear if the verdict were wrong and what was actually observed); disclose any substitute/mock conditions in limitations. Submit a GitHub COMMENTED PR review starting with <!-- gira:independent-review/v1 --> followed by strict JSON (schema_version=gira-independent-review/v1) bound to exact head_sha, base_sha, and base_ref.' \
     "$repo" "$pr_or_branch" "$head_clean" "$request_id" "$scope_clean" "$acceptance_clean")"
 
   local -a cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context" --apply --exec --json)
