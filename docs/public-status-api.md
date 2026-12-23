@@ -138,8 +138,19 @@ alerts, and release-gate blocks.
 - **Output status**: `schemas/datapan.pipeline-freshness-status.v1.schema.json`
   covering `assembly`, `camping`, `fsc`, `macro`, and `weather`.
 - **Gate verdict**: `schemas/datapan.pipeline-release-gate.v1.schema.json`
-  via `GET /datapan/v1/pipelines/gate` (`HTTP 200` pass / `HTTP 503` block,
-  `Cache-Control: no-store`) or CLI `health-pipeline-gate` (exit `0` / `1`).
+  via `GET /datapan/v1/pipelines/gate` (`?domains=...&services=...`, `HTTP 200`
+  pass / `HTTP 503` block, `Cache-Control: no-store`) or CLI
+  `health-pipeline-gate` (exit `0` / `1`). Reports `service_axis` and
+  `data_axis` separately with `failure_axis: none | service_only | data_only | both`.
+- **Owned-service probing**: when `OWNED_SERVICE_PROBES_ENABLED=true` (or
+  one-shot `health-public -probe-services`), Health checks all four customer
+  surfaces (`dataset-api`, `datapan-web-atlas`, `registry-distribution`,
+  `datapan-health`) for HTTP status, response contract schema, latency budgets
+  (`3s` API / `5s` others), and 40–64 hex deployment identity (explicit release
+  header/build revision or deterministic contract/entry fingerprint).
+- **UI separation**: `/datapan/services/` renders owned service availability
+  and `"데이터 갱신 (업스트림·투영 신선도)"` in separate sections with distinct
+  badge palettes so unobserved data never reads as healthy service status.
 - **Active alerting**: `health-pipeline-gate` optionally pushes per-domain
   results (`pipeline_<domain>`) to Gatus and posts concise redacted alerts to
   `PIPELINE_ALERT_WEBHOOK_URL` whenever any domain is blocked or stalled.

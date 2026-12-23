@@ -16,6 +16,9 @@ import (
 	"github.com/StatPan/datapan-health/internal/health"
 )
 
+// Set by the immutable runtime-image build (-ldflags -X main.healthBuildRevision=...).
+var healthBuildRevision = "unknown"
+
 func main() {
 	listen := flag.String("listen", env("PUBLIC_STATUS_LISTEN", ":8082"), "private listener for the public status adapter")
 	gatusStatusURL := flag.String("gatus-status-url", env("GATUS_STATUS_URL", "http://gatus:8080/api/v1/endpoints/statuses"), "private Gatus summary URL")
@@ -23,6 +26,13 @@ func main() {
 	livenessStatePath := flag.String("liveness-state", os.Getenv("LIVENESS_STATE"), "optional local liveness snapshot JSON file path")
 	livenessURL := flag.String("liveness-url", os.Getenv("LIVENESS_URL"), "private scheduler liveness snapshot URL (defaults to <scheduler>/liveness)")
 	pipelineFreshnessStatePath := flag.String("pipeline-freshness-state", os.Getenv("PIPELINE_FRESHNESS_STATE"), "optional redacted pipeline freshness receipt JSON file path")
+	probeOwnedServices := flag.Bool("probe-owned-services", envBool("OWNED_SERVICE_PROBES_ENABLED", false), "probe Datapan's four owned customer-facing services live")
+	probeServicesOnce := flag.Bool("probe-services", false, "run a one-shot probe of Datapan's four owned services, print JSON report, and exit")
+	datasetAPIURL := flag.String("dataset-api-url", env("DATASET_API_URL", health.DefaultDatasetAPIBaseURL), "Datapan dataset API base URL for owned-service probing")
+	webAtlasURL := flag.String("web-atlas-url", env("WEB_ATLAS_URL", health.DefaultWebAtlasURL), "Datapan web URL for owned-service probing")
+	registryManifestURL := flag.String("registry-manifest-url", env("REGISTRY_MANIFEST_URL", health.DefaultRegistryManifestURL), "Datapan Registry release manifest URL for owned-service probing")
+	healthPublicURL := flag.String("health-public-url", env("HEALTH_PUBLIC_URL", health.DefaultHealthPublicURL), "Datapan Health public URL label")
+	healthBuildRevFlag := flag.String("health-build-revision", env("HEALTH_BUILD_REVISION", healthBuildRevision), "40-hex build revision for datapan-health self identity")
 	canaryPath := flag.String("canaries", env("CANARY_CONFIG", "config/canaries.json"), "reviewed public canary identity map")
 	registryMetadataPath := flag.String("registry-api-metadata", env("REGISTRY_API_METADATA", "/opt/datapan-health/config/registry/api-metadata.v1.json"), "pinned Registry API purpose and inventory metadata")
 	registryMetadataPinPath := flag.String("registry-api-metadata-pin", env("REGISTRY_API_METADATA_PIN", "/opt/datapan-health/config/registry/api-metadata-source-pin.v1.json"), "pinned Registry API metadata source and artifact identity")
@@ -45,6 +55,24 @@ func main() {
 	readConcurrent := flag.Int("read-concurrent", envInt("PUBLIC_STATUS_READ_CONCURRENT", 16), "maximum concurrent reads")
 	doctor := flag.Bool("doctor", false, "print value-free service/dependency readiness report and exit")
 	flag.Parse()
+
+	if *probeServicesOnce {
+		src, probeErr := health.NewLiveOwnedServiceStatusSource(health.OwnedServiceProbeConfig{
+			DatasetAPIBaseURL:   *datasetAPIURL,
+			WebAtlasURL:         *webAtlasURL,
+			RegistryManifestURL: *registryManifestURL,
+			HealthPublicURL:     *healthPublicURL,
+			HealthBuildRevision: *healthBuildRevFlag,
+		}, nil)
+		if probeErr != nil {
+			fatalAt(startupStagePublicHandler)
+		}
+		_, report, err := src.ProbeReport(context.Background())
+		if err != nil || json.NewEncoder(os.Stdout).Encode(report) != nil {
+			fatalAt(startupStagePublicHandler)
+		}
+		return
+	}
 
 	canaries, err := health.LoadCanaryConfig(*canaryPath)
 	if err != nil {
@@ -155,6 +183,20 @@ func main() {
 	if strings.TrimSpace(*pipelineFreshnessStatePath) != "" {
 		handler.WithPipelineFreshnessSource(health.NewFilePipelineFreshnessSource(*pipelineFreshnessStatePath))
 	}
+	if *probeOwnedServices {
+		ownedSrc, ownedErr := health.NewLiveOwnedServiceStatusSource(health.OwnedServiceProbeConfig{
+			DatasetAPIBaseURL:   *datasetAPIURL,
+			WebAtlasURL:         *webAtlasURL,
+			RegistryManifestURL: *registryManifestURL,
+			HealthPublicURL:     *healthPublicURL,
+			HealthBuildRevision: *healthBuildRevFlag,
+			HealthReadiness:     cachedReadiness,
+		}, nil)
+		if ownedErr != nil {
+			fatalAt(startupStagePublicHandler)
+		}
+		handler.WithServiceStatusSource(ownedSrc)
+	}
 
 	guard, err := health.NewPublicReadGuard(handler, health.PublicReadLimits{RequestsPerSecond: *readRate, Burst: *readBurst, MaxConcurrent: *readConcurrent})
 	if err != nil {
@@ -228,6 +270,14 @@ func envInt(key string, fallback int) int {
 		fatalAt(startupStageConfiguration)
 	}
 	return value
+}
+
+func envBool(key string, fallback bool) bool {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if raw == "" {
+		return fallback
+	}
+	return raw == "1" || raw == "true" || raw == "yes"
 }
 
 func envDuration(key string, fallback time.Duration) time.Duration {
