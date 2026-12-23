@@ -7,13 +7,22 @@ set -euo pipefail
 # zero legacy verdict words, status state separation (completed != approval),
 # base-commit policy enforcement, strict JSON schema/independence checks,
 # persistent blocking findings, malformed supersession, active CHANGES_REQUESTED,
-# >150KB payloads, and head-pinned merge.
+# >150KB payloads, strict Gira contract parity, and mocked-gh live verification.
 
-SCRIPT="$(cd "$(dirname "$0")" && pwd)/request-astra-review.sh"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -x "$ROOT_DIR/.venv/bin/python3" ]; then
+  export PATH="$ROOT_DIR/.venv/bin:$PATH"
+fi
+SCRIPT="$ROOT_DIR/scripts/request-astra-review.sh"
 PASS=0
 FAIL=0
+SKIP=0
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+ISO_DIR="$TMP_DIR/isolated-clone"
+git clone -q --no-local "$ROOT_DIR" "$ISO_DIR"
+ISO_REAL="$(cd "$ISO_DIR" && pwd -P)"
+REQ_HEAD="$(git -C "$ISO_DIR" rev-parse HEAD)"
 
 HEAD_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 HEAD_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -21,7 +30,6 @@ BASE_A="1111111111111111111111111111111111111111"
 BASE_B="2222222222222222222222222222222222222222"
 TS_1="2026-12-23T09:00:00Z"
 TS_2="2026-12-23T09:10:00Z"
-TS_3="2026-12-23T09:20:00Z"
 
 POLICY_FILE="$TMP_DIR/policy.json"
 cat <<'EOF' > "$POLICY_FILE"
@@ -53,19 +61,119 @@ cat <<'EOF' > "$DISABLED_POLICY"
 }
 EOF
 
-# Shared spy gira binary
+# Shared spy gira/gh binaries and request launch fixtures
 SPY_BIN="$TMP_DIR/spy-bin"
 SPY_LOG="$TMP_DIR/gira-calls.log"
+REQ_GH_LOG="$TMP_DIR/request-gh-calls.log"
+REQ_GH_PR_JSON="$TMP_DIR/req-pr.json"
+REQ_GIRA_DRYRUN_JSON="$TMP_DIR/req-dryrun.json"
+DRYRUN_RENDER="$TMP_DIR/render-dryrun.py"
+export SPY_LOG REQ_GH_LOG REQ_GH_PR_JSON REQ_GIRA_DRYRUN_JSON DRYRUN_RENDER
+cat <<'PY' > "$DRYRUN_RENDER"
+import json, sys
+path, *args = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    raw = f.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    sys.stdout.write(raw)
+    sys.exit(0)
+manifest = data.get("manifest") if isinstance(data, dict) else None
+# The default fixture leaves run_id as a sentinel and echoes the requested --id,
+# matching an actual Gira dry-run manifest. A test that intentionally supplies a
+# different run_id overrides the sentinel and is preserved for mismatch checking.
+if isinstance(manifest, dict) and manifest.get("run_id") == "reviewer-run-fixture":
+    for i, arg in enumerate(args):
+        if arg == "--id" and i + 1 < len(args):
+            manifest["run_id"] = args[i + 1]
+            break
+json.dump(data, sys.stdout)
+PY
 mkdir -p "$SPY_BIN"
-cat <<EOF > "$SPY_BIN/gira"
+cat <<'EOF' > "$SPY_BIN/gira"
 #!/usr/bin/env bash
-echo "\$*" >> "$SPY_LOG"
+echo "$*" >> "$SPY_LOG"
+if [[ "$*" == *"--dry-run"* ]]; then
+  python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
+  exit 0
+fi
 exit 0
 EOF
-chmod +x "$SPY_BIN/gira"
+cat <<'EOF' > "$SPY_BIN/gh"
+#!/usr/bin/env bash
+echo "$*" >> "${REQ_GH_LOG:?}"
+if [[ "$1" == "pr" && "$2" == "view" ]]; then
+  cat "${REQ_GH_PR_JSON:?}"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$SPY_BIN/gira" "$SPY_BIN/gh"
+
+python3 - "$REQ_GH_PR_JSON" "$REQ_GIRA_DRYRUN_JSON" "$REQ_HEAD" "$BASE_A" "$ISO_REAL" <<'PY'
+import json, sys
+pr_path, dry_path, head, base, workdir = sys.argv[1:6]
+with open(pr_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "number": 191,
+        "headRefOid": head,
+        "baseRefOid": base,
+        "baseRefName": "main",
+        "headRefName": "issue-190",
+        "state": "OPEN",
+    }, f)
+with open(dry_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "schema_version": "gira-run-start-report/v1",
+        "dry_run": True,
+        "exec": False,
+        "manifest": {
+            "schema_version": "gira-run/v1",
+            "run_id": "reviewer-run-fixture",
+            "repo": "StatPan/test",
+            "ticket": 190,
+            "role": "reviewer",
+            "profile": "default",
+            "executor": "codex",
+            "status": "dry-run",
+            "started_at": "2026-12-23T09:00:00Z",
+            "work_dir": workdir,
+            "pull_request": 191,
+            "head_sha": head,
+            "base_ref": "main",
+            "base_sha": base,
+        },
+    }, f)
+PY
+
+make_manifest_variant() {
+  python3 - "$REQ_GIRA_DRYRUN_JSON" "$1" "$2" "$3" <<'PY'
+import json, sys
+src, out, field, value_json = sys.argv[1:5]
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+data["manifest"][field] = json.loads(value_json)
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+PY
+}
+
+make_pr_variant() {
+  python3 - "$REQ_GH_PR_JSON" "$1" "$2" "$3" <<'PY'
+import json, sys
+src, out, field, value_json = sys.argv[1:5]
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+data[field] = json.loads(value_json)
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+PY
+}
 
 reset_spy() {
   : > "$SPY_LOG"
+  : > "$REQ_GH_LOG"
 }
 
 spy_count() {
@@ -84,6 +192,11 @@ record_pass() {
 record_fail() {
   echo "[FAIL] $1"
   FAIL=$((FAIL + 1))
+}
+
+record_skip() {
+  echo "[SKIP] $1"
+  SKIP=$((SKIP + 1))
 }
 
 check_no_verdict_words() {
@@ -139,7 +252,9 @@ expect_exit_stdout() {
   fi
 }
 
-# Helper to emit a valid receipt JSON wrapped in marker
+# Helper to emit a valid Gira receipt JSON wrapped in the marker. Health adds
+# no nonstandard receipt fields; per-criterion observation evidence is a separate
+# QA requirement linked through inspectable https evidence_refs.
 make_receipt_body() {
   python3 - "$@" <<'PY'
 import json, sys
@@ -158,27 +273,13 @@ receipt = {
     "independent": True,
     "evidence_refs": ["https://github.com/StatPan/test/pull/191"],
     "findings": [],
-    "limitations": ["No runtime deployment check performed."],
-    "acceptance_checks": [
-        {
-            "criterion": "PR review receipt satisfies contract",
-            "command_or_input": "bash scripts/test-request-astra-review.sh",
-            "observed_output": "SUMMARY: PASS=91 FAIL=0",
-            "met": True,
-            "environment": "live",
-        }
-    ],
-    "falsification": {
-        "expected_if_wrong": "Negative fixture or unmet acceptance criterion exits 0",
-        "observed": "All negative fixtures exited non-zero as specified",
-    },
-    "code_notes": ["Code structure reviewed separately; not used as GO basis."],
+    "limitations": ["Per-criterion observation QA evidence is recorded separately on the PR and linked in evidence_refs."],
 }
-for k, v in overrides.items():
-    if v == "__DELETE__":
-        receipt.pop(k, None)
+for key, value in overrides.items():
+    if value == "__DELETE__":
+        receipt.pop(key, None)
     else:
-        receipt[k] = v
+        receipt[key] = value
 print("<!-- gira:independent-review/v1 -->\n" + json.dumps(receipt, indent=2), end="")
 PY
 }
@@ -228,38 +329,93 @@ expect_exit_and_no_send "help usage" 2 "$SCRIPT" --help
 # 2. request usage errors -> exit 2, zero calls, zero verdict words combined
 # =====================================================================
 expect_exit_and_no_send "request missing args" 2 "$SCRIPT" request
-expect_exit_and_no_send "request flag consuming --dry-run" 2 "$SCRIPT" request --pr 191 --head "$HEAD_A" --scope "s" --acceptance --dry-run
-expect_exit_and_no_send "request flag consuming --scope" 2 "$SCRIPT" request --pr --scope "s" --acceptance "a" --head "$HEAD_A"
-expect_exit_and_no_send "request whitespace-only scope" 2 "$SCRIPT" request --pr 191 --head "$HEAD_A" --scope "   " --acceptance "a"
-expect_exit_and_no_send "request newline-only acceptance" 2 "$SCRIPT" request --pr 191 --head "$HEAD_A" --scope "s" --acceptance $'\n\t \n'
+expect_exit_and_no_send "request flag consuming --dry-run" 2 "$SCRIPT" request --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance --dry-run
+expect_exit_and_no_send "request flag consuming --scope" 2 "$SCRIPT" request --pr --scope "s" --acceptance "a" --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD"
+expect_exit_and_no_send "request whitespace-only scope" 2 "$SCRIPT" request --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "   " --acceptance "a"
+expect_exit_and_no_send "request newline-only acceptance" 2 "$SCRIPT" request --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance $'\n\t \n'
 expect_exit_and_no_send "request mix flag and positional" 2 "$SCRIPT" request --pr 191 "p" "s" "a"
-expect_exit_and_no_send "request invalid head sha" 2 "$SCRIPT" request --pr 191 --head "short-sha" --scope "s" --acceptance "a"
-expect_exit_and_no_send "request whitespace positional PR" 2 "$SCRIPT" request "   " "s" "a"
-expect_exit_and_no_send "request tab positional PR" 2 "$SCRIPT" request $'\t' "s" "a"
-expect_exit_and_no_send "request newline positional PR" 2 "$SCRIPT" request $'\n' "s" "a"
-expect_exit_and_no_send "request empty positional PR" 2 "$SCRIPT" request "" "s" "a"
-expect_exit_and_no_send "request branch PR without --ticket" 2 "$SCRIPT" request --repo StatPan/test --pr feature/branch --head "$HEAD_A" --scope "s" --acceptance "a"
-expect_exit_and_no_send "request invalid --repo space" 2 "$SCRIPT" request --repo "bad repo" --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
-expect_exit_and_no_send "request invalid --pr with verdict word" 2 "$SCRIPT" request --pr "확인됨" --head "$HEAD_A" --scope "s" --acceptance "a"
-expect_exit_and_no_send "request invalid --request-id space" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --head "$HEAD_A" --request-id "bad id" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request invalid head sha" 2 "$SCRIPT" request --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "short-sha" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request whitespace positional PR" 2 "$SCRIPT" request "   " "s" "a" --ticket 190 --workdir "$ISO_DIR"
+expect_exit_and_no_send "request tab positional PR" 2 "$SCRIPT" request $'\t' "s" "a" --ticket 190 --workdir "$ISO_DIR"
+expect_exit_and_no_send "request newline positional PR" 2 "$SCRIPT" request $'\n' "s" "a" --ticket 190 --workdir "$ISO_DIR"
+expect_exit_and_no_send "request empty positional PR" 2 "$SCRIPT" request "" "s" "a" --ticket 190 --workdir "$ISO_DIR"
+expect_exit_and_no_send "request branch PR without --ticket" 2 "$SCRIPT" request --repo StatPan/test --pr feature/branch --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request numeric PR without --ticket (no same-number fallback)" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request invalid --ticket" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket nope --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request missing --workdir" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request workdir original worktree rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request workdir inside original rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR/scripts" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request workdir containing original rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$(dirname "$ROOT_DIR")" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request workdir clone subdirectory rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR/scripts" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+touch "$ISO_DIR/dirty-untracked.tmp"
+expect_exit_and_no_send "request dirty clone rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+rm -f "$ISO_DIR/dirty-untracked.tmp"
+
+# Shallow clones and clones borrowing objects through alternates are rejected.
+SHALLOW_DIR="$TMP_DIR/shallow-clone"
+git clone -q --depth 1 "file://$ROOT_DIR" "$SHALLOW_DIR"
+if [ "$(git -C "$SHALLOW_DIR" rev-parse --is-shallow-repository)" = "true" ]; then
+  expect_exit_and_no_send "request shallow clone rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$SHALLOW_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+else
+  record_fail "test setup could not create shallow clone"
+fi
+
+ALT_CLONE="$TMP_DIR/alternates-clone"
+git clone -q --no-local "$ROOT_DIR" "$ALT_CLONE"
+mkdir -p "$ALT_CLONE/.git/objects/info"
+printf '%s\n' "$ISO_DIR/.git/objects" > "$ALT_CLONE/.git/objects/info/alternates"
+expect_exit_and_no_send "request clone with object alternates rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ALT_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+
+# A failing cleanliness inspection must fail closed, never look like a clean clone.
+REAL_GIT="$(command -v git)"
+BAD_STATUS_BIN="$TMP_DIR/bad-status-bin"
+mkdir -p "$BAD_STATUS_BIN"
+cat <<EOF > "$BAD_STATUS_BIN/git"
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "status" ]; then
+    echo "mock git status failure" >&2
+    exit 42
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$BAD_STATUS_BIN/git"
+reset_spy
+run_capture env PATH="$BAD_STATUS_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] \
+  && printf '%s' "$LAST_ERR" | grep -q "could not inspect clone cleanliness"; then
+  record_pass "request git status error fails closed before gira"
+else
+  record_fail "request git status error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request git status error combined stdout+stderr" "$LAST_BOTH"
+
+expect_exit_and_no_send "request --dry-run original workdir rejected" 2 "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request positional requires explicit --ticket" 2 "$SCRIPT" request 191 "s" "a" --workdir "$ISO_DIR"
+expect_exit_and_no_send "request positional requires --workdir" 2 "$SCRIPT" request 191 "s" "a" --ticket 190
+expect_exit_and_no_send "request invalid --repo space" 2 "$SCRIPT" request --repo "bad repo" --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request invalid --pr with verdict word" 2 "$SCRIPT" request --pr "확인됨" --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request invalid --request-id space" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --request-id "bad id" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request -- hyphen pr" 2 "$SCRIPT" request -- -pr s a
 expect_exit_and_no_send "request -- hyphen scope" 2 "$SCRIPT" request -- 191 -s a
 expect_exit_and_no_send "request -- hyphen acceptance" 2 "$SCRIPT" request -- 191 s -a
-expect_exit_and_no_send "request duplicate whitespace --pr then valid --pr" 2 "$SCRIPT" request --repo StatPan/test --pr "   " --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
-expect_exit_and_no_send "request duplicate --pr" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --pr 192 --head "$HEAD_A" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request duplicate whitespace --pr then valid --pr" 2 "$SCRIPT" request --repo StatPan/test --pr "   " --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request duplicate --pr" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --pr 192 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 
 # =====================================================================
-# 3. request --dry-run, success, missing gira, failure normalization
+# 3. request --dry-run, success, missing binaries, failures, mismatches
 # =====================================================================
 reset_spy
-run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 if [ "$LAST_RC" -eq 0 ] \
   && [ "$(spy_count)" -eq 0 ] \
+  && [ ! -s "$REQ_GH_LOG" ] \
   && [ "$(printf '%s\n' "$LAST_OUT" | wc -l | tr -d ' ')" -eq 1 ] \
-  && printf '%s' "$LAST_OUT" | grep -qE "^DRY_RUN request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${HEAD_A}$"; then
-  record_pass "request --dry-run single-line format and zero sends"
+  && printf '%s' "$LAST_OUT" | grep -qE "^DRY_RUN request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request --dry-run single-line format, zero sends, zero gh calls"
 else
-  record_fail "request --dry-run mismatch rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+  record_fail "request --dry-run mismatch rc=$LAST_RC calls=$(spy_count) gh=$(cat "$REQ_GH_LOG") out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request --dry-run combined stdout+stderr" "$LAST_BOTH"
 
@@ -268,44 +424,226 @@ mkdir -p "$EMPTY_BIN"
 for cmd in bash python3 git tr; do
   ln -s "$(command -v "$cmd")" "$EMPTY_BIN/$cmd"
 done
-run_capture env PATH="$EMPTY_BIN" "$SCRIPT" request --repo StatPan/test --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
+run_capture env PATH="$EMPTY_BIN" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 [ "$LAST_RC" -eq 1 ] && record_pass "request missing gira returns 1" || record_fail "request missing gira want=1 got=$LAST_RC"
 check_no_verdict_words "request missing gira combined stdout+stderr" "$LAST_BOTH"
 
+NO_GH_REQ_BIN="$TMP_DIR/no-gh-req-bin"
+mkdir -p "$NO_GH_REQ_BIN"
+for cmd in bash python3 git tr mktemp rm; do
+  ln -sf "$(command -v "$cmd")" "$NO_GH_REQ_BIN/$cmd"
+done
+ln -sf "$SPY_BIN/gira" "$NO_GH_REQ_BIN/gira"
 reset_spy
-run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --head "$HEAD_A" --scope "s" --acceptance "a"
+run_capture env PATH="$NO_GH_REQ_BIN" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && printf '%s' "$LAST_ERR" | grep -q "gh CLI not found"; then
+  record_pass "request missing gh fails closed before gira launch"
+else
+  record_fail "request missing gh rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request missing gh combined stdout+stderr" "$LAST_BOTH"
+
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 OUT1="$LAST_OUT"; BOTH1="$LAST_BOTH"; RC1="$LAST_RC"
 RID1="$(printf '%s' "$OUT1" | sed -n 's/.*request_id=\([^ ]*\).*/\1/p')"
-run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --head "$HEAD_A" --scope "s" --acceptance "a"
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 OUT2="$LAST_OUT"; BOTH2="$LAST_BOTH"; RC2="$LAST_RC"
 RID2="$(printf '%s' "$OUT2" | sed -n 's/.*request_id=\([^ ]*\).*/\1/p')"
-if [ "$RC1" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
-  && grep -q -- "run start 190 --repo StatPan/test --role reviewer" "$SPY_LOG" \
-  && printf '%s' "$OUT1" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${HEAD_A}$" \
+mapfile -t REQUEST_CALLS < "$SPY_LOG"
+if [ "$RC1" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "${#REQUEST_CALLS[@]}" -eq 4 ] \
+  && [[ "${REQUEST_CALLS[0]}" == *"run start 190 --repo StatPan/test --role reviewer"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"--workdir ${ISO_REAL}"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"--dry-run --json"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"docs/finish-review-policy.md"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"evidence_refs"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"do NOT post GitHub PR reviews/comments"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"gira run receipt"* ]] \
+  && [[ "${REQUEST_CALLS[1]}" == *"run start 190 --repo StatPan/test --role reviewer"* ]] \
+  && [[ "${REQUEST_CALLS[1]}" == *"--apply --exec --json"* ]] \
+  && [[ "${REQUEST_CALLS[2]}" == *"--dry-run --json"* ]] \
+  && [[ "${REQUEST_CALLS[3]}" == *"--apply --exec --json"* ]] \
+  && ! grep -q -- "run start 191" "$SPY_LOG" \
+  && grep -q "pr view 191 --repo StatPan/test --json number,headRefOid,baseRefOid,baseRefName,headRefName,state" "$REQ_GH_LOG" \
+  && printf '%s' "$OUT1" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$" \
   && [ -n "$RID1" ] && [ -n "$RID2" ] && [ "$RID1" != "$RID2" ]; then
-  record_pass "request mock gira success, role=reviewer, call count=2, unique request_id"
+  record_pass "request mock gira dry-run manifest validation, then apply, explicit ticket 190, clean isolated clone head, unique request_id"
 else
-  record_fail "request mock gira failed rc1=$RC1 rc2=$RC2 calls=$(spy_count) rid1=$RID1 rid2=$RID2 out1=$OUT1"
+  record_fail "request mock gira failed rc1=$RC1 rc2=$RC2 calls=${#REQUEST_CALLS[@]} rid1=$RID1 rid2=$RID2 out1=$OUT1 log=$(cat "$SPY_LOG") gh=$(cat "$REQ_GH_LOG")"
 fi
 check_no_verdict_words "request live run 1 combined stdout+stderr" "$BOTH1"
 check_no_verdict_words "request live run 2 combined stdout+stderr" "$BOTH2"
 
+# Inherited Git environment cannot redirect worktree/object/store/config resolution.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" \
+  GIT_DIR="$TMP_DIR/no-git-dir" \
+  GIT_WORK_TREE="$TMP_DIR/no-work-tree" \
+  GIT_INDEX_FILE="$TMP_DIR/no-index" \
+  GIT_COMMON_DIR="$TMP_DIR/no-common" \
+  GIT_OBJECT_DIRECTORY="$TMP_DIR/no-objects" \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$TMP_DIR/no-alternates" \
+  GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=core.worktree \
+  GIT_CONFIG_VALUE_0="$TMP_DIR/no-config-worktree" \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request ignores inherited Git environment redirects"
+else
+  record_fail "request inherited Git environment rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request inherited Git environment combined stdout+stderr" "$LAST_BOTH"
+
+# Branch form resolves via gh pr view and still validates manifest PR/head/base.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr feature/branch --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && grep -q "pr view feature/branch --repo StatPan/test --json number,headRefOid,baseRefOid,baseRefName,headRefName,state" "$REQ_GH_LOG" \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=feature/branch head=${REQ_HEAD}$"; then
+  record_pass "request resolves branch via gh pr view and validates against resolved PR"
+else
+  record_fail "request branch resolution failed rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR gh=$(cat "$REQ_GH_LOG")"
+fi
+check_no_verdict_words "request branch resolution combined stdout+stderr" "$LAST_BOTH"
+
+# Omitted --head uses the resolved remote PR head and still validates exact clone HEAD.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request omitted --head resolves remote PR head and validates manifest"
+else
+  record_fail "request omitted --head failed rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request omitted --head combined stdout+stderr" "$LAST_BOTH"
+
+# Remote/head mismatches fail closed with zero gira calls.
+ALT_PR_HEAD="$TMP_DIR/req-pr-other-head.json"
+make_pr_variant "$ALT_PR_HEAD" headRefOid "\"${HEAD_B}\""
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GH_PR_JSON="$ALT_PR_HEAD" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && printf '%s' "$LAST_ERR" | grep -q -- "--head does not match remote PR head"; then
+  record_pass "request rejects --head mismatch with remote PR before gira"
+else
+  record_fail "request remote head mismatch rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request remote head mismatch combined stdout+stderr" "$LAST_BOTH"
+
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GH_PR_JSON="$ALT_PR_HEAD" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$HEAD_B" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && printf '%s' "$LAST_ERR" | grep -q -- "--workdir HEAD does not match remote PR head"; then
+  record_pass "request rejects clone HEAD mismatch with remote PR before gira"
+else
+  record_fail "request clone head mismatch rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clone head mismatch combined stdout+stderr" "$LAST_BOTH"
+
+ALT_PR_NUMBER="$TMP_DIR/req-pr-other-number.json"
+make_pr_variant "$ALT_PR_NUMBER" number '192'
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GH_PR_JSON="$ALT_PR_NUMBER" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && printf '%s' "$LAST_ERR" | grep -q "resolved PR #192 for requested PR #191"; then
+  record_pass "request rejects gh pr view PR number mismatch before gira"
+else
+  record_fail "request PR number mismatch rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request PR number mismatch combined stdout+stderr" "$LAST_BOTH"
+
+expect_manifest_mismatch() {
+  local name="$1"
+  local field="$2"
+  local value_json="$3"
+  local expected="$4"
+  local variant="$TMP_DIR/dry-${name}.json"
+  make_manifest_variant "$variant" "$field" "$value_json"
+  reset_spy
+  run_capture env PATH="$SPY_BIN:$PATH" REQ_GIRA_DRYRUN_JSON="$variant" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 1 ] \
+    && grep -q -- "--dry-run --json" "$SPY_LOG" \
+    && ! grep -q -- "--apply" "$SPY_LOG" \
+    && printf '%s' "$LAST_ERR" | grep -q "$expected"; then
+    record_pass "request manifest mismatch ${name} fails closed before apply"
+  else
+    record_fail "request manifest mismatch ${name} rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG")"
+  fi
+  check_no_verdict_words "request manifest mismatch ${name} combined stdout+stderr" "$LAST_BOTH"
+}
+
+expect_manifest_mismatch repo repo '"StatPan/other"' repo_mismatch
+expect_manifest_mismatch ticket ticket '191' ticket_mismatch
+expect_manifest_mismatch role role '"implementer"' role_mismatch
+expect_manifest_mismatch pull_request pull_request '192' pull_request_mismatch
+expect_manifest_mismatch head_sha head_sha "\"${HEAD_B}\"" head_sha_mismatch
+expect_manifest_mismatch base_sha base_sha "\"${BASE_B}\"" base_sha_mismatch
+expect_manifest_mismatch base_ref base_ref '"develop"' base_ref_mismatch
+expect_manifest_mismatch run_id run_id '"reviewer-run-fixture-other"' run_id_mismatch
+expect_manifest_mismatch work_dir work_dir '"/tmp/not-the-isolated-clone"' work_dir_mismatch
+ISO_LINK="$TMP_DIR/isolated-link"
+ln -s "$ISO_DIR" "$ISO_LINK"
+ISO_LINK_JSON="$(printf '"%s"' "$ISO_LINK")"
+expect_manifest_mismatch work_dir_symlink work_dir "$ISO_LINK_JSON" work_dir_mismatch
+
+BAD_DRYRUN_JSON="$TMP_DIR/dry-bad.json"
+printf '{not-json' > "$BAD_DRYRUN_JSON"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GIRA_DRYRUN_JSON="$BAD_DRYRUN_JSON" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 1 ] && ! grep -q -- "--apply" "$SPY_LOG" && printf '%s' "$LAST_ERR" | grep -q "invalid_json"; then
+  record_pass "request malformed dry-run JSON fails closed before apply"
+else
+  record_fail "request malformed dry-run JSON rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request malformed dry-run combined stdout+stderr" "$LAST_BOTH"
+
 FAIL_BIN="$TMP_DIR/fail-bin"
+FAIL_LOG="$TMP_DIR/fail-calls.log"
 mkdir -p "$FAIL_BIN"
-cat <<'EOF' > "$FAIL_BIN/gira"
+cat <<EOF > "$FAIL_BIN/gira"
 #!/usr/bin/env bash
+echo "\$*" >> "$FAIL_LOG"
 echo "확인됨 확인 안 됨 관측 불가"
 echo "mock runner failure 확인됨 확인 안 됨 관측 불가" >&2
 exit 42
 EOF
 chmod +x "$FAIL_BIN/gira"
-run_capture env PATH="$FAIL_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_ERR" | grep -q "internal_code=42"; then
-  record_pass "request gira failure normalized to exit 1 with internal_code=42"
+: > "$FAIL_LOG"
+reset_spy
+run_capture env PATH="$FAIL_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_ERR" | grep -q "internal_code=42" \
+  && [ "$(wc -l < "$FAIL_LOG" | tr -d ' ')" -eq 1 ] \
+  && grep -q -- "--dry-run --json" "$FAIL_LOG" && ! grep -q -- "--apply" "$FAIL_LOG"; then
+  record_pass "request dry-run gira failure stops before apply with normalized exit 1 internal_code=42"
 else
-  record_fail "request gira failure failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+  record_fail "request dry-run gira failure failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR calls=$(cat "$FAIL_LOG")"
 fi
-check_no_verdict_words "request gira failure combined stdout+stderr" "$LAST_BOTH"
+check_no_verdict_words "request dry-run failure combined stdout+stderr" "$LAST_BOTH"
+
+APPLY_FAIL_BIN="$TMP_DIR/apply-fail-bin"
+APPLY_FAIL_LOG="$TMP_DIR/apply-fail-calls.log"
+mkdir -p "$APPLY_FAIL_BIN"
+cat <<EOF > "$APPLY_FAIL_BIN/gira"
+#!/usr/bin/env bash
+echo "\$*" >> "$APPLY_FAIL_LOG"
+if [[ "\$*" == *"--dry-run"* ]]; then
+  python3 "\${DRYRUN_RENDER:?}" "\${REQ_GIRA_DRYRUN_JSON:?}" "\$@"
+  exit 0
+fi
+echo "확인됨 확인 안 됨 관측 불가"
+echo "mock apply failure 확인됨 확인 안 됨 관측 불가" >&2
+exit 43
+EOF
+chmod +x "$APPLY_FAIL_BIN/gira"
+: > "$APPLY_FAIL_LOG"
+reset_spy
+run_capture env PATH="$APPLY_FAIL_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_ERR" | grep -q "internal_code=43" \
+  && [ "$(wc -l < "$APPLY_FAIL_LOG" | tr -d ' ')" -eq 2 ] \
+  && grep -q -- "--dry-run --json" "$APPLY_FAIL_LOG" && grep -q -- "--apply --exec --json" "$APPLY_FAIL_LOG"; then
+  record_pass "request apply gira failure after validated dry-run returns 1 internal_code=43"
+else
+  record_fail "request apply gira failure failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR calls=$(cat "$APPLY_FAIL_LOG")"
+fi
+check_no_verdict_words "request apply failure combined stdout+stderr" "$LAST_BOTH"
 
 # =====================================================================
 # 4. status subcommand state separation (completed != approval)
@@ -340,7 +678,7 @@ expect_exit_stdout "status missing -> UNOBSERVABLE" 1 "^STATE=UNOBSERVABLE run_i
   env PATH="$GIRA_ST_BIN:$PATH" "$SCRIPT" status --run-id run-missing
 
 # =====================================================================
-# 5. verify usage errors -> exit 2
+# 5. verify usage errors + no file/test-mode bypass -> exit 2
 # =====================================================================
 run_capture "$SCRIPT" verify --help
 [ "$LAST_RC" -eq 2 ] && record_pass "verify --help -> exit 2" || record_fail "verify --help rc=$LAST_RC"
@@ -354,161 +692,323 @@ run_capture "$SCRIPT" verify --pr 191 --head "short"
 run_capture "$SCRIPT" verify --pr 191 --base-sha "short"
 [ "$LAST_RC" -eq 2 ] && record_pass "verify invalid --base-sha -> exit 2" || record_fail "verify invalid --base-sha rc=$LAST_RC"
 run_capture "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/nonexistent.json" --policy-file "$POLICY_FILE"
-[ "$LAST_RC" -eq 2 ] && record_pass "verify fixture flags rejected without REVIEW_GATE_ALLOW_TEST_FIXTURES=1 -> exit 2" || record_fail "verify fixture isolation rc=$LAST_RC err=$LAST_ERR"
+[ "$LAST_RC" -eq 2 ] && record_pass "verify rejects removed --reviews-file/--policy-file bypass -> exit 2" || record_fail "verify removed fixture flags rc=$LAST_RC err=$LAST_ERR"
+run_capture env REVIEW_GATE_ALLOW_TEST_FIXTURES=1 "$SCRIPT" verify --pr 191 --reviews-file "$TMP_DIR/nonexistent.json"
+[ "$LAST_RC" -eq 2 ] && record_pass "verify rejects fixture env bypass -> exit 2" || record_fail "verify fixture env bypass rc=$LAST_RC err=$LAST_ERR"
 
 # =====================================================================
-# 6. verify receipt semantics (offline fixtures — isolated via env var)
+# 6. verify Gira receipt contract semantics via mocked `gh` PATH only
 # =====================================================================
-export REVIEW_GATE_ALLOW_TEST_FIXTURES=1
+GH_MOCK_BIN="$TMP_DIR/gh-mock-bin"
+GH_MOCK_STATE="$TMP_DIR/gh-mock-state"
+GH_MOCK_LOG="$TMP_DIR/gh-mock.log"
+mkdir -p "$GH_MOCK_BIN" "$GH_MOCK_STATE"
+cat <<'EOF' > "$GH_MOCK_BIN/gh"
+#!/usr/bin/env bash
+set -euo pipefail
+state="${GH_MOCK_STATE:?}"
+printf '%s\n' "$*" >> "${GH_MOCK_LOG:-$state/calls.log}"
+args="$*"
+if [[ "$args" == "issue view "* ]]; then
+  echo '{"number":190,"title":"t","body":"Closes #190"}'
+  exit 0
+fi
+if [[ "$args" == "repo view "* ]]; then
+  echo '{"nameWithOwner":"StatPan/test","viewerPermission":"ADMIN","defaultBranchRef":{"name":"main"}}'
+  exit 0
+fi
+if [[ "$args" == *"/issues/190/timeline"* ]]; then
+  cat "$state/timeline.json"
+  exit 0
+fi
+if [[ "$args" == *"/issues/190"* && "$args" != *"/timeline"* ]]; then
+  echo '{"number":190,"title":"t","body":"Closes #190","state":"open"}'
+  exit 0
+fi
+if [[ "$args" == *"/contents/.gira/config.yaml"* || "$args" == *"/contents/.gira/config.toml"* ]]; then
+  if [ -f "$state/config_missing" ]; then
+    echo "HTTP 404: Not Found" >&2
+    exit 1
+  fi
+  cat "$state/config_response.json"
+  exit 0
+fi
+if [[ "$args" == *"/contents/config/independent-review-gate.v1.json"* ]]; then
+  if [ -f "$state/policy_missing" ]; then
+    echo "HTTP 404: Not Found" >&2
+    exit 1
+  fi
+  cat "$state/policy_response.json"
+  exit 0
+fi
+if [[ "$args" == *"/git/ref/heads/"* ]]; then
+  cat "$state/base_tip.txt"
+  exit 0
+fi
+if [[ "$args" == *"/pulls/"*"/reviews"* ]]; then
+  if [[ "$args" == *"--slurp"* ]]; then
+    python3 - "$state/reviews.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+print(json.dumps([data]), end="")
+PY
+  else
+    cat "$state/reviews.json"
+  fi
+  exit 0
+fi
+if [[ "$args" == *"/branches/"*"/protection"* || "$args" == *"/rules/branches/"* ]]; then
+  exit 1
+fi
+if [[ "$args" == *"/commits/"*"/check-runs"* ]]; then
+  echo '[{"total_count":0,"check_runs":[]}]'
+  exit 0
+fi
+if [[ "$args" == *"/commits/"*"/status"* ]]; then
+  echo '[{"statuses":[]}]'
+  exit 0
+fi
+if [[ "$args" == *"/pulls/"* ]]; then
+  cat "$state/pr.json"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$GH_MOCK_BIN/gh"
+
+gh_mock_state() {
+  local reviews_file="$1"
+  local policy_file="${2:-$POLICY_FILE}"
+  local base_tip="${3:-$BASE_A}"
+  local head_sha="${4:-$HEAD_A}"
+  local base_sha="${5:-$BASE_A}"
+  local base_ref="${6:-main}"
+  local config_mode="${7:-present}"
+  cp "$reviews_file" "$GH_MOCK_STATE/reviews.json"
+  printf '%s\n' "$base_tip" > "$GH_MOCK_STATE/base_tip.txt"
+  printf '{"number":191,"title":"t","body":"Closes #190","state":"open","html_url":"https://github.com/StatPan/test/pull/191","user":{"login":"StatPan"},"draft":false,"merged_at":null,"merge_commit_sha":"","mergeable_state":"clean","head":{"ref":"issue-190","sha":"%s"},"base":{"ref":"%s","sha":"%s"}}\n' "$head_sha" "$base_ref" "$base_sha" > "$GH_MOCK_STATE/pr.json"
+  cat > "$GH_MOCK_STATE/timeline.json" <<'EOF'
+[{"event":"cross-referenced","source":{"issue":{"number":191,"pull_request":{"url":"https://api.github.com/repos/StatPan/test/pulls/191","html_url":"https://github.com/StatPan/test/pull/191"}}}}]
+EOF
+  sed 's#^repo: .*#repo: StatPan/test#' "$ROOT_DIR/.gira/config.yaml" > "$GH_MOCK_STATE/base_config.yaml"
+  rm -f "$GH_MOCK_STATE/policy_missing" "$GH_MOCK_STATE/policy_response.json" "$GH_MOCK_STATE/config_missing" "$GH_MOCK_STATE/config_response.json"
+  if [ "$config_mode" = "__MISSING__" ]; then
+    : > "$GH_MOCK_STATE/config_missing"
+  else
+    python3 - "$GH_MOCK_STATE/base_config.yaml" ".gira/config.yaml" "$GH_MOCK_STATE/config_response.json" <<'PY'
+import base64, json, sys
+raw = open(sys.argv[1], "rb").read()
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    json.dump({"type": "file", "path": sys.argv[2], "encoding": "base64", "content": base64.b64encode(raw).decode()}, f)
+PY
+  fi
+  if [ "$policy_file" = "__MISSING__" ]; then
+    : > "$GH_MOCK_STATE/policy_missing"
+  else
+    python3 - "$policy_file" ".gira/config.yaml" "$GH_MOCK_STATE/policy_response.json" <<'PY'
+import base64, json, sys
+raw = open(sys.argv[1], "rb").read()
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    json.dump({"type": "file", "path": "config/independent-review-gate.v1.json", "encoding": "base64", "content": base64.b64encode(raw).decode()}, f)
+PY
+  fi
+}
+
+run_verify_mock() {
+  run_capture env PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" "$SCRIPT" verify --repo StatPan/test --pr 191 "$@"
+}
+
 GO_BODY="$(make_receipt_body '{}')"
 write_reviews "$TMP_DIR/r_go.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")"
-expect_exit_stdout "verify valid GO receipt -> exit 0" 0 "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$"; then
+  record_pass "verify valid GO receipt via mocked gh -> exit 0"
+else
+  record_fail "verify valid GO receipt failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "verify valid GO combined stdout+stderr" "$LAST_BOTH"
+
+# Missing base config -> exact Gira reason review_policy_not_configured
+gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "$HEAD_A" "$BASE_A" main "__MISSING__"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_not_configured" ]; then
+  record_pass "verify missing base config -> review_policy_not_configured exit 1"
+else
+  record_fail "verify missing base config rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+
+# Recorded mode selected at base but gate file missing -> exact Gira reason review_policy_invalid
+gh_mock_state "$TMP_DIR/r_go.json" "__MISSING__"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ]; then
+  record_pass "verify missing gate file -> review_policy_invalid exit 1"
+else
+  record_fail "verify missing gate file rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
 
 # Empty allowed_recorders rejected (never allow-all)
-expect_exit_stdout "verify empty allowed_recorders rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$EMPTY_REC_POLICY"
+gh_mock_state "$TMP_DIR/r_go.json" "$EMPTY_REC_POLICY"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify empty allowed_recorders -> review_policy_invalid" || record_fail "verify empty allowed_recorders rc=$LAST_RC out=$LAST_OUT"
 
 # Policy trying to disable gate with policy=none rejected
-expect_exit_stdout "verify disabled policy=none rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$DISABLED_POLICY"
+gh_mock_state "$TMP_DIR/r_go.json" "$DISABLED_POLICY"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify disabled policy=none -> review_policy_invalid" || record_fail "verify disabled policy rc=$LAST_RC out=$LAST_OUT"
 
-# Untrusted recorder ignored
+# Duplicate JSON keys in gate policy rejected
+DUP_POLICY_FILE="$TMP_DIR/policy-duplicate.json"
+printf '{"schema_version":"independent-review-gate/v1","policy":"required_or_recorded_independent","policy":"required_or_recorded_independent","allowed_recorders":["StatPan"],"allowed_base_branches":["main"]}\n' > "$DUP_POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_go.json" "$DUP_POLICY_FILE"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify duplicate policy keys -> review_policy_invalid" || record_fail "verify duplicate policy rc=$LAST_RC out=$LAST_OUT"
+
+# Stale base tip -> exact Gira reason review_policy_stale_base
+gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_B"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_stale_base" ] && record_pass "verify stale base -> review_policy_stale_base" || record_fail "verify stale base rc=$LAST_RC out=$LAST_OUT"
+
+# Base branch not allowlisted -> recorded receipts cannot satisfy (review_required_but_absent)
+gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "$HEAD_A" "$BASE_A" "feature"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref feature
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_required_but_absent" ] && record_pass "verify base branch not allowlisted -> review_required_but_absent" || record_fail "verify base branch rc=$LAST_RC out=$LAST_OUT"
+
+# Untrusted recorder ignored -> review_required_but_absent
 UNTRUSTED_BODY="$(make_receipt_body '{"recorder":"evil-user"}')"
 write_reviews "$TMP_DIR/r_untrusted.json" "$(make_review_obj 102 COMMENTED "$HEAD_A" evil-user "$TS_1" "$UNTRUSTED_BODY")"
-expect_exit_stdout "verify untrusted recorder ignored -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_required_but_absent$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_untrusted.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_untrusted.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_required_but_absent" ] && record_pass "verify untrusted recorder ignored -> review_required_but_absent" || record_fail "verify untrusted recorder rc=$LAST_RC out=$LAST_OUT"
 
 # Non-COMMENTED review rejected as malformed
 write_reviews "$TMP_DIR/r_approved_state.json" "$(make_review_obj 103 APPROVED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")"
-expect_exit_stdout "verify non-COMMENTED receipt rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_approved_state.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_approved_state.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify non-COMMENTED receipt rejected -> recorded_review_invalid" || record_fail "verify non-COMMENTED rc=$LAST_RC out=$LAST_OUT"
 
-# Unknown JSON field rejected
+# Unknown/nonstandard JSON fields rejected (strict Gira v1 decoder parity)
 UNKNOWN_BODY="$(make_receipt_body '{"extra_field":"nope"}')"
 write_reviews "$TMP_DIR/r_unknown.json" "$(make_review_obj 104 COMMENTED "$HEAD_A" StatPan "$TS_1" "$UNKNOWN_BODY")"
-expect_exit_stdout "verify unknown JSON field rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_unknown.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_unknown.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify unknown JSON field rejected -> recorded_review_invalid" || record_fail "verify unknown field rc=$LAST_RC out=$LAST_OUT"
+
+for forbidden in acceptance_checks falsification code_notes; do
+  FORBIDDEN_BODY="$(make_receipt_body "{\"${forbidden}\":[]}")"
+  write_reviews "$TMP_DIR/r_forbidden.json" "$(make_review_obj 104 COMMENTED "$HEAD_A" StatPan "$TS_1" "$FORBIDDEN_BODY")"
+  gh_mock_state "$TMP_DIR/r_forbidden.json"
+  run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify rejects nonstandard top-level ${forbidden} -> recorded_review_invalid" || record_fail "verify top-level ${forbidden} rc=$LAST_RC out=$LAST_OUT"
+done
+
+# Duplicate receipt JSON keys rejected
+DUP_BODY="$(python3 - "$GO_BODY" <<'PY'
+import sys
+body = sys.argv[1]
+idx = body.rfind("}")
+print(body[:idx] + ',\n  "verdict": "GO"\n' + body[idx:], end="")
+PY
+)"
+write_reviews "$TMP_DIR/r_dup.json" "$(make_review_obj 104 COMMENTED "$HEAD_A" StatPan "$TS_1" "$DUP_BODY")"
+gh_mock_state "$TMP_DIR/r_dup.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify duplicate receipt JSON key -> recorded_review_invalid" || record_fail "verify duplicate key rc=$LAST_RC out=$LAST_OUT"
 
 # independent: false rejected
 NOT_IND_BODY="$(make_receipt_body '{"independent":false}')"
 write_reviews "$TMP_DIR/r_notind.json" "$(make_review_obj 105 COMMENTED "$HEAD_A" StatPan "$TS_1" "$NOT_IND_BODY")"
-expect_exit_stdout "verify independent=false rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_notind.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_notind.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify independent=false rejected -> recorded_review_invalid" || record_fail "verify independent=false rc=$LAST_RC out=$LAST_OUT"
 
 # Same actor ID rejected
 SAME_ID_BODY="$(make_receipt_body '{"reviewer":{"id":"same-id","kind":"ai","run_ref":"https://example.test/r1"},"implementer":{"id":"same-id","kind":"ai","run_ref":"https://example.test/i1"}}')"
 write_reviews "$TMP_DIR/r_sameid.json" "$(make_review_obj 106 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SAME_ID_BODY")"
-expect_exit_stdout "verify same reviewer/implementer ID rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sameid.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_sameid.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify same reviewer/implementer ID rejected -> recorded_review_invalid" || record_fail "verify same ID rc=$LAST_RC out=$LAST_OUT"
 
 # Same run_ref rejected
 SAME_REF_BODY="$(make_receipt_body '{"reviewer":{"id":"rev-1","kind":"ai","run_ref":"https://example.test/same"},"implementer":{"id":"imp-1","kind":"ai","run_ref":"https://example.test/same"}}')"
 write_reviews "$TMP_DIR/r_sameref.json" "$(make_review_obj 107 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SAME_REF_BODY")"
-expect_exit_stdout "verify same reviewer/implementer run_ref rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sameref.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_sameref.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" && record_pass "verify same reviewer/implementer run_ref rejected -> recorded_review_invalid" || record_fail "verify same run_ref rc=$LAST_RC out=$LAST_OUT"
 
-# head_sha / base_sha / base_ref mismatches -> stale (exit 1)
-write_reviews "$TMP_DIR/r_head_stale.json" "$(make_review_obj 108 COMMENTED "$HEAD_B" StatPan "$TS_1" "$(make_receipt_body "{\"head_sha\":\"${HEAD_B}\"}")")"
-expect_exit_stdout "verify head_sha mismatch -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_stale$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_head_stale.json" --policy-file "$POLICY_FILE"
+# evidence_refs and limitations validations remain (inspectable https refs required)
+BAD_REFS_BODY="$(make_receipt_body '{"evidence_refs":["http://insecure.example/ref"]}')"
+write_reviews "$TMP_DIR/r_bad_refs.json" "$(make_review_obj 108 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BAD_REFS_BODY")"
+gh_mock_state "$TMP_DIR/r_bad_refs.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=recorded_review_invalid" ] && record_pass "verify non-https evidence_refs rejected" || record_fail "verify non-https refs rc=$LAST_RC out=$LAST_OUT"
 
-write_reviews "$TMP_DIR/r_base_stale.json" "$(make_review_obj 109 COMMENTED "$HEAD_A" StatPan "$TS_1" "$(make_receipt_body "{\"base_sha\":\"${BASE_B}\"}")")"
-expect_exit_stdout "verify base_sha mismatch -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_stale$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_base_stale.json" --policy-file "$POLICY_FILE"
+EMPTY_LIM_BODY="$(make_receipt_body '{"limitations":[]}')"
+write_reviews "$TMP_DIR/r_empty_lim.json" "$(make_review_obj 109 COMMENTED "$HEAD_A" StatPan "$TS_1" "$EMPTY_LIM_BODY")"
+gh_mock_state "$TMP_DIR/r_empty_lim.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=recorded_review_invalid" ] && record_pass "verify empty limitations rejected" || record_fail "verify empty limitations rc=$LAST_RC out=$LAST_OUT"
 
-expect_exit_stdout "verify base_ref not allowlisted -> exit 1" 1 "^STATE=UNOBSERVABLE reason=base_branch_not_allowlisted$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref feature --reviews-file "$TMP_DIR/r_go.json" --policy-file "$POLICY_FILE"
+# Stale receipt head/base -> recorded_review_stale
+write_reviews "$TMP_DIR/r_head_stale.json" "$(make_review_obj 110 COMMENTED "$HEAD_B" StatPan "$TS_1" "$(make_receipt_body "{\"head_sha\":\"${HEAD_B}\"}")")"
+gh_mock_state "$TMP_DIR/r_head_stale.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_stale$" && record_pass "verify head_sha mismatch -> recorded_review_stale" || record_fail "verify head stale rc=$LAST_RC out=$LAST_OUT"
+
+write_reviews "$TMP_DIR/r_base_stale.json" "$(make_review_obj 111 COMMENTED "$HEAD_A" StatPan "$TS_1" "$(make_receipt_body "{\"base_sha\":\"${BASE_B}\"}")")"
+gh_mock_state "$TMP_DIR/r_base_stale.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=UNOBSERVABLE reason=recorded_review_stale$" && record_pass "verify base_sha mismatch -> recorded_review_stale" || record_fail "verify base stale rc=$LAST_RC out=$LAST_OUT"
 
 # BLOCKED receipt -> exit 3
 BLOCKED_BODY="$(make_receipt_body "{\"verdict\":\"BLOCKED\",\"findings\":[{\"id\":\"F1\",\"severity\":\"blocking\",\"status\":\"open\",\"summary\":\"auth bypass\",\"evidence_refs\":[\"https://github.com/StatPan/test/pull/191#r1\"]}]}")"
-write_reviews "$TMP_DIR/r_blocked.json" "$(make_review_obj 110 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BLOCKED_BODY")"
-expect_exit_stdout "verify BLOCKED receipt -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=recorded_review_blocked$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_blocked.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_blocked.json" "$(make_review_obj 112 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BLOCKED_BODY")"
+gh_mock_state "$TMP_DIR/r_blocked.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 3 ] && [ "$LAST_OUT" = "STATE=CHANGES_REQUIRED reason=recorded_review_blocked" ] && record_pass "verify BLOCKED receipt -> recorded_review_blocked exit 3" || record_fail "verify BLOCKED rc=$LAST_RC out=$LAST_OUT"
 
-# Earlier open blocking finding NOT erased by later empty GO (even on new head!)
+# Earlier open blocking finding NOT erased by later empty GO (even on new head)
 OLD_BLOCKED_BODY="$(make_receipt_body "{\"head_sha\":\"${HEAD_B}\",\"verdict\":\"BLOCKED\",\"findings\":[{\"id\":\"F1\",\"severity\":\"blocking\",\"status\":\"open\",\"summary\":\"auth bypass\",\"evidence_refs\":[\"https://github.com/StatPan/test/pull/191#r1\"]}]}")"
-write_reviews "$TMP_DIR/r_persist.json" \
-  "$(make_review_obj 111 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")" \
-  "$(make_review_obj 112 COMMENTED "$HEAD_A" StatPan "$TS_2" "$GO_BODY")"
-expect_exit_stdout "verify earlier open blocker NOT erased by later empty GO -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=recorded_review_blocked$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_persist.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_persist.json"   "$(make_review_obj 113 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")"   "$(make_review_obj 114 COMMENTED "$HEAD_A" StatPan "$TS_2" "$GO_BODY")"
+gh_mock_state "$TMP_DIR/r_persist.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 3 ] && [ "$LAST_OUT" = "STATE=CHANGES_REQUIRED reason=recorded_review_blocked" ] && record_pass "verify earlier open blocker NOT erased by later GO -> exit 3" || record_fail "verify persistent blocker rc=$LAST_RC out=$LAST_OUT"
 
 # Resolving blocker by SAME recorder+reviewer with https evidence_refs -> exit 0
 RESOLVED_GO_BODY="$(make_receipt_body "{\"findings\":[{\"id\":\"F1\",\"severity\":\"blocking\",\"status\":\"resolved\",\"summary\":\"fixed auth bypass\",\"evidence_refs\":[\"https://github.com/StatPan/test/commit/${HEAD_A}\"]}]}")"
-write_reviews "$TMP_DIR/r_resolved.json" \
-  "$(make_review_obj 113 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")" \
-  "$(make_review_obj 114 COMMENTED "$HEAD_A" StatPan "$TS_2" "$RESOLVED_GO_BODY")"
-expect_exit_stdout "verify blocker resolved by same recorder+reviewer with evidence -> exit 0" 0 "^STATE=APPROVED review_id=114 " \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_resolved.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_resolved.json"   "$(make_review_obj 115 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")"   "$(make_review_obj 116 COMMENTED "$HEAD_A" StatPan "$TS_2" "$RESOLVED_GO_BODY")"
+gh_mock_state "$TMP_DIR/r_resolved.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=116 " && record_pass "verify blocker resolved by same recorder+reviewer -> exit 0" || record_fail "verify resolved blocker rc=$LAST_RC out=$LAST_OUT"
 
 # Resolution by DIFFERENT reviewer rejected as malformed
 DIFF_REV_RESOLVE="$(make_receipt_body "{\"reviewer\":{\"id\":\"reviewer-run-2\",\"kind\":\"ai\",\"run_ref\":\"https://example.test/runs/reviewer-2\"},\"findings\":[{\"id\":\"F1\",\"severity\":\"blocking\",\"status\":\"resolved\",\"summary\":\"fixed\",\"evidence_refs\":[\"https://github.com/StatPan/test/commit/${HEAD_A}\"]}]}")"
-write_reviews "$TMP_DIR/r_diffrev.json" \
-  "$(make_review_obj 115 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")" \
-  "$(make_review_obj 116 COMMENTED "$HEAD_A" StatPan "$TS_2" "$DIFF_REV_RESOLVE")"
-expect_exit_stdout "verify resolution by different reviewer rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_diffrev.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_diffrev.json"   "$(make_review_obj 117 COMMENTED "$HEAD_B" StatPan "$TS_1" "$OLD_BLOCKED_BODY")"   "$(make_review_obj 118 COMMENTED "$HEAD_A" StatPan "$TS_2" "$DIFF_REV_RESOLVE")"
+gh_mock_state "$TMP_DIR/r_diffrev.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=recorded_review_invalid" ] && record_pass "verify resolution by different reviewer rejected -> recorded_review_invalid" || record_fail "verify diff reviewer rc=$LAST_RC out=$LAST_OUT"
 
 # Malformed trusted receipt blocks until superseded by same recorder
 BAD_BODY="<!-- gira:independent-review/v1 --> {not-json"
-SUPERSEDE_BODY="$(make_receipt_body '{"supersedes_review_ids":[117]}')"
-write_reviews "$TMP_DIR/r_malformed_open.json" \
-  "$(make_review_obj 117 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BAD_BODY")" \
-  "$(make_review_obj 118 COMMENTED "$HEAD_A" StatPan "$TS_2" "$GO_BODY")"
-expect_exit_stdout "verify malformed trusted receipt blocks plain GO -> exit 1" 1 "^STATE=UNOBSERVABLE reason=recorded_review_invalid$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_malformed_open.json" --policy-file "$POLICY_FILE"
+SUPERSEDE_BODY="$(make_receipt_body '{"supersedes_review_ids":[119]}')"
+write_reviews "$TMP_DIR/r_malformed_open.json"   "$(make_review_obj 119 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BAD_BODY")"   "$(make_review_obj 120 COMMENTED "$HEAD_A" StatPan "$TS_2" "$GO_BODY")"
+gh_mock_state "$TMP_DIR/r_malformed_open.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=recorded_review_invalid" ] && record_pass "verify malformed trusted receipt blocks plain GO -> exit 1" || record_fail "verify malformed open rc=$LAST_RC out=$LAST_OUT"
 
-write_reviews "$TMP_DIR/r_superseded.json" \
-  "$(make_review_obj 117 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BAD_BODY")" \
-  "$(make_review_obj 119 COMMENTED "$HEAD_A" StatPan "$TS_2" "$SUPERSEDE_BODY")"
-expect_exit_stdout "verify malformed receipt superseded by same recorder -> exit 0" 0 "^STATE=APPROVED review_id=119 " \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_superseded.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_superseded.json"   "$(make_review_obj 119 COMMENTED "$HEAD_A" StatPan "$TS_1" "$BAD_BODY")"   "$(make_review_obj 121 COMMENTED "$HEAD_A" StatPan "$TS_2" "$SUPERSEDE_BODY")"
+gh_mock_state "$TMP_DIR/r_superseded.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=121 " && record_pass "verify malformed receipt superseded by same recorder -> exit 0" || record_fail "verify superseded rc=$LAST_RC out=$LAST_OUT"
 
 # Active CHANGES_REQUESTED review blocks even with valid GO receipt
-write_reviews "$TMP_DIR/r_cr.json" \
-  "$(make_review_obj 120 COMMENTED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")" \
-  "$(make_review_obj 121 CHANGES_REQUESTED "$HEAD_A" other-reviewer "$TS_2" "Please fix.")"
-expect_exit_stdout "verify active CHANGES_REQUESTED blocks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=review_changes_requested$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_cr.json" --policy-file "$POLICY_FILE"
+write_reviews "$TMP_DIR/r_cr.json"   "$(make_review_obj 122 COMMENTED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")"   "$(make_review_obj 123 CHANGES_REQUESTED "$HEAD_A" other-reviewer "$TS_2" "Please fix.")"
+gh_mock_state "$TMP_DIR/r_cr.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 3 ] && [ "$LAST_OUT" = "STATE=CHANGES_REQUIRED reason=review_changes_requested" ] && record_pass "verify active CHANGES_REQUESTED blocks -> exit 3" || record_fail "verify changes requested rc=$LAST_RC out=$LAST_OUT"
 
-# GO acceptance_checks & falsification enforcement (code review alone never yields GO)
-NO_ACC_BODY="$(make_receipt_body '{"acceptance_checks":"__DELETE__"}')"
-write_reviews "$TMP_DIR/r_no_acc.json" "$(make_review_obj 130 COMMENTED "$HEAD_A" StatPan "$TS_1" "$NO_ACC_BODY")"
-expect_exit_stdout "verify GO missing acceptance_checks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_acceptance_evidence$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_no_acc.json" --policy-file "$POLICY_FILE"
-
-EMPTY_ACC_BODY="$(make_receipt_body '{"acceptance_checks":[]}')"
-write_reviews "$TMP_DIR/r_empty_acc.json" "$(make_review_obj 131 COMMENTED "$HEAD_A" StatPan "$TS_1" "$EMPTY_ACC_BODY")"
-expect_exit_stdout "verify GO empty acceptance_checks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_acceptance_evidence$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_empty_acc.json" --policy-file "$POLICY_FILE"
-
-UNMET_ACC_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"fail","met":false,"environment":"live"}]}')"
-write_reviews "$TMP_DIR/r_unmet_acc.json" "$(make_review_obj 132 COMMENTED "$HEAD_A" StatPan "$TS_1" "$UNMET_ACC_BODY")"
-expect_exit_stdout "verify GO unmet acceptance criterion -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_unmet_acceptance_criterion$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_unmet_acc.json" --policy-file "$POLICY_FILE"
-
-EMPTY_OUT_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"   ","met":true,"environment":"live"}]}')"
-write_reviews "$TMP_DIR/r_empty_out.json" "$(make_review_obj 133 COMMENTED "$HEAD_A" StatPan "$TS_1" "$EMPTY_OUT_BODY")"
-expect_exit_stdout "verify GO empty observed_output -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_incomplete_acceptance_evidence$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_empty_out.json" --policy-file "$POLICY_FILE"
-
-SUB_NO_SCOPE_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"ok","met":true,"environment":"substitute"}]}')"
-write_reviews "$TMP_DIR/r_sub_noscope.json" "$(make_review_obj 134 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SUB_NO_SCOPE_BODY")"
-expect_exit_stdout "verify GO substitute without substitute_scope -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_incomplete_acceptance_evidence$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sub_noscope.json" --policy-file "$POLICY_FILE"
-
-SUB_OK_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"ok","met":true,"environment":"substitute","substitute_scope":"mock gh HTTP only; live GitHub API not called"}]}')"
-write_reviews "$TMP_DIR/r_sub_ok.json" "$(make_review_obj 135 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SUB_OK_BODY")"
-expect_exit_stdout "verify GO substitute with substitute_scope -> exit 0" 0 "^STATE=APPROVED review_id=135 " \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sub_ok.json" --policy-file "$POLICY_FILE"
-
-NO_FALS_BODY="$(make_receipt_body '{"falsification":"__DELETE__"}')"
-write_reviews "$TMP_DIR/r_no_fals.json" "$(make_review_obj 136 COMMENTED "$HEAD_A" StatPan "$TS_1" "$NO_FALS_BODY")"
-expect_exit_stdout "verify GO missing falsification -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_falsification$" \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_no_fals.json" --policy-file "$POLICY_FILE"
-
-# Large payload (>150KB) via temp file
+# Large payload (>150KB) through mocked gh (no production file bypass)
 python3 - "$TMP_DIR/r_large.json" "$HEAD_A" "$TS_1" "$TS_2" "$GO_BODY" <<'PY'
 import json, sys
 path, head, ts1, ts2, go_body = sys.argv[1:6]
@@ -519,131 +1019,211 @@ data = [
 with open(path, "w", encoding="utf-8") as f:
     json.dump(data, f)
 PY
-expect_exit_stdout "verify handles 150KB+ reviews JSON via temp file -> exit 0" 0 "^STATE=APPROVED review_id=201 " \
-  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_large.json" --policy-file "$POLICY_FILE"
+gh_mock_state "$TMP_DIR/r_large.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=201 " && record_pass "verify handles 150KB+ mocked gh reviews payload -> exit 0" || record_fail "verify large payload rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
 
-# =====================================================================
-# 7. verify live mode (mock gh: base-commit policy, remote head/base, --slurp)
-# =====================================================================
-unset REVIEW_GATE_ALLOW_TEST_FIXTURES
-POLICY_B64="$(base64 -w0 "$POLICY_FILE")"
-REV_JSON_ESC="$(cat "$TMP_DIR/r_go.json")"
+# Remote head mismatch via mocked gh
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mock --head "$HEAD_B" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=head_mismatch" ] && record_pass "verify remote head mismatch -> head_mismatch exit 1" || record_fail "verify head mismatch rc=$LAST_RC out=$LAST_OUT"
 
-GH_OK_BIN="$TMP_DIR/gh-ok"
-MERGE_LOG="$TMP_DIR/merge.log"
-mkdir -p "$GH_OK_BIN"
-cat <<EOF > "$GH_OK_BIN/gh"
-#!/usr/bin/env bash
-if [[ "\$1" == "pr" && "\$2" == "merge" ]]; then
-  echo "\$*" >> "$MERGE_LOG"
-  exit 0
-fi
-if [[ "\$*" == *"/pulls/191/reviews"* ]]; then
-  echo '[${REV_JSON_ESC}]'
-  exit 0
-fi
-if [[ "\$*" == *"/pulls/191"* ]]; then
-  echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
-  exit 0
-fi
-if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
-  echo "${BASE_A}"
-  exit 0
-fi
-if [[ "\$*" == *"/contents/config/independent-review-gate.v1.json"* && "\$*" == *"ref=${BASE_A}"* ]]; then
-  echo '{"type":"file","path":"config/independent-review-gate.v1.json","encoding":"base64","content":"${POLICY_B64}"}'
-  exit 0
-fi
-exit 1
-EOF
-chmod +x "$GH_OK_BIN/gh"
+# Missing gh fails closed
+gh_mock_state "$TMP_DIR/r_go.json"
+NO_GH_BIN="$TMP_DIR/no-gh-bin"
+mkdir -p "$NO_GH_BIN"
+for cmd in bash python3 git tr mktemp rm; do
+  ln -sf "$(command -v "$cmd")" "$NO_GH_BIN/$cmd"
+done
+run_capture env PATH="$NO_GH_BIN" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A"
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=gh_missing" ] && record_pass "verify missing gh -> gh_missing exit 1" || record_fail "verify missing gh rc=$LAST_RC out=$LAST_OUT"
 
-expect_exit_stdout "verify live reads base-commit policy + paginated slurp -> exit 0" 0 "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$" \
-  env PATH="$GH_OK_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191
-
-expect_exit_stdout "verify live remote head mismatch -> exit 1" 1 "^STATE=UNOBSERVABLE reason=head_mismatch$" \
-  env PATH="$GH_OK_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_B"
-
-# Missing base-commit policy fails closed
-GH_NOPOL_BIN="$TMP_DIR/gh-nopol"
-mkdir -p "$GH_NOPOL_BIN"
-cat <<EOF > "$GH_NOPOL_BIN/gh"
-#!/usr/bin/env bash
-if [[ "\$1" == "pr" && "\$2" == "merge" ]]; then
-  echo "\$*" >> "$MERGE_LOG"
-  exit 0
-fi
-if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
-  echo "${BASE_A}"
-  exit 0
-fi
-if [[ "\$*" == *"/pulls/191"* && "\$*" != *"/reviews"* ]]; then
-  echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
-  exit 0
-fi
-exit 1
-EOF
-chmod +x "$GH_NOPOL_BIN/gh"
-expect_exit_stdout "verify live missing base-commit policy fails closed -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_not_configured$" \
-  env PATH="$GH_NOPOL_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191
-
-# Stale base SHA vs live base branch tip fails closed
-GH_STALE_BASE_BIN="$TMP_DIR/gh-stale-base"
-mkdir -p "$GH_STALE_BASE_BIN"
-cat <<EOF > "$GH_STALE_BASE_BIN/gh"
-#!/usr/bin/env bash
-if [[ "\$1" == "pr" && "\$2" == "merge" ]]; then
-  echo "\$*" >> "$MERGE_LOG"
-  exit 0
-fi
-if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
-  echo "${BASE_B}"
-  exit 0
-fi
-if [[ "\$*" == *"/pulls/191"* && "\$*" != *"/reviews"* ]]; then
-  echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
-  exit 0
-fi
-if [[ "\$*" == *"/pulls/191/reviews"* ]]; then
-  echo '[${REV_JSON_ESC}]'
-  exit 0
-fi
-if [[ "\$*" == *"/contents/config/independent-review-gate.v1.json"* ]]; then
-  echo '{"type":"file","path":"config/independent-review-gate.v1.json","encoding":"base64","content":"${POLICY_B64}"}'
-  exit 0
-fi
-exit 1
-EOF
-chmod +x "$GH_STALE_BASE_BIN/gh"
-
-expect_exit_stdout "verify live stale base_sha vs live base tip -> exit 1" 1 "^STATE=UNOBSERVABLE reason=base_sha_stale$" \
-  env PATH="$GH_STALE_BASE_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191
-
-# =====================================================================
-# 8. merge subcommand: pins --match-head-commit on GO, blocks on failure
-# =====================================================================
-: > "$MERGE_LOG"
-run_capture env PATH="$GH_OK_BIN:$PATH" "$SCRIPT" merge --repo StatPan/test --pr 191
-if [ "$LAST_RC" -eq 0 ] && grep -q -- "--match-head-commit ${HEAD_A}" "$MERGE_LOG"; then
-  record_pass "merge pins --match-head-commit to verified head SHA on GO"
+# Internal temp files are removed on success and failure paths
+CLEAN_TMP="$TMP_DIR/script-tmp"
+mkdir -p "$CLEAN_TMP"
+gh_mock_state "$TMP_DIR/r_go.json"
+run_capture env TMPDIR="$CLEAN_TMP" PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 0 ] && [ -z "$(find "$CLEAN_TMP" -mindepth 1 -print -quit)" ]; then
+  record_pass "verify cleans temp files on success"
 else
-  record_fail "merge failed rc=$LAST_RC log=$(cat "$MERGE_LOG") out=$LAST_OUT err=$LAST_ERR"
+  record_fail "verify temp cleanup success rc=$LAST_RC files=$(find "$CLEAN_TMP" -mindepth 1 -print)"
+fi
+gh_mock_state "$TMP_DIR/r_blocked.json"
+run_capture env TMPDIR="$CLEAN_TMP" PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 3 ] && [ -z "$(find "$CLEAN_TMP" -mindepth 1 -print -quit)" ]; then
+  record_pass "verify cleans temp files on blocked exit 3"
+else
+  record_fail "verify temp cleanup blocked rc=$LAST_RC files=$(find "$CLEAN_TMP" -mindepth 1 -print)"
 fi
 
-: > "$MERGE_LOG"
-run_capture env PATH="$GH_NOPOL_BIN:$PATH" "$SCRIPT" merge --repo StatPan/test --pr 191
-if [ "$LAST_RC" -eq 1 ] && [ ! -s "$MERGE_LOG" ]; then
-  record_pass "merge does NOT invoke gh pr merge when verify fails"
+# =====================================================================
+# 7. Engine conformance: actual `gira ticket finish --dry-run` output
+# =====================================================================
+# Actual Gira dry-runs exit 0 even when blocked, so parse
+# .review_evidence.blocker, .readiness.ready, and .readiness.pull_request
+# rather than trusting the process exit code. The live conformance check is
+# opt-in so this test never contacts GitHub by default.
+conformance_engine_json() {
+  local output="$1"
+  python3 - "$output" <<'PY'
+import json, re, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception as exc:
+    print(f"invalid-json:{exc}")
+    sys.exit(1)
+if not isinstance(data, dict) or data.get("dry_run") is not True:
+    print("not-dry-run")
+    sys.exit(1)
+ev = data.get("review_evidence") if isinstance(data.get("review_evidence"), dict) else {}
+ready = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
+pr = ready.get("pull_request") if isinstance(ready.get("pull_request"), dict) else {}
+blocker = str(ev.get("blocker") or "")
+allowed = {
+    "review_required_but_absent",
+    "review_policy_stale_base",
+    "review_policy_invalid",
+    "review_policy_not_configured",
+    "recorded_review_invalid",
+    "recorded_review_blocked",
+    "recorded_review_stale",
+    "review_changes_requested",
+}
+if blocker and blocker not in allowed:
+    print(f"unexpected-blocker:{blocker}")
+    sys.exit(1)
+for field in ("head_sha", "base_sha"):
+    value = pr.get(field)
+    if value is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", str(value)):
+        print(f"invalid-{field}")
+        sys.exit(1)
+print(f"OK blocker={blocker or 'none'} ready={str(ready.get('ready')).lower()} pr={pr.get('number') or data.get('pr_number') or 0} head={pr.get('head_sha','')} base={pr.get('base_sha','')} base_ref={pr.get('base_ref_name','')}")
+PY
+}
+
+if [ "${HEALTH_REVIEW_GATE_LIVE_CONFORMANCE:-0}" = "1" ]; then
+  LIVE_TICKET="${HEALTH_REVIEW_GATE_TICKET:-190}"
+  LIVE_REPO="${HEALTH_REVIEW_GATE_REPO:-StatPan/datapan-health}"
+  LIVE_PASS_ARGS=()
+  if [ -n "${HEALTH_REVIEW_GATE_PR:-}" ]; then
+    LIVE_PASS_ARGS+=(--pr "$HEALTH_REVIEW_GATE_PR")
+  fi
+  set +e
+  LIVE_ENGINE_OUT="$(gira ticket finish "$LIVE_TICKET" --repo "$LIVE_REPO" --dry-run --json 2>/dev/null)"
+  LIVE_ENGINE_RC=$?
+  set -e
+  LIVE_CHECK_OUT="$(conformance_engine_json "$LIVE_ENGINE_OUT")"
+  if [ "$LIVE_ENGINE_RC" -eq 0 ] && printf '%s' "$LIVE_CHECK_OUT" | grep -q '^OK '; then
+    record_pass "opt-in live Gira dry-run conformance schema (${LIVE_CHECK_OUT})"
+  else
+    record_fail "opt-in live Gira dry-run conformance rc=$LIVE_ENGINE_RC out=$LIVE_CHECK_OUT"
+  fi
 else
-  record_fail "merge should have blocked rc=$LAST_RC log=$(cat "$MERGE_LOG")"
+  record_skip "opt-in live Gira dry-run conformance skipped (set HEALTH_REVIEW_GATE_LIVE_CONFORMANCE=1; never calls GitHub by default)"
 fi
 
-: > "$MERGE_LOG"
-run_capture env PATH="$GH_STALE_BASE_BIN:$PATH" "$SCRIPT" merge --repo StatPan/test --pr 191
-if [ "$LAST_RC" -eq 1 ] && [ ! -s "$MERGE_LOG" ]; then
-  record_pass "merge does NOT invoke gh pr merge when base_sha is stale"
+# Offline conformance against the actual installed Gira binary using only
+# mocked `gh` on PATH (no GitHub calls). Gira dry-run exits 0 even when a
+# review blocker exists, so compare review_evidence.blocker, readiness.ready,
+# and readiness.pull_request rather than the process exit code.
+if command -v gira >/dev/null 2>&1; then
+  GIRA_CONF_REPO="$TMP_DIR/gira-conformance-repo"
+  mkdir -p "$GIRA_CONF_REPO/.gira"
+  sed 's#^repo: .*#repo: StatPan/test#' "$ROOT_DIR/.gira/config.yaml" > "$GIRA_CONF_REPO/.gira/config.yaml"
+
+  conformance_parse_engine() {
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    print("invalid-json")
+    sys.exit(1)
+if not isinstance(data, dict) or data.get("dry_run") is not True:
+    print("not-dry-run")
+    sys.exit(1)
+ev = data.get("review_evidence") if isinstance(data.get("review_evidence"), dict) else {}
+ready = data.get("readiness") if isinstance(data.get("readiness"), dict) else {}
+pr = ready.get("pull_request") if isinstance(ready.get("pull_request"), dict) else {}
+blocker = str(ev.get("blocker") or "")
+status = str(ev.get("status") or "")
+print(f"status={status} blocker={blocker} ready={str(ready.get('ready')).lower()} pr={pr.get('number') or 0} head={pr.get('head_sha','')} base={pr.get('base_sha','')} base_ref={pr.get('base_ref_name','')}")
+PY
+  }
+
+  run_gira_conformance() {
+    local name="$1"
+    local want_blocker="$2"
+    local reviews_file="$3"
+    local policy_file="$4"
+    local base_tip="$5"
+    local config_mode="$6"
+    local want_rc="$7"
+    gh_mock_state "$reviews_file" "$policy_file" "$base_tip" "$HEAD_A" "$BASE_A" main "$config_mode"
+    set +e
+    ENGINE_OUT="$(cd "$GIRA_CONF_REPO" && env PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" gira ticket finish 190 --repo StatPan/test --dry-run --json 2>"$TMP_DIR/gira-engine.err")"
+    ENGINE_RC=$?
+    set -e
+    ENGINE_PARSED="$(conformance_parse_engine "$ENGINE_OUT")" || ENGINE_PARSED="parse-failed"
+    run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+    OUR_REASON="$(printf '%s' "$LAST_OUT" | sed -n 's/^STATE=[A-Z_]* reason=\([a-z_]*\)$/\1/p')"
+    if [ "$ENGINE_RC" -eq 0 ] \
+      && printf '%s' "$ENGINE_PARSED" | grep -q "blocker=${want_blocker} " \
+      && [ "$LAST_RC" -eq "$want_rc" ] \
+      && [ "$OUR_REASON" = "$want_blocker" ]; then
+      record_pass "actual Gira dry-run conformance ${name}: blocker=${want_blocker}, Health reason=${want_blocker}, engine exit=0"
+    else
+      record_fail "actual Gira conformance ${name} failed engine_rc=$ENGINE_RC engine=$ENGINE_PARSED health_rc=$LAST_RC health_out=$LAST_OUT engine_err=$(cat "$TMP_DIR/gira-engine.err")"
+    fi
+  }
+
+  printf '[]' > "$TMP_DIR/r_none.json"
+  run_gira_conformance "review_required_but_absent" "review_required_but_absent" "$TMP_DIR/r_none.json" "$POLICY_FILE" "$BASE_A" "present" 1
+  run_gira_conformance "review_policy_stale_base" "review_policy_stale_base" "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_B" "present" 1
+  run_gira_conformance "review_policy_invalid" "review_policy_invalid" "$TMP_DIR/r_go.json" "$EMPTY_REC_POLICY" "$BASE_A" "present" 1
+  run_gira_conformance "review_policy_not_configured" "review_policy_not_configured" "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "__MISSING__" 1
+
+  # Valid recorded GO receipt is accepted by both engine and Health verifier.
+  gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A"
+  set +e
+  ENGINE_OUT="$(cd "$GIRA_CONF_REPO" && env PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" gira ticket finish 190 --repo StatPan/test --dry-run --json 2>"$TMP_DIR/gira-engine.err")"
+  ENGINE_RC=$?
+  set -e
+  ENGINE_PARSED="$(conformance_parse_engine "$ENGINE_OUT")" || ENGINE_PARSED="parse-failed"
+  run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  if [ "$ENGINE_RC" -eq 0 ] \
+    && printf '%s' "$ENGINE_PARSED" | grep -q "status=independent_recorded blocker= " \
+    && [ "$LAST_RC" -eq 0 ] \
+    && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED "; then
+    record_pass "actual Gira dry-run conformance valid GO receipt: engine independent_recorded, Health APPROVED"
+  else
+    record_fail "actual Gira conformance valid GO failed engine_rc=$ENGINE_RC engine=$ENGINE_PARSED health_rc=$LAST_RC health_out=$LAST_OUT engine_err=$(cat "$TMP_DIR/gira-engine.err")"
+  fi
 else
-  record_fail "merge should have blocked on stale base rc=$LAST_RC log=$(cat "$MERGE_LOG")"
+  record_skip "actual Gira dry-run conformance skipped (gira not installed)"
+fi
+
+# =====================================================================
+# 8. No direct GitHub merge bypass: gira ticket finish only
+# =====================================================================
+run_capture "$SCRIPT" merge --repo StatPan/test --pr 191
+[ "$LAST_RC" -eq 2 ] && record_pass "merge subcommand removed (usage error exit 2)" || record_fail "merge subcommand should be rejected rc=$LAST_RC"
+check_no_verdict_words "merge subcommand rejection combined stdout+stderr" "$LAST_BOTH"
+if grep -q 'gh pr merge' "$SCRIPT"; then
+  record_fail "script still contains a direct gh pr merge bypass"
+else
+  record_pass "script has no direct gh pr merge bypass"
+fi
+if grep -q 'gira ticket finish' "$ROOT_DIR/AGENTS.md" && grep -q -- '--expect-head' "$ROOT_DIR/AGENTS.md" && grep -q -- '--dry-run' "$ROOT_DIR/AGENTS.md" \
+  && grep -q 'precheck' "$ROOT_DIR/AGENTS.md" \
+  && grep -q '최종 머지 게이트가 아니다' "$ROOT_DIR/AGENTS.md" \
+  && grep -q '권위 있는 머지 판정' "$ROOT_DIR/AGENTS.md" \
+  && grep -q 'run_id' "$ROOT_DIR/AGENTS.md" \
+  && grep -q 'work_dir' "$ROOT_DIR/AGENTS.md" \
+  && ! grep -q 'scripts/request-astra-review.sh merge' "$ROOT_DIR/AGENTS.md"; then
+  record_pass "AGENTS distinguishes verify precheck from authoritative gira ticket finish --expect-head with --dry-run preflight and no script merge"
+else
+  record_fail "AGENTS finish workflow documentation missing required gira finish preflight/precheck contract"
 fi
 
 # =====================================================================
@@ -704,4 +1284,5 @@ expect_exit_stdout "stale-base guard non-linear differing policy blob -> exit 1"
   bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_DIV_SAME" --live-base-sha "$C_DIV_DIFF"
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
+echo "SKIPPED: SKIP=$SKIP"
 [ "$FAIL" -eq 0 ]

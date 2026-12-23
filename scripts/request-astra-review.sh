@@ -1,11 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Never let inherited Git metadata or configuration redirect operations to the original worktree
+# or another object store.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE GIT_SHALLOW_FILE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_PARAMETERS \
+  GIT_EXEC_PATH GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
+for git_env_name in $(compgen -e); do
+  case "$git_env_name" in
+    GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*) unset "$git_env_name" ;;
+  esac
+done
+
 # Canonical Independent Review Gate CLI (gira:independent-review/v1)
 # Subcommands:
 #   - request: launch an isolated local reviewer process via `gira run start --role reviewer`.
+#       Requires an explicit --ticket (never inferred from the PR number) and a clean, independent,
+#       non-shallow full clone root --workdir outside the original worktree, with no borrowed object
+#       alternates and no inherited Git environment overrides. The original worktree and linked
+#       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
+#       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
+#       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
+#       pull_request, head_sha, base_sha, and base_ref against the resolved PR before
+#       `--apply --exec`. The reviewer returns evidence in the local run result only; it does not
+#       post PR reviews/comments or mutate the repository/remote.
+#       A trusted recorder posts the receipt separately with `gira run receipt` (dry-run then apply).
 #       exit 0 = launched/preview (stdout: single line "REQUEST_SENT ..." or "DRY_RUN ...", never approval)
-#       exit 1 = unobservable (gira missing / launch failure; internal code on stderr only)
+#       exit 1 = unobservable (gira/gh missing, PR/manifest/head mismatch, dry-run or launch failure)
 #       exit 2 = usage error
 #     (Combined stdout+stderr of `request` and `usage` contain zero legacy verdict words.)
 #   - status: inspect local reviewer run state via `gira run status --json`.
@@ -14,28 +36,36 @@ set -euo pipefail
 #       missing/failed -> STATE=UNOBSERVABLE (exit 1)
 #   - verify: validate GitHub PR reviews (COMMENTED) containing `<!-- gira:independent-review/v1 -->`
 #     against immutable base-commit policy `config/independent-review-gate.v1.json` and remote PR
-#     head/base (receipt schema parity with gira finish_review_policy.go).
+#     head/base. Gira `docs/finish-review-policy.md` is the sole receipt contract; Health adds no
+#     mandatory nonstandard receipt fields and reads remote `gh api` state directly (no fixture or
+#     file bypass). Receipt JSON strictly uses only the Gira v1 fields, requires inspectable https
+#     evidence_refs and non-empty limitations, and keeps per-criterion observation QA evidence as a
+#     separate repository QA requirement linked from evidence_refs.
+#     Failure reasons preserve Gira's exact names: review_required_but_absent,
+#     review_policy_stale_base, review_policy_invalid, and
+#     review_policy_not_configured; blocker findings map to recorded_review_blocked.
 #     Second line of defense alongside gira's engine-level base-tip check: rejects any PR where
-#     `pr.base.sha != live git/ref/heads/<base_ref>` unconditionally (`base_sha_stale`).
+#     `pr.base.sha != live git/ref/heads/<base_ref>` unconditionally (`review_policy_stale_base`).
 #     Independence model:
 #       - Separation is tracked by agent/process execution unit (`reviewer.id`/`run_ref` distinct
 #         from `implementer.id`/`run_ref`), NOT by separate GitHub accounts.
 #       - `allowed_recorders` is a hygiene check, not proof of independence.
-#       - Evidence must reflect actual execution (command, input, observed output, verdict) plus
-#         a falsification check ("what would be visible if wrong" and what was observed), with
-#         any substitute/mock conditions disclosed in `limitations`.
-#       exit 0 = STATE=APPROVED ...
-#       exit 1 = STATE=UNOBSERVABLE reason=...
-#       exit 2 = usage error
-#       exit 3 = STATE=CHANGES_REQUIRED reason=...
-#   - merge: re-run live `verify` immediately before merge, then merge pinned to verified head SHA.
+#     exit 0 = STATE=APPROVED ...
+#     exit 1 = STATE=UNOBSERVABLE reason=...
+#     exit 2 = usage error
+#     exit 3 = STATE=CHANGES_REQUIRED reason=...
+#   Merge/finish is intentionally NOT implemented here: there is no direct GitHub merge bypass.
+#   Use preflight `verify`, then `gira ticket finish <ticket> --repo OWNER/REPO
+#   --expect-head <verified-head> --dry-run`, and only after it passes run the same command
+#   with `--apply`.
 
 TMP_FILES=()
+TMP_LAST=""
 cleanup() {
   local f
   for f in "${TMP_FILES[@]-}"; do
-    if [ -n "$f" ] && [ -f "$f" ]; then
-      rm -f "$f"
+    if [ -n "$f" ]; then
+      rm -f -- "$f"
     fi
   done
 }
@@ -45,23 +75,29 @@ make_tmp() {
   local f
   f="$(mktemp)"
   TMP_FILES+=("$f")
-  printf '%s' "$f"
+  TMP_LAST="$f"
 }
 
 usage() {
   cat <<'EOF' >&2
 Usage:
-  scripts/request-astra-review.sh request --pr <num-or-branch> --scope <text> --acceptance <text> [--ticket <num>] [--repo OWNER/REPO] [--head <40-hex>] [--request-id <id>] [--state-root <path>] [--workdir <path>] [--dry-run]
-  scripts/request-astra-review.sh request <pr-or-branch> <scope> <acceptance>
+  scripts/request-astra-review.sh request --pr <num-or-branch> --ticket <num> --workdir <isolated-clone> --scope <text> --acceptance <text> [--repo OWNER/REPO] [--head <40-hex>] [--request-id <id>] [--state-root <path>] [--dry-run]
+  scripts/request-astra-review.sh request <pr-or-branch> <scope> <acceptance> --ticket <num> --workdir <isolated-clone> [--repo OWNER/REPO] [--dry-run]
   scripts/request-astra-review.sh status --run-id <id> [--state-root <path>]
-  scripts/request-astra-review.sh verify --pr <num> [--repo OWNER/REPO] [--head <40-hex>] [--base-sha <40-hex>] [--base-ref <branch>] [--reviews-file <path>] [--policy-file <path>]
-  scripts/request-astra-review.sh merge --pr <num> [--repo OWNER/REPO]
+  scripts/request-astra-review.sh verify --pr <num> [--repo OWNER/REPO] [--head <40-hex>] [--base-sha <40-hex>] [--base-ref <branch>]
+
+  request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
+  (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata with the original
+  worktree). The remote PR is resolved with `gh pr view`; Gira dry-run manifest fields must match
+  before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
+  a trusted recorder posts the receipt separately via `gira run receipt`.
+  Finish/merge is performed only by `gira ticket finish --expect-head <40-hex>`:
+  preflight verify, run `gira ticket finish ... --dry-run`, then `--apply` with the same head.
 
 Exit codes:
   request: 0=sent/preview (not approval), 1=unobservable, 2=usage error
   status:  0=observed state (completed is NOT approval), 1=unobservable, 2=usage error
   verify:  0=approved, 1=unobservable, 2=usage error, 3=changes required
-  merge:   0=merged at verified head, 1=unobservable/merge failed, 2=usage error, 3=changes required
 EOF
   exit 2
 }
@@ -134,6 +170,117 @@ is_valid_branch() {
 
 generate_request_id() {
   python3 -c 'import datetime, secrets; ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"); print("reviewer-run-" + ts + "-" + secrets.token_hex(4), end="")'
+}
+
+resolve_physical_dir() {
+  local path="$1"
+  [ -d "$path" ] || return 1
+  (cd -- "$path" 2>/dev/null && pwd -P)
+}
+
+ISOLATED_WORKDIR=""
+validate_isolated_workdir() {
+  local raw="$1"
+  local work_real orig_top orig_real orig_common work_common
+  if ! work_real="$(resolve_physical_dir "$raw")"; then
+    echo "error: --workdir must be an existing directory" >&2
+    usage
+  fi
+  orig_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$orig_top" ]; then
+    orig_real="$(resolve_physical_dir "$orig_top" || true)"
+  else
+    orig_real="$(pwd -P)"
+  fi
+  if [ -z "$orig_real" ]; then
+    echo "error: could not resolve the original worktree" >&2
+    usage
+  fi
+  if [ "$work_real" = "$orig_real" ]; then
+    echo "error: --workdir must be an isolated copy outside the original worktree" >&2
+    usage
+  fi
+  case "$work_real/" in
+    "$orig_real/"*)
+      echo "error: --workdir must be outside the original worktree" >&2
+      usage
+      ;;
+  esac
+  case "$orig_real/" in
+    "$work_real/"*)
+      echo "error: --workdir must not contain the original worktree" >&2
+      usage
+      ;;
+  esac
+  if [ ! -e "$work_real/.git" ]; then
+    echo "error: --workdir must be a full git clone root, not an export or subdirectory" >&2
+    usage
+  fi
+  local work_top
+  work_top="$(git -C "$work_real" rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -z "$work_top" ]; then
+    echo "error: --workdir must be a git clone root" >&2
+    usage
+  fi
+  work_top="$(resolve_physical_dir "$work_top" || printf '%s' "$work_top")"
+  if [ "$work_top" != "$work_real" ]; then
+    echo "error: --workdir must be the git clone root, not a subdirectory" >&2
+    usage
+  fi
+  orig_common="$(git -C "$orig_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  work_common="$(git -C "$work_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$orig_common" ] && [ -n "$work_common" ]; then
+    orig_common="$(resolve_physical_dir "$orig_common" || printf '%s' "$orig_common")"
+    work_common="$(resolve_physical_dir "$work_common" || printf '%s' "$work_common")"
+    if [ "$orig_common" = "$work_common" ]; then
+      echo "error: --workdir must be a full clone, not a linked worktree sharing the original Git metadata" >&2
+      usage
+    fi
+  fi
+  local status_out status_rc
+  set +e
+  status_out="$(git -C "$work_real" status --porcelain --untracked-files=all 2>/dev/null)"
+  status_rc=$?
+  set -e
+  if [ "$status_rc" -ne 0 ]; then
+    echo "error: could not inspect clone cleanliness (git status failed)" >&2
+    exit 1
+  fi
+  if [ -n "$status_out" ]; then
+    echo "error: --workdir must be a clean clone (no modified, staged, or untracked files)" >&2
+    usage
+  fi
+
+  local shallow_val shallow_rc
+  set +e
+  shallow_val="$(git -C "$work_real" rev-parse --is-shallow-repository 2>/dev/null)"
+  shallow_rc=$?
+  set -e
+  if [ "$shallow_rc" -ne 0 ] || { [ "$shallow_val" != "true" ] && [ "$shallow_val" != "false" ]; }; then
+    echo "error: could not inspect clone depth" >&2
+    exit 1
+  fi
+  if [ "$shallow_val" = "true" ]; then
+    echo "error: --workdir must not be a shallow clone" >&2
+    usage
+  fi
+
+  local alt_rel alt_path alt_rc
+  for alt_rel in objects/info/alternates objects/info/http-alternates; do
+    set +e
+    alt_path="$(git -C "$work_real" rev-parse --path-format=absolute --git-path "$alt_rel" 2>/dev/null)"
+    alt_rc=$?
+    set -e
+    if [ "$alt_rc" -ne 0 ] || [ -z "$alt_path" ]; then
+      echo "error: could not inspect clone object alternates" >&2
+      exit 1
+    fi
+    if [ -e "$alt_path" ] || [ -L "$alt_path" ]; then
+      echo "error: --workdir must not borrow objects via Git alternates" >&2
+      usage
+    fi
+  done
+  ISOLATED_WORKDIR="$work_real"
 }
 
 cmd_request() {
@@ -272,7 +419,7 @@ cmd_request() {
   if [ "$used_pr_flag" -eq 0 ] && [ "$used_positional" -eq 0 ]; then
     pr_or_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   fi
-  if [ -z "$head_sha" ]; then
+  if [ -z "$head_sha" ] && [ "$dry_run" -eq 1 ]; then
     head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
   fi
 
@@ -288,7 +435,12 @@ cmd_request() {
     echo "error: invalid or empty pr/branch value" >&2
     usage
   fi
-  if ! is_hex40 "$head_sha"; then
+  if [ "$dry_run" -eq 1 ]; then
+    if ! is_hex40 "$head_sha"; then
+      echo "error: --head must be a 40-character hex commit SHA" >&2
+      usage
+    fi
+  elif [ -n "$head_sha" ] && ! is_hex40 "$head_sha"; then
     echo "error: --head must be a 40-character hex commit SHA" >&2
     usage
   fi
@@ -297,17 +449,20 @@ cmd_request() {
     usage
   fi
 
-  if [ -z "$ticket" ]; then
-    if is_valid_positive_int "$pr_or_branch"; then
-      ticket="$pr_or_branch"
-    else
-      echo "error: --ticket <num> is required when --pr is a branch name" >&2
-      usage
-    fi
-  elif ! is_valid_positive_int "$ticket"; then
+  if [ "$seen_ticket" -eq 0 ] || [ -z "$ticket" ]; then
+    echo "error: --ticket <num> is required explicitly (never inferred from the PR number)" >&2
+    usage
+  fi
+  if ! is_valid_positive_int "$ticket"; then
     echo "error: --ticket must be a positive integer" >&2
     usage
   fi
+
+  if [ "$seen_workdir" -eq 0 ] || [ -z "$workdir" ]; then
+    echo "error: --workdir <isolated-clone> is required; the reviewer never runs in the original worktree" >&2
+    usage
+  fi
+  validate_isolated_workdir "$workdir"
 
   if [ "$used_request_id_flag" -eq 1 ]; then
     if ! is_valid_id "$request_id"; then
@@ -335,21 +490,167 @@ cmd_request() {
     echo "error: gira CLI not found in PATH (internal_code=127)" >&2
     exit 1
   fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "error: gh CLI not found in PATH (internal_code=127)" >&2
+    exit 1
+  fi
+
+  make_tmp
+  local pr_json_tmp="$TMP_LAST"
+  local gh_rc
+  if gh pr view "$pr_or_branch" --repo "$repo" --json number,headRefOid,baseRefOid,baseRefName,headRefName,state >"$pr_json_tmp" 2>/dev/null; then
+    :
+  else
+    gh_rc=$?
+    echo "error: failed to resolve remote PR repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=${gh_rc}" >&2
+    exit 1
+  fi
+  local pr_meta pr_rc
+  set +e
+  pr_meta="$(python3 - "$pr_json_tmp" <<'PY'
+import json, re, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception:
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(1)
+number = data.get("number")
+head = data.get("headRefOid")
+base_sha = data.get("baseRefOid")
+base_ref = data.get("baseRefName")
+state = data.get("state")
+hex40 = re.compile(r"^[0-9a-fA-F]{40}$")
+if type(number) is not int or number <= 0:
+    sys.exit(1)
+if type(head) is not str or not hex40.fullmatch(head.strip()):
+    sys.exit(1)
+if type(base_sha) is not str or not hex40.fullmatch(base_sha.strip()):
+    sys.exit(1)
+if type(base_ref) is not str or not base_ref.strip():
+    sys.exit(1)
+if type(state) is str and state.strip() and state.strip().upper() != "OPEN":
+    sys.exit(1)
+print(f"{number}\t{head.strip().lower()}\t{base_sha.strip().lower()}\t{base_ref.strip()}")
+PY
+)"
+  pr_rc=$?
+  set -e
+  if [ "$pr_rc" -ne 0 ]; then
+    echo "error: remote PR metadata is invalid repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
+  local pr_number remote_head remote_base_sha remote_base_ref
+  IFS=$'\t' read -r pr_number remote_head remote_base_sha remote_base_ref <<<"$pr_meta"
+  if is_valid_positive_int "$pr_or_branch" && [ "$pr_or_branch" -ne "$pr_number" ]; then
+    echo "error: gh pr view resolved PR #${pr_number} for requested PR #${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
+  if [ "$seen_head" -eq 1 ] && [ "$head_clean" != "$remote_head" ]; then
+    echo "error: --head does not match remote PR head repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
+  head_clean="$remote_head"
+
+  local worktree_head_raw worktree_head worktree_rc
+  set +e
+  worktree_head_raw="$(git -C "$ISOLATED_WORKDIR" rev-parse HEAD 2>/dev/null)"
+  worktree_rc=$?
+  set -e
+  worktree_head="$(printf '%s' "$worktree_head_raw" | tr '[:upper:]' '[:lower:]')"
+  if [ "$worktree_rc" -ne 0 ] || [ "$worktree_head" != "$remote_head" ]; then
+    echo "error: --workdir HEAD does not match remote PR head repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
 
   local context
-  context="$(printf 'Independent PR review request. repo=%s pr=%s head=%s reviewer_run_id=%s scope=%s acceptance=%s Requirements: (1) Run in a separate session/process from the implementer and record distinct reviewer.id/run_ref vs implementer.id/run_ref (account separation is not assumed). (2) Pass is strictly based on observed acceptance criteria, NOT code review reading: include acceptance_checks[] (each with criterion, command_or_input, observed_output, met:true/false, environment:live|substitute, substitute_scope when substitute), falsification (expected_if_wrong, observed), and optional separate code_notes[] (never grounds for GO). Every unmet or unevidenced criterion blocks GO. Submit a GitHub COMMENTED PR review starting with <!-- gira:independent-review/v1 --> followed by strict JSON (schema_version=gira-independent-review/v1) bound to exact head_sha, base_sha, and base_ref.' \
-    "$repo" "$pr_or_branch" "$head_clean" "$request_id" "$scope_clean" "$acceptance_clean")"
+  context="$(printf 'Independent PR review request. repo=%s pr=%s pr_number=%s head=%s base_ref=%s base_sha=%s reviewer_run_id=%s scope=%s acceptance=%s Requirements: (1) Run in a separate session/process from the implementer and record distinct reviewer.id/run_ref vs implementer.id/run_ref (account separation is not assumed). (2) Return evidence only in the local run result/result file; do NOT post GitHub PR reviews/comments, commit, push, or otherwise mutate the repository or remote. A trusted recorder posts the Gira receipt separately with `gira run receipt` (dry-run then apply). (3) The structured receipt contract is Gira docs/finish-review-policy.md, bound to exact head_sha, base_sha, and base_ref. Top-level JSON may contain ONLY the Gira v1 receipt fields (schema_version, repository, pull_request, head_sha, base_ref, base_sha, verdict, reviewer, implementer, recorder, independent, evidence_refs, findings, limitations, optional supersedes_review_ids); Gira strict decoding rejects unknown fields, so do not add nonstandard fields. (4) Per-criterion observed execution evidence (criterion, command/input, observed output, met/unmet, live vs substitute environment and substitute scope) is a separate QA requirement recorded on the PR and linked from inspectable non-empty https evidence_refs. (5) GO is allowed only when every acceptance criterion has observed evidence of being met; code review notes alone never justify GO. Every unmet or unevidenced criterion blocks GO.' \
+    "$repo" "$pr_or_branch" "$pr_number" "$head_clean" "$remote_base_ref" "$remote_base_sha" "$request_id" "$scope_clean" "$acceptance_clean")"
 
-  local -a cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context" --apply --exec --json)
+  local -a base_cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context")
   if [ -n "$state_root" ]; then
-    cmd+=(--state-root "$state_root")
+    base_cmd+=(--state-root "$state_root")
   fi
-  if [ -n "$workdir" ]; then
-    cmd+=(--workdir "$workdir")
+  base_cmd+=(--workdir "$ISOLATED_WORKDIR")
+
+  make_tmp
+  local dryrun_tmp="$TMP_LAST"
+  local rc
+  if "${base_cmd[@]}" --dry-run --json >"$dryrun_tmp" 2>/dev/null; then
+    :
+  else
+    rc=$?
+    # Do NOT echo raw runner output; it may contain verdict words.
+    echo "error: reviewer dry-run failed repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=${rc}" >&2
+    exit 1
   fi
 
-  local rc
-  if "${cmd[@]}" >/dev/null 2>&1; then
+  local manifest_err manifest_rc
+  set +e
+  manifest_err="$(python3 - "$dryrun_tmp" "$repo" "$ticket" "$pr_number" "$remote_head" "$remote_base_sha" "$remote_base_ref" "$request_id" "$ISOLATED_WORKDIR" <<'PY'
+import json, os, sys
+path, repo, ticket, pr_number, head, base_sha, base_ref, request_id, workdir = sys.argv[1:10]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception:
+    print("invalid_json")
+    sys.exit(1)
+if not isinstance(data, dict) or data.get("dry_run") is not True:
+    print("not_dry_run")
+    sys.exit(1)
+manifest = data.get("manifest")
+if not isinstance(manifest, dict):
+    print("missing_manifest")
+    sys.exit(1)
+if manifest.get("run_id") != request_id:
+    print("run_id_mismatch")
+    sys.exit(1)
+manifest_work_dir = manifest.get("work_dir")
+if type(manifest_work_dir) is not str or not manifest_work_dir.strip():
+    print("work_dir_mismatch")
+    sys.exit(1)
+manifest_work_dir = manifest_work_dir.strip()
+if not os.path.isabs(manifest_work_dir) or os.path.normpath(manifest_work_dir) != os.path.normpath(workdir):
+    print("work_dir_mismatch")
+    sys.exit(1)
+def fold(value):
+    return value.strip().lower() if type(value) is str else None
+if fold(manifest.get("repo")) != repo.lower():
+    print("repo_mismatch")
+    sys.exit(1)
+manifest_ticket = manifest.get("ticket")
+if type(manifest_ticket) is not int or manifest_ticket != int(ticket):
+    print("ticket_mismatch")
+    sys.exit(1)
+if manifest.get("role") != "reviewer":
+    print("role_mismatch")
+    sys.exit(1)
+manifest_pr = manifest.get("pull_request")
+if type(manifest_pr) is not int or manifest_pr != int(pr_number):
+    print("pull_request_mismatch")
+    sys.exit(1)
+if fold(manifest.get("head_sha")) != head.lower():
+    print("head_sha_mismatch")
+    sys.exit(1)
+if fold(manifest.get("base_sha")) != base_sha.lower():
+    print("base_sha_mismatch")
+    sys.exit(1)
+manifest_base_ref = manifest.get("base_ref")
+if type(manifest_base_ref) is not str or manifest_base_ref.strip() != base_ref:
+    print("base_ref_mismatch")
+    sys.exit(1)
+PY
+)"
+  manifest_rc=$?
+  set -e
+  if [ "$manifest_rc" -ne 0 ]; then
+    echo "error: reviewer dry-run manifest validation failed (${manifest_err:-invalid}) repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
+
+  if "${base_cmd[@]}" --apply --exec --json >/dev/null 2>&1; then
     # Strict single-line stdout with zero verdict words.
     printf 'REQUEST_SENT request_id=%s repo=%s pr=%s head=%s\n' "$request_id" "$repo" "$pr_or_branch" "$head_clean"
     exit 0
@@ -402,8 +703,8 @@ cmd_status() {
     cmd+=(--state-root "$state_root")
   fi
 
-  local status_tmp
-  status_tmp="$(make_tmp)"
+  make_tmp
+  local status_tmp="$TMP_LAST"
   if ! "${cmd[@]}" >"$status_tmp" 2>/dev/null; then
     echo "STATE=UNOBSERVABLE run_id=${run_id} reason=run_not_found"
     exit 1
@@ -457,13 +758,58 @@ PY
   exit "$rc"
 }
 
+fetch_base_config() {
+  local repo="$1"
+  local base_sha="$2"
+  local out_file="$3"
+  local config_path
+  for config_path in .gira/config.yaml .gira/config.toml; do
+    make_tmp
+    local api_tmp="$TMP_LAST"
+    make_tmp
+    local err_tmp="$TMP_LAST"
+    if gh api "repos/${repo}/contents/${config_path}" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>"$err_tmp"; then
+      if python3 - "$repo" "$config_path" "$api_tmp" "$out_file" <<'PY'
+import base64, json, sys
+repo, expected_path, api_path, out_path = sys.argv[1:5]
+try:
+    with open(api_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+except Exception:
+    sys.exit(1)
+if not isinstance(meta, dict):
+    sys.exit(1)
+if meta.get("type") != "file" or meta.get("path") != expected_path or meta.get("encoding") != "base64":
+    sys.exit(1)
+content_b64 = meta.get("content")
+if not isinstance(content_b64, str) or not content_b64.strip():
+    sys.exit(1)
+try:
+    raw = base64.b64decode("".join(content_b64.split())).decode("utf-8")
+except Exception:
+    sys.exit(1)
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write(raw)
+PY
+      then
+        return 0
+      fi
+      return 1
+    fi
+    if ! grep -Eiq 'http 404|404 not found|status: 404' "$err_tmp"; then
+      return 1
+    fi
+  done
+  return 2
+}
+
 fetch_base_policy() {
   local repo="$1"
   local base_sha="$2"
   local out_file="$3"
   local policy_path="config/independent-review-gate.v1.json"
-  local api_tmp
-  api_tmp="$(make_tmp)"
+  make_tmp
+  local api_tmp="$TMP_LAST"
 
   # Read strictly from immutable base_sha; PR candidate and local checkout are never trusted.
   if ! gh api "repos/${repo}/contents/${policy_path}" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>/dev/null; then
@@ -500,15 +846,11 @@ cmd_verify() {
   local head_sha=""
   local base_sha=""
   local base_ref=""
-  local reviews_file=""
-  local policy_file=""
   local used_head_flag=0
   local used_base_sha_flag=0
   local used_base_ref_flag=0
   local seen_repo=0
   local seen_pr=0
-  local seen_reviews_file=0
-  local seen_policy_file=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -547,20 +889,6 @@ cmd_verify() {
         used_base_ref_flag=1
         shift 2
         ;;
-      --reviews-file)
-        require_single_flag "$1" "$seen_reviews_file"
-        require_flag_value "$1" "$#" "${2-}"
-        reviews_file="$2"
-        seen_reviews_file=1
-        shift 2
-        ;;
-      --policy-file)
-        require_single_flag "$1" "$seen_policy_file"
-        require_flag_value "$1" "$#" "${2-}"
-        policy_file="$2"
-        seen_policy_file=1
-        shift 2
-        ;;
       -h|--help)
         usage
         ;;
@@ -570,13 +898,6 @@ cmd_verify() {
         ;;
     esac
   done
-
-  if [ -n "$reviews_file" ] || [ -n "$policy_file" ]; then
-    if [ "${REVIEW_GATE_ALLOW_TEST_FIXTURES:-0}" != "1" ]; then
-      echo "error: --reviews-file and --policy-file are test-only fixtures (set REVIEW_GATE_ALLOW_TEST_FIXTURES=1)" >&2
-      exit 2
-    fi
-  fi
 
   if [ -z "$repo" ]; then
     repo="$(detect_repo)"
@@ -614,44 +935,29 @@ cmd_verify() {
     caller_base_ref="$base_ref"
   fi
 
-  local reviews_tmp policy_tmp pr_tmp
-  reviews_tmp="$(make_tmp)"
-  policy_tmp="$(make_tmp)"
+  make_tmp
+  local reviews_tmp="$TMP_LAST"
+  make_tmp
+  local policy_tmp="$TMP_LAST"
+  make_tmp
+  local config_tmp="$TMP_LAST"
 
   local target_head="" target_base_sha="" target_base_ref=""
 
-  if [ -n "$reviews_file" ]; then
-    if [ ! -f "$reviews_file" ]; then
-      echo "STATE=UNOBSERVABLE reason=reviews_file_not_found"
-      exit 1
-    fi
-    if [ -z "$policy_file" ] || [ ! -f "$policy_file" ]; then
-      echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
-      exit 1
-    fi
-    if [ -z "$caller_head" ] || [ -z "$caller_base_sha" ] || [ -z "$caller_base_ref" ]; then
-      echo "STATE=UNOBSERVABLE reason=review_evidence_unavailable"
-      exit 1
-    fi
-    cp "$reviews_file" "$reviews_tmp"
-    cp "$policy_file" "$policy_tmp"
-    target_head="$caller_head"
-    target_base_sha="$caller_base_sha"
-    target_base_ref="$caller_base_ref"
-  else
-    if ! command -v gh >/dev/null 2>&1; then
-      echo "STATE=UNOBSERVABLE reason=gh_missing"
-      exit 1
-    fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "STATE=UNOBSERVABLE reason=gh_missing"
+    exit 1
+  fi
 
-    pr_tmp="$(make_tmp)"
-    if ! gh api "repos/${repo}/pulls/${pr_num}" >"$pr_tmp" 2>/dev/null; then
-      echo "STATE=UNOBSERVABLE reason=pr_metadata_unavailable"
-      exit 1
-    fi
+  make_tmp
+  local pr_tmp="$TMP_LAST"
+  if ! gh api "repos/${repo}/pulls/${pr_num}" >"$pr_tmp" 2>/dev/null; then
+    echo "STATE=UNOBSERVABLE reason=pr_metadata_unavailable"
+    exit 1
+  fi
 
-    local meta_out
-    if ! meta_out="$(python3 - "$pr_tmp" <<'PY'
+  local meta_out
+  if ! meta_out="$(python3 - "$pr_tmp" <<'PY'
 import json, re, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     pr = json.load(f)
@@ -671,49 +977,85 @@ if not isinstance(base_ref, str) or not base_ref.strip():
 print(f"{head.lower()}\t{base_sha.lower()}\t{base_ref.strip()}")
 PY
 )"; then
-      echo "STATE=UNOBSERVABLE reason=pr_metadata_invalid"
-      exit 1
-    fi
-    IFS=$'\t' read -r target_head target_base_sha target_base_ref <<<"$meta_out"
+    echo "STATE=UNOBSERVABLE reason=pr_metadata_invalid"
+    exit 1
+  fi
+  IFS=$'\t' read -r target_head target_base_sha target_base_ref <<<"$meta_out"
 
-    if [ -n "$caller_head" ] && [ "$caller_head" != "$target_head" ]; then
-      echo "STATE=UNOBSERVABLE reason=head_mismatch"
-      exit 1
-    fi
-    if [ -n "$caller_base_sha" ] && [ "$caller_base_sha" != "$target_base_sha" ]; then
-      echo "STATE=UNOBSERVABLE reason=base_sha_mismatch"
-      exit 1
-    fi
-    if [ -n "$caller_base_ref" ] && [ "$caller_base_ref" != "$target_base_ref" ]; then
-      echo "STATE=UNOBSERVABLE reason=base_ref_mismatch"
-      exit 1
-    fi
+  if [ -n "$caller_head" ] && [ "$caller_head" != "$target_head" ]; then
+    echo "STATE=UNOBSERVABLE reason=head_mismatch"
+    exit 1
+  fi
+  if [ -n "$caller_base_sha" ] && [ "$caller_base_sha" != "$target_base_sha" ]; then
+    echo "STATE=UNOBSERVABLE reason=base_sha_mismatch"
+    exit 1
+  fi
+  if [ -n "$caller_base_ref" ] && [ "$caller_base_ref" != "$target_base_ref" ]; then
+    echo "STATE=UNOBSERVABLE reason=base_ref_mismatch"
+    exit 1
+  fi
 
-    # Layer A stale-base guard: reject stale PR base SHAs before evaluating policy.
-    local live_base_tip=""
-    if ! live_base_tip="$(gh api "repos/${repo}/git/ref/heads/${target_base_ref}" --jq '.object.sha' 2>/dev/null)"; then
-      echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
-      exit 1
-    fi
-    live_base_tip="$(printf '%s' "$live_base_tip" | tr -d '\r\n ' | tr '[:upper:]' '[:lower:]')"
-    if ! is_hex40 "$live_base_tip"; then
-      echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
-      exit 1
-    fi
-    if [ "$live_base_tip" != "$target_base_sha" ]; then
-      echo "STATE=UNOBSERVABLE reason=base_sha_stale"
-      exit 1
-    fi
+  # Layer A stale-base guard: reject stale PR base SHAs before evaluating policy.
+  local live_base_tip=""
+  if ! live_base_tip="$(gh api "repos/${repo}/git/ref/heads/${target_base_ref}" --jq '.object.sha' 2>/dev/null)"; then
+    echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
+    exit 1
+  fi
+  live_base_tip="$(printf '%s' "$live_base_tip" | tr -d '\r\n ' | tr '[:upper:]' '[:lower:]')"
+  if ! is_hex40 "$live_base_tip"; then
+    echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
+    exit 1
+  fi
+  if [ "$live_base_tip" != "$target_base_sha" ]; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_stale_base"
+    exit 1
+  fi
 
-    if ! fetch_base_policy "$repo" "$target_base_sha" "$policy_tmp"; then
-      echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
-      exit 1
-    fi
+  set +e
+  fetch_base_config "$repo" "$target_base_sha" "$config_tmp"
+  config_fetch_rc=$?
+  set -e
+  if [ "$config_fetch_rc" -eq 2 ]; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
+    exit 1
+  elif [ "$config_fetch_rc" -ne 0 ]; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
+    exit 1
+  fi
+  set +e
+  python3 - "$repo" "$config_tmp" <<'PY'
+import re, sys
+repo, path = sys.argv[1:3]
+try:
+    raw = open(path, "r", encoding="utf-8").read()
+except Exception:
+    sys.exit(1)
+repo_match = re.search(r"(?m)^\s*repo\s*[:=]\s*[\"']?([^\"'\s#]+)", raw)
+if repo_match and repo_match.group(1).strip().lower() != repo.lower():
+    sys.exit(1)
+policy_match = re.search(r"(?m)^\s*finish_review_policy\s*[:=]\s*[\"']?([^\"'\s#]*)", raw)
+if not policy_match or not policy_match.group(1).strip():
+    sys.exit(2)
+if policy_match.group(1).strip().lower() != "required_or_recorded_independent":
+    sys.exit(1)
+PY
+  config_parse_rc=$?
+  set -e
+  if [ "$config_parse_rc" -eq 2 ]; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
+    exit 1
+  elif [ "$config_parse_rc" -ne 0 ]; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
+    exit 1
+  fi
+  if ! fetch_base_policy "$repo" "$target_base_sha" "$policy_tmp"; then
+    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
+    exit 1
+  fi
 
-    if ! gh api --paginate --slurp "repos/${repo}/pulls/${pr_num}/reviews" >"$reviews_tmp" 2>/dev/null; then
-      echo "STATE=UNOBSERVABLE reason=review_evidence_unavailable"
-      exit 1
-    fi
+  if ! gh api --paginate --slurp "repos/${repo}/pulls/${pr_num}/reviews" >"$reviews_tmp" 2>/dev/null; then
+    echo "STATE=UNOBSERVABLE reason=review_evidence_unavailable"
+    exit 1
   fi
 
   local result rc
@@ -742,7 +1084,7 @@ REQUIRED_KEYS = {
     "findings",
     "limitations",
 }
-OPTIONAL_KEYS = {"supersedes_review_ids", "acceptance_checks", "falsification", "code_notes"}
+OPTIONAL_KEYS = {"supersedes_review_ids"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 IDENTITY_KEYS = {"id", "kind", "run_ref"}
 FINDING_REQUIRED_KEYS = {"id", "severity", "status", "summary"}
@@ -795,10 +1137,35 @@ def non_empty_strings(vals):
         return False
     return all(type(v) is str and bool(v.strip()) for v in vals)
 
+def reject_duplicate_pairs(pairs):
+    obj = {}
+    seen = set()
+    for key, value in pairs:
+        if type(key) is not str:
+            raise ValueError("non-string JSON key")
+        if any(ord(ch) > 127 for ch in key):
+            raise ValueError("non-ASCII JSON key")
+        folded = key.lower()
+        if folded in seen:
+            raise ValueError("duplicate JSON key")
+        seen.add(folded)
+        obj[key] = value
+    return obj
+
+def load_json_strict(text):
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError("empty JSON")
+    decoder = json.JSONDecoder(object_pairs_hook=reject_duplicate_pairs)
+    obj, end = decoder.raw_decode(stripped)
+    if stripped[end:].strip() != "":
+        raise ValueError("trailing JSON")
+    return obj
+
 # Load and validate policy (JSON from config/independent-review-gate.v1.json)
 try:
     with open(policy_path, "r", encoding="utf-8") as f:
-        policy_cfg = json.loads(f.read())
+        policy_cfg = load_json_strict(f.read())
 except Exception:
     fail("UNOBSERVABLE", "review_policy_invalid", 1)
 
@@ -831,7 +1198,7 @@ for r in allowed_recorders_raw:
 
 allowed_branches = {b.strip() for b in allowed_branches_raw}
 if target_base_ref.strip() not in allowed_branches:
-    fail("UNOBSERVABLE", "base_branch_not_allowlisted", 1)
+    fail("UNOBSERVABLE", "review_required_but_absent", 1)
 
 # Load and flatten paginated PR reviews
 try:
@@ -899,13 +1266,10 @@ def decode_receipt(body):
     raw_json = trimmed[len(MARKER):].strip()
     if not raw_json:
         return None, True, "empty_receipt"
-    dec = json.JSONDecoder()
     try:
-        obj, end_idx = dec.raw_decode(raw_json)
+        obj = load_json_strict(raw_json)
     except Exception:
         return None, True, "invalid_json"
-    if raw_json[end_idx:].strip() != "":
-        return None, True, "trailing_json"
     if type(obj) is not dict:
         return None, True, "not_object"
     keys = set(obj.keys())
@@ -996,46 +1360,6 @@ def validate_receipt_history(receipt, recorder_login):
             if type(sid) is not int or sid <= 0 or sid in seen_sup:
                 return "invalid_supersedes_id"
             seen_sup.add(sid)
-    if "code_notes" in receipt and receipt["code_notes"] is not None:
-        if type(receipt["code_notes"]) is not list or any(type(n) is not str or not n.strip() for n in receipt["code_notes"]):
-            return "invalid_code_notes"
-    return None
-
-def validate_go_observation_evidence(receipt):
-    checks = receipt.get("acceptance_checks")
-    if type(checks) is not list or len(checks) == 0:
-        return "go_missing_acceptance_evidence"
-    any_unmet = False
-    for item in checks:
-        if type(item) is not dict:
-            return "go_incomplete_acceptance_evidence"
-        ikeys = set(item.keys())
-        if not ACCEPTANCE_REQUIRED_KEYS.issubset(ikeys) or not ikeys.issubset(ACCEPTANCE_ALLOWED_KEYS):
-            return "go_incomplete_acceptance_evidence"
-        for field in ("criterion", "command_or_input", "observed_output"):
-            if type(item.get(field)) is not str or not item[field].strip():
-                return "go_incomplete_acceptance_evidence"
-        if type(item.get("met")) is not bool:
-            return "go_incomplete_acceptance_evidence"
-        env = item.get("environment")
-        if env not in ("live", "substitute"):
-            return "go_incomplete_acceptance_evidence"
-        if env == "substitute":
-            sub_scope = item.get("substitute_scope")
-            if type(sub_scope) is not str or not sub_scope.strip():
-                return "go_incomplete_acceptance_evidence"
-        if item["met"] is False:
-            any_unmet = True
-    if any_unmet:
-        return "go_unmet_acceptance_criterion"
-
-    fals = receipt.get("falsification")
-    if type(fals) is not dict or set(fals.keys()) != FALSIFICATION_KEYS:
-        return "go_missing_falsification"
-    if type(fals.get("expected_if_wrong")) is not str or not fals["expected_if_wrong"].strip():
-        return "go_missing_falsification"
-    if type(fals.get("observed")) is not str or not fals["observed"].strip():
-        return "go_missing_falsification"
     return None
 
 unresolved_malformed = {}
@@ -1116,11 +1440,7 @@ for rev in sorted_reviews:
             latest = ("CHANGES_REQUIRED", "recorded_review_blocked", None)
         continue
     if current:
-        go_ev_err = validate_go_observation_evidence(receipt)
-        if go_ev_err is not None:
-            latest = ("CHANGES_REQUIRED", go_ev_err, None)
-        else:
-            latest = ("APPROVED", None, (rev_id, login, receipt["reviewer"]["id"].strip()))
+        latest = ("APPROVED", None, (rev_id, login, receipt["reviewer"]["id"].strip()))
 
 if unresolved_malformed:
     fail("UNOBSERVABLE", "recorded_review_invalid", 1)
@@ -1143,68 +1463,6 @@ PY
   exit "$rc"
 }
 
-cmd_merge() {
-  local repo=""
-  local pr_num=""
-
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --repo)
-        require_flag_value "$1" "$#" "${2-}"
-        repo="$2"
-        shift 2
-        ;;
-      --pr)
-        require_flag_value "$1" "$#" "${2-}"
-        pr_num="$2"
-        shift 2
-        ;;
-      -h|--help)
-        usage
-        ;;
-      *)
-        echo "error: unknown argument for merge" >&2
-        usage
-        ;;
-    esac
-  done
-
-  if [ -z "$repo" ]; then
-    repo="$(detect_repo)"
-  fi
-  if ! is_valid_repo "$repo"; then
-    echo "error: invalid --repo format (expected OWNER/REPO)" >&2
-    usage
-  fi
-  if ! is_valid_positive_int "$pr_num"; then
-    echo "error: merge requires numeric --pr" >&2
-    usage
-  fi
-
-  local ver_out ver_rc
-  set +e
-  ver_out="$(cmd_verify --repo "$repo" --pr "$pr_num")"
-  ver_rc=$?
-  set -e
-  printf '%s\n' "$ver_out"
-  if [ "$ver_rc" -ne 0 ]; then
-    exit "$ver_rc"
-  fi
-
-  local verified_head
-  verified_head="$(printf '%s' "$ver_out" | sed -n 's/^STATE=APPROVED .* head=\([0-9a-f]\{40\}\) base=.*/\1/p')"
-  if ! is_hex40 "$verified_head"; then
-    echo "STATE=UNOBSERVABLE reason=verified_head_unavailable"
-    exit 1
-  fi
-
-  if gh pr merge "$pr_num" --repo "$repo" --squash --match-head-commit "$verified_head"; then
-    exit 0
-  fi
-  echo "STATE=UNOBSERVABLE reason=merge_failed"
-  exit 1
-}
-
 if [ $# -lt 1 ]; then
   usage
 fi
@@ -1221,14 +1479,11 @@ case "$SUBCMD" in
   verify)
     cmd_verify "$@"
     ;;
-  merge)
-    cmd_merge "$@"
-    ;;
   -h|--help)
     usage
     ;;
   *)
-    echo "error: first argument must be 'request', 'status', 'verify', or 'merge'" >&2
+    echo "error: first argument must be 'request', 'status', or 'verify'" >&2
     usage
     ;;
 esac
