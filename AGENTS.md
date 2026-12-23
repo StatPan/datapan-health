@@ -35,8 +35,8 @@ Health must preserve the boundary that upstream/source state is not Datapan serv
 - Do not deploy or modify `statpan-infra` from this repository.
 - Before merge, run functional, code-quality, container, and mobile/desktop visual checks.
 - Record current-HEAD source review and the required QA evidence on the PR before `gira ticket finish`; resolve outstanding review findings first.
-- 머지 전 `scripts/request-astra-review.sh request`로 `product-main`에 Astra 리뷰를 요청한다(종료 코드 `0`은 전송 완료일 뿐 판정이 아니다).
-- 머지 게이트는 `scripts/request-astra-review.sh verify`만 사용하며, 현재 `HEAD` 커밋에 묶인 `ASTRA_VERDICT` 표식이 `확인됨`(종료 코드 `0`)이 아니면 머지하지 않는다.
+- 머지 전 저장소 안에서 별도 리뷰어 프로세스(`scripts/request-astra-review.sh request` → `gira run start --role reviewer`)를 실행한다. 전송 완료(`REQUEST_SENT`)나 실행 완료(`completed`/`RESULT_RECEIVED`)는 승인이 아니다.
+- 머지 게이트는 `scripts/request-astra-review.sh verify`만 사용하며, base 커밋 정책·원격 `head`/`base`에 결속되고 이전 차단 사항이 해소된 `<!-- gira:independent-review/v1 -->` PR review(`COMMENTED`) 영수증이 `APPROVED`(종료 코드 `0`)가 아니면 머지하지 않는다. 머지 직전 `scripts/request-astra-review.sh merge`로 재검증하고 검증한 `head` 커밋에 고정(`--match-head-commit`)한다.
 - `finish_review_policy: none` follows the existing zero-approval GitHub profile. It removes only the GitHub `APPROVED` gate, never source review, QA, or deployment authorization.
 
 ## Agent runbook

@@ -1,0 +1,8 @@
+# Base-commit policy read by scripts/request-astra-review.sh verify.
+# A PR adding or editing this file does not take effect until merged to base.
+repository: StatPan/datapan-health
+recorded_review:
+  allowed_recorders:
+    - StatPan
+  allowed_base_branches:
+    - main
