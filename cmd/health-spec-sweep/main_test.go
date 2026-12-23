@@ -296,7 +296,12 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 	if passed {
 		t.Fatal("partial liveness sweep must not report passed")
 	}
-	summaryBytes, err := os.ReadFile(outPath)
+	for _, canonical := range []string{outPath, excPath, gatePath} {
+		if _, statErr := os.Stat(canonical); !os.IsNotExist(statErr) {
+			t.Fatalf("failed first run must not create canonical output %s: %v", canonical, statErr)
+		}
+	}
+	summaryBytes, err := os.ReadFile(failedOutputPath(outPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +322,7 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 	if len(doc.FailedSources) == 0 {
 		t.Fatal("partial liveness input must populate failed_sources")
 	}
-	gateBytes, err := os.ReadFile(gatePath)
+	gateBytes, err := os.ReadFile(failedOutputPath(gatePath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +333,7 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 	if gate.Passed {
 		t.Fatalf("partial run gate passed: %+v", gate)
 	}
-	excBytes, err := os.ReadFile(excPath)
+	excBytes, err := os.ReadFile(failedOutputPath(excPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,5 +351,225 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 		if item.LastResponseRaw != "" && item.LastResponseRaw != health.RedactedUpstreamPayloadPlaceholder {
 			t.Fatalf("last_response_raw not static placeholder: %q", item.LastResponseRaw)
 		}
+	}
+}
+
+func TestFetchLivenessRequiresGeneratedAtOnEveryPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("offset") {
+		case "0":
+			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 3, true, 1, "data_go_kr:1")))
+		case "1":
+			_, _ = w.Write([]byte(livenessPage("", 1, 3, true, 2, "data_go_kr:2")))
+		case "2":
+			_, _ = w.Write([]byte(livenessPage("2026-12-23T08:10:00Z", 2, 3, false, nil, "data_go_kr:3")))
+		default:
+			http.Error(w, "unexpected offset", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	var calls atomic.Int64
+	var exceptions []health.ExceptionQueueItem
+	res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+	if res.Complete || res.Reason != health.InputReasonPageGeneratedAtMismatch {
+		t.Fatalf("missing page generated_at must fail completeness: %+v", res)
+	}
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "missing generated_at") {
+		t.Fatalf("missing generated_at diagnostic absent: %v", res.Err)
+	}
+}
+
+func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
+	validOp := `{"operation_id":"dpr-op-00000001","observation_state":"current","raw_observation_state":"succeeded","incident_state":"operational","consecutive_failure_threshold":2,"pending_count":0,"availability":"operational"}`
+	cases := []struct {
+		name       string
+		body       string
+		wantOK     bool
+		wantReason string
+	}{
+		{name: "empty operation object", body: `{"operations":[{}]}`, wantReason: health.InputReasonParseFailed},
+		{name: "missing operation id", body: `{"operations":[{"observation_state":"current","incident_state":"operational","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
+		{name: "missing observation state", body: `{"operations":[{"operation_id":"op1","incident_state":"operational","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
+		{name: "missing incident state", body: `{"operations":[{"operation_id":"op1","observation_state":"current","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
+		{name: "invalid availability", body: `{"operations":[{"operation_id":"op1","observation_state":"current","incident_state":"operational","availability":"green"}]}`, wantReason: health.InputReasonParseFailed},
+		{name: "duplicate operation id", body: `{"operations":[` + validOp + `,` + validOp + `]}`, wantReason: health.InputReasonParseFailed},
+		{name: "no operations", body: `{"operations":[]}`, wantReason: health.InputReasonNoObservations},
+		{name: "valid real schema operation", body: `{"schema_version":"datapan.dependency-observation.v1","generated_at":"2026-12-23T14:00:05Z","operations":[` + validOp + `]}`, wantOK: true},
+		{name: "valid legacy operation fixture", body: `{"operations":[{"operation_id":"op1","observed_at":"2026-12-23T08:00:00Z","observation_state":"observed","incident_state":"none","availability":"operational","consecutive_failures":0}]}`, wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchDependencies(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if tc.wantOK {
+				if !res.Complete || res.Err != nil || res.Summary.Total != 1 || res.Summary.Operational != 1 {
+					t.Fatalf("valid dependency response rejected: %+v", res)
+				}
+				return
+			}
+			if res.Complete || res.Err == nil || res.Reason != tc.wantReason || res.Summary.Total != 0 || len(res.Details) != 0 {
+				t.Fatalf("malformed dependency response accepted/failed wrong: %+v", res)
+			}
+		})
+	}
+}
+
+func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string {
+	t.Helper()
+	path := filepath.Join(dir, "inventory.json")
+	inventory := map[string]any{
+		"schema_version": "datapan.health-coverage-inventory.v1",
+		"generated_at":   now.Format(time.RFC3339),
+		"entries": []map[string]any{{
+			"id":               "data_go_kr:1",
+			"source":           "data_go_kr",
+			"update_cadence":   "hourly",
+			"status":           "active",
+			"operations_count": 1,
+			"last_updated_at":  now.Add(-time.Hour).Format(time.RFC3339),
+		}},
+	}
+	raw, err := json.Marshal(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) {
+	const dependencyBody = `{"operations":[{"operation_id":"op1","observed_at":"2026-12-23T08:00:00Z","observation_state":"observed","incident_state":"none","availability":"operational","consecutive_failures":0}]}`
+	var failLiveness atomic.Bool
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failLiveness.Load() {
+			_, _ = w.Write([]byte(livenessPage("", 0, 1, false, nil, "data_go_kr:1")))
+			return
+		}
+		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(dependencyBody))
+	}))
+	defer dependenciesServer.Close()
+
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	inventoryPath := writeSingleDatasetInventory(t, dir, now)
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "exception-queue.json")
+	gatePath := filepath.Join(dir, "gate.json")
+	gatePolicy := health.DefaultSpecSweepGatePolicy()
+	run := func(policy health.SpecSweepGatePolicy) (bool, error) {
+		return runOnce(
+			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+			outPath, entriesPath, excPath, gatePath, "",
+			false, 1, time.Second, 5,
+			health.RetryPolicy{MaxRetries: 0}, true, policy, health.SpecAutomationScheduled,
+		)
+	}
+
+	passed, err := run(gatePolicy)
+	if err != nil || !passed {
+		t.Fatalf("initial good run failed: passed=%v err=%v", passed, err)
+	}
+	canonical := map[string][]byte{}
+	for _, path := range []string{outPath, entriesPath, excPath, gatePath} {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("initial good run missing canonical %s: %v", path, readErr)
+		}
+		canonical[path] = data
+	}
+
+	// Partial liveness evidence must fail without replacing the last good files.
+	failLiveness.Store(true)
+	passed, err = run(gatePolicy)
+	if err != nil {
+		t.Fatalf("failed refresh returned error: %v", err)
+	}
+	if passed {
+		t.Fatal("missing-generated-at refresh unexpectedly passed")
+	}
+	for _, path := range []string{outPath, entriesPath, excPath, gatePath} {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil || string(data) != string(canonical[path]) {
+			t.Fatalf("failed refresh replaced canonical output %s: err=%v", path, readErr)
+		}
+		if _, diagErr := os.ReadFile(failedOutputPath(path)); diagErr != nil {
+			t.Fatalf("failed refresh did not preserve diagnostic %s: %v", failedOutputPath(path), diagErr)
+		}
+	}
+	failedSummaryBytes, err := os.ReadFile(failedOutputPath(outPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedSummary health.SpecSweepDocument
+	if err := json.Unmarshal(failedSummaryBytes, &failedSummary); err != nil {
+		t.Fatal(err)
+	}
+	if failedSummary.InputCompleteness == nil || failedSummary.InputCompleteness.Status != health.InputStatusPartial ||
+		failedSummary.InputCompleteness.LivenessReason != health.InputReasonPageGeneratedAtMismatch {
+		t.Fatalf("diagnostic summary missing partial generation reason: %+v", failedSummary.InputCompleteness)
+	}
+	failedGateBytes, err := os.ReadFile(failedOutputPath(gatePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedGate health.SpecSweepGateResult
+	if err := json.Unmarshal(failedGateBytes, &failedGate); err != nil {
+		t.Fatal(err)
+	}
+	if failedGate.Passed {
+		t.Fatalf("diagnostic gate unexpectedly passed: %+v", failedGate)
+	}
+
+	// A complete-input gate failure must also preserve the prior good files.
+	failLiveness.Store(false)
+	failingGatePolicy := gatePolicy
+	failingGatePolicy.MinJudgedRatePct = -1
+	passed, err = run(failingGatePolicy)
+	if err != nil {
+		t.Fatalf("gate-failed refresh returned error: %v", err)
+	}
+	if passed {
+		t.Fatal("negative gate policy unexpectedly passed")
+	}
+	for path, want := range canonical {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil || string(data) != string(want) {
+			t.Fatalf("gate-failed refresh replaced canonical output %s: err=%v", path, readErr)
+		}
+	}
+	gateFailedSummaryBytes, err := os.ReadFile(failedOutputPath(outPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gateFailedSummary health.SpecSweepDocument
+	if err := json.Unmarshal(gateFailedSummaryBytes, &gateFailedSummary); err != nil {
+		t.Fatal(err)
+	}
+	if gateFailedSummary.InputCompleteness == nil || gateFailedSummary.InputCompleteness.Status != health.InputStatusComplete {
+		t.Fatalf("gate-failure diagnostic should preserve complete summary separately: %+v", gateFailedSummary.InputCompleteness)
+	}
+	gateFailureGateBytes, err := os.ReadFile(failedOutputPath(gatePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gateFailureGate health.SpecSweepGateResult
+	if err := json.Unmarshal(gateFailureGateBytes, &gateFailureGate); err != nil {
+		t.Fatal(err)
+	}
+	if gateFailureGate.Passed || len(gateFailureGate.FailedChecks) == 0 ||
+		!strings.Contains(strings.Join(gateFailureGate.FailedChecks, ";"), "outside [0,100]") {
+		t.Fatalf("gate-failure diagnostic missing out-of-range policy failure: %+v", gateFailureGate)
 	}
 }

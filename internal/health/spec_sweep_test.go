@@ -476,6 +476,58 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	if providerRes.Passed || !strings.Contains(strings.Join(providerRes.FailedChecks, ";"), "provider_incidents.provider_no_response_affected_sum=1 != exception_queue_summary.by_type=2") {
 		t.Fatalf("provider breakdown mismatch not rejected: %+v", providerRes)
 	}
+
+	provisionalOnly := consistentGateDoc()
+	provisionalOnly.TotalDatasets = 1
+	provisionalOnly.JudgedCount = 0
+	provisionalOnly.JudgedPct = 0
+	provisionalOnly.Metrics = SpecSweepMetrics{
+		JudgedRatePct: 0, HealthyRatePct: 0, StalledRatePct: 0, MissingValueRatePct: 0,
+		ConfirmedJudgedCount: 0, ConfirmedJudgedRatePct: 0,
+		ProvisionalJudgedCount: 1, ProvisionalJudgedRatePct: 100,
+		ConfirmedHealthyCount: 0, ConfirmedHealthyRatePct: 0,
+		ConfirmedStalledCount: 0, ConfirmedStalledRatePct: 0,
+		ProvisionalHealthyCount: 1, ProvisionalHealthyRatePct: 100,
+		ProvisionalStalledCount: 0, ProvisionalStalledRatePct: 0,
+	}
+	provisionalOnly.ProvisionalBreakdown = SpecSweepProvisionalBreakdown{
+		InferredCadenceHealthy: 1,
+		Reasons:                []string{"inferred_cadence_healthy"},
+	}
+	provisionalOnly.DirectRecheck = SpecSweepDirectRecheckSummary{
+		Performed: false, Status: DirectRecheckNotPerformed, NoDirectRecheckReason: DirectRecheckReasonDisabled,
+	}
+	provisionalOnly.ExceptionQueueSummary = ExceptionQueueSummary{Total: 0, ByType: ExceptionQueueByType{}}
+	provisionalOnly.VerdictCounts = SpecSweepVerdictCounts{ProvisionalHealthy: 1}
+	provisionalOnly.StalledBasis = SpecSweepStalledBasis{}
+	provisionalOnly.MissingValueCauses = SpecSweepMissingCauses{}
+	provisionalOnly.CadenceBreakdown = SpecSweepCadenceBreakdown{Inferred: 1}
+	provisionalOnly.BySource = []SpecSweepSourceSummary{{
+		Source: "data_go_kr", Total: 1, Judged: 0, MissingValue: 0,
+		ProvisionalJudged: 1, ProvisionalHealthy: 1, ProvisionalStalled: 0,
+		JudgedPct: 0, Failed: false,
+	}}
+	provisionalOnly.FailedSources = []string{}
+	provisionalOnly.CanarySummary = SpecSweepCanarySummary{Total: 1, Operational: 1, Escalated: 0}
+	provisionalOnly.ReprobeSummary = SpecSweepReprobeSummary{}
+	provisionalOnly.LivenessSummary = SpecSweepLivenessSummary{Joined: 1, Expected: 1, Unjoined: 0, FetchComplete: true}
+	provisionalOnly.InputCompleteness = &SpecSweepInputCompleteness{
+		Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
+		LivenessGeneratedAtFirst: "2026-12-23T09:00:00Z", LivenessGeneratedAtLast: "2026-12-23T09:00:00Z", LivenessGeneratedAtConsistent: true,
+		DependenciesRequested: true, DependenciesComplete: true,
+	}
+	defaultProvisional := EvaluateSpecSweepGate(provisionalOnly, policy)
+	if defaultProvisional.Passed || len(defaultProvisional.FailedChecks) != 1 ||
+		!strings.Contains(defaultProvisional.FailedChecks[0], "confirmed_judged_ratio=0/1") {
+		t.Fatalf("default threshold should only fail confirmed coverage for provisional-only fixture: %+v", defaultProvisional)
+	}
+	negativePolicy := policy
+	negativePolicy.MinJudgedRatePct = -1
+	negativeRes := EvaluateSpecSweepGate(provisionalOnly, negativePolicy)
+	if negativeRes.Passed || len(negativeRes.FailedChecks) != 1 ||
+		!strings.Contains(negativeRes.FailedChecks[0], "policy.min_judged_rate_pct=-1 is outside [0,100]") {
+		t.Fatalf("negative minimum bypassed confirmed coverage gate: %+v", negativeRes)
+	}
 }
 
 func TestRunSpecSweepDistinguishesInferredFallbackProvisional(t *testing.T) {
@@ -938,6 +990,204 @@ func TestExceptionQueueReplacesRawPayloadWithStaticPlaceholder(t *testing.T) {
 	}
 	if !strings.Contains(string(payload), RedactedUpstreamPayloadPlaceholder) {
 		t.Fatalf("expected static placeholder retained in last_response_raw: %s", payload)
+	}
+}
+
+func TestLookupNormalizesContradictoryEvidenceAndRedactsText(t *testing.T) {
+	const (
+		provMarker    = "LOOKUP_PROV_QUERY_SECRET"
+		missingMarker = "LOOKUP_MISSING_QUERY_SECRET"
+		stalledMarker = "LOOKUP_STALLED_QUERY_SECRET"
+	)
+	missingCause := MissingCauseNoOperationSpec
+	missingDefect := SpecDefectNoSpec
+	stalledBasis := StalledBasisDegradedNotReprobe
+	items := []DatasetSweepResult{
+		{
+			DatasetID: "data_go_kr:lookup-prov", Source: "data_go_kr", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: true, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "fresh?serviceKey=" + provMarker + "&extra=value", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceInferred,
+		},
+		{
+			DatasetID: "data_go_kr:lookup-missing", Source: "data_go_kr", Verdict: SpecVerdictMissingValue, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "missing?marker=" + missingMarker, MissingCause: &missingCause, ReprobeClass: ReprobeClassNone,
+			PrimaryDefect: &missingDefect, DefectCodes: []string{SpecDefectNoSpec}, CadenceSource: CadenceSourceNone,
+		},
+		{
+			DatasetID: "data_go_kr:lookup-stalled", Source: "data_go_kr", Verdict: SpecVerdictStalled, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: true, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "degraded?q=" + stalledMarker, StalledBasis: &stalledBasis, ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{SpecDefectEndpointUnreachable}, CadenceSource: CadenceSourceNone,
+		},
+	}
+	dir := t.TempDir()
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	var lines []string
+	for _, item := range items {
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(raw))
+	}
+	if err := os.WriteFile(entriesPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler, _ := NewPublicStatusHandler(staticStatusSource{}, []string{"https://status.statpan.com"})
+	handler.WithSpecSweepSource(NewFileSpecSweepSource("", entriesPath))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=data_go_kr:lookup-prov,data_go_kr:lookup-missing,data_go_kr:lookup-stalled", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lookup status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := schemas.ValidateHealthCoverageLookupV1(rec.Body.Bytes()); err != nil {
+		t.Fatalf("lookup schema invalid: %v body=%s", err, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, marker := range []string{provMarker, missingMarker, stalledMarker} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("lookup leaked marker %q: %s", marker, body)
+		}
+	}
+	var doc CoverageLookupDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]DatasetSweepResult{}
+	for _, item := range doc.Results {
+		byID[item.DatasetID] = item
+	}
+	for id, wantState := range map[string]string{
+		"data_go_kr:lookup-prov":    "provisional",
+		"data_go_kr:lookup-missing": "missing_value",
+		"data_go_kr:lookup-stalled": "provisional",
+	} {
+		got, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing lookup row %s: %+v", id, doc.Results)
+		}
+		if got.Confirmed || got.FreshnessVerified || got.EvidenceState != wantState {
+			t.Fatalf("contradictory lookup row %s not normalized: %+v", id, got)
+		}
+	}
+	if got := byID["data_go_kr:lookup-missing"]; got.LabelKO != "값 없음" || got.Provisional {
+		t.Fatalf("missing row label/provisional contradict evidence: %+v", got)
+	}
+	if got := byID["data_go_kr:lookup-prov"]; !got.Provisional {
+		t.Fatalf("provisional healthy row lost provisional flag: %+v", got)
+	}
+}
+
+func TestCandidateSourceProfilesExcludedFromAggregationAndLookup(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	active := DatasetSpecInput{
+		ID: "data_go_kr:active-real", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active",
+		SweepEligibility: "included", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
+	}
+	deleted := DatasetSpecInput{
+		ID: "data_go_kr:deleted-real", Source: "data_go_kr", UpdateCadence: "hourly", Status: "deleted",
+		SweepEligibility: "excluded_deleted", OperationsCount: 1, LastUpdatedAt: now.Add(-48 * time.Hour).Format(time.RFC3339),
+	}
+	candidate := DatasetSpecInput{
+		ID: "candidate_profile_alpha", Source: "candidate_profile_alpha", UpdateCadence: "추정:수시",
+		CadenceIsInferred: true, Status: "candidate", SweepEligibility: "excluded_candidate",
+		OperationsCount: 0, LastUpdatedAt: now.Add(-24 * time.Hour).Format(time.RFC3339),
+	}
+	otherCandidates := []DatasetSpecInput{
+		candidate,
+		{ID: "candidate_profile_beta", Source: "candidate_profile_beta", Status: "candidate", SweepEligibility: "excluded_candidate", UpdateCadence: "추정:수시"},
+		{ID: "candidate_profile_gamma", Source: "candidate_profile_gamma", Status: "candidate", SweepEligibility: "excluded_candidate", UpdateCadence: "추정:수시"},
+		{ID: "candidate_profile_delta", Source: "candidate_profile_delta", Status: "candidate", SweepEligibility: "excluded_candidate", UpdateCadence: "추정:수시"},
+	}
+	liveness := map[string]DatasetLiveObservation{
+		"data_go_kr:active-real":  {Present: true, Status: LivenessStatusOperational},
+		"data_go_kr:deleted-real": {Present: true, Status: LivenessStatusOperational},
+		candidate.ID:              {Present: true, Status: LivenessStatusDegraded},
+	}
+	cases := []struct {
+		name string
+		inv  SpecSweepInventory
+	}{
+		{"legacy candidate rows in entries", SpecSweepInventory{Entries: []DatasetSpecInput{active, deleted, candidate}}},
+		{"current candidate_sources separate", SpecSweepInventory{Entries: []DatasetSpecInput{active, deleted}, CandidateSources: otherCandidates}},
+		{"mixed legacy and current no double subtraction", SpecSweepInventory{Entries: []DatasetSpecInput{active, deleted, candidate}, CandidateSources: otherCandidates}},
+	}
+	var mixedReport SpecSweepReport
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := RunSpecSweep(tc.inv, nil, liveness, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+				RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 2, SpecAutomationScheduled)
+			s := report.Summary
+			if s.TotalDatasets != 2 || len(report.Entries) != 2 {
+				t.Fatalf("candidate profiles not excluded/double-subtracted: total=%d entries=%d", s.TotalDatasets, len(report.Entries))
+			}
+			if s.VerdictCounts.Healthy != 1 || s.VerdictCounts.Stalled != 1 || s.VerdictCounts.MissingValue != 0 {
+				t.Fatalf("unexpected verdicts after candidate exclusion: %+v", s.VerdictCounts)
+			}
+			if s.StalledBasis.SourceDeleted != 1 {
+				t.Fatalf("real deleted dataset excluded or misclassified: %+v", s.StalledBasis)
+			}
+			if s.LivenessSummary.Joined != 2 || s.LivenessSummary.Expected != 2 {
+				t.Fatalf("candidate liveness joined into totals: %+v", s.LivenessSummary)
+			}
+			if s.CadenceBreakdown.Inferred != 0 {
+				t.Fatalf("candidate inferred cadence leaked into summary: %+v", s.CadenceBreakdown)
+			}
+			for _, item := range report.Entries {
+				if item.DatasetID == candidate.ID {
+					t.Fatalf("candidate entry emitted in sweep: %+v", item)
+				}
+			}
+			for _, source := range s.BySource {
+				if source.Source == candidate.Source || source.Source == otherCandidates[1].Source {
+					t.Fatalf("candidate source leaked into by_source: %+v", source)
+				}
+			}
+			payload, _ := json.Marshal(report.ExceptionQueue)
+			if strings.Contains(string(payload), candidate.ID) {
+				t.Fatalf("candidate leaked into exception queue: %s", payload)
+			}
+			if gate := EvaluateSpecSweepGate(s, DefaultSpecSweepGatePolicy()); !gate.Passed {
+				t.Fatalf("candidate exclusion should leave a gate-passing two-real-dataset sweep: %+v", gate)
+			}
+			if tc.name == cases[2].name {
+				mixedReport = report
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	var lines []string
+	for _, item := range mixedReport.Entries {
+		raw, _ := json.Marshal(item)
+		lines = append(lines, string(raw))
+	}
+	entriesData := []byte(strings.Join(lines, "\n") + "\n")
+	if err := os.WriteFile(entriesPath, entriesData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(entriesData), candidate.ID) {
+		t.Fatalf("candidate profile leaked into lookup entries artifact: %s", entriesData)
+	}
+	lookup, err := NewFileSpecSweepSource("", entriesPath).Lookup(context.Background(), []string{candidate.ID, "data_go_kr:active-real", "data_go_kr:deleted-real"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lookup.Results) != 3 {
+		t.Fatalf("unexpected lookup rows: %+v", lookup.Results)
+	}
+	if got := lookup.Results[0]; got.DatasetID != candidate.ID || got.Source != "" || got.EvidenceState != "missing_value" || got.Confirmed {
+		t.Fatalf("candidate query did not resolve as absent synthetic missing row: %+v", got)
+	}
+	if got := lookup.Results[1]; got.Confirmed != true || got.EvidenceState != "confirmed" {
+		t.Fatalf("real active lookup row damaged: %+v", got)
+	}
+	if got := lookup.Results[2]; got.Confirmed != true || got.StalledBasis == nil || *got.StalledBasis != StalledBasisSourceDeleted {
+		t.Fatalf("real deleted lookup row damaged: %+v", got)
 	}
 }
 

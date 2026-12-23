@@ -210,12 +210,15 @@ type SpecSweepProvenance struct {
 }
 
 // SpecSweepInventory represents the Registry coverage inventory input.
+// CandidateSources are source profiles that are intentionally excluded from the
+// sweep; legacy inventories may instead carry those profiles inside Entries.
 type SpecSweepInventory struct {
 	SchemaVersion        string              `json:"schema_version"`
 	GeneratedAt          string              `json:"generated_at"`
 	SourceRegistrySHA256 string              `json:"source_registry_sha256"`
 	Provenance           SpecSweepProvenance `json:"provenance,omitempty"`
 	Entries              []DatasetSpecInput  `json:"entries"`
+	CandidateSources     []DatasetSpecInput  `json:"candidate_sources,omitempty"`
 }
 
 // DatasetSpecInput contains the spec fields for a single dataset.
@@ -226,9 +229,30 @@ type DatasetSpecInput struct {
 	UpdateCadence     string `json:"update_cadence"`
 	CadenceIsInferred bool   `json:"cadence_is_inferred"`
 	Status            string `json:"status"`
+	SweepEligibility  string `json:"sweep_eligibility"`
 	OperationsCount   int    `json:"operations_count"`
 	LastUpdatedAt     string `json:"last_updated_at"`
 	HealthProbed      bool   `json:"health_probed"`
+}
+
+// sweepEligibleEntries excludes legacy candidate source profiles that older
+// inventories embedded in entries. Current inventories (which keep those
+// profiles in candidate_sources and out of entries) are naturally unchanged,
+// so filtering never subtracts the same profiles twice. Real deleted datasets
+// keep their source_deleted verdict and are deliberately not excluded here.
+func sweepEligibleEntries(entries []DatasetSpecInput) []DatasetSpecInput {
+	eligible := make([]DatasetSpecInput, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Status == "deleted" {
+			eligible = append(eligible, entry)
+			continue
+		}
+		if entry.Status == "candidate" || entry.SweepEligibility == "excluded_candidate" {
+			continue
+		}
+		eligible = append(eligible, entry)
+	}
+	return eligible
 }
 
 // DatasetSpecEnrichment holds optional spec completeness facts extracted from
@@ -1296,7 +1320,8 @@ func RunSpecSweepWithInputs(
 	}
 	nowStr := now.UTC().Format(time.RFC3339)
 
-	results := make([]DatasetSweepResult, 0, len(inventory.Entries))
+	entries := sweepEligibleEntries(inventory.Entries)
+	results := make([]DatasetSweepResult, 0, len(entries))
 	var verdicts SpecSweepVerdictCounts
 	var stalledBasis SpecSweepStalledBasis
 	var missingCauses SpecSweepMissingCauses
@@ -1400,7 +1425,7 @@ func RunSpecSweepWithInputs(
 	}
 
 	sourceMap := map[string]*SpecSweepSourceSummary{}
-	for _, entry := range inventory.Entries {
+	for _, entry := range entries {
 		enrich, hasEnrich := enrichment[entry.ID]
 		obs := liveness[entry.ID]
 		if !obs.Present && strings.HasPrefix(entry.ID, "data_go_kr:") {
@@ -2087,14 +2112,91 @@ func (s *FileSpecSweepSource) Summary(ctx context.Context) (SpecSweepDocument, e
 	return s.loadSummary()
 }
 
+func redactStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	redacted := redactArtifactString(*value)
+	return &redacted
+}
+
+func isKnownLookupPrimaryReason(reason string) bool {
+	switch reason {
+	case SpecDefectSourceDeleted, SpecDefectNoSpec, SpecDefectMissingCadence, SpecDefectMissingUpdatedAt,
+		SpecDefectMissingSchema, SpecDefectMissingKey, SpecDefectEndpointUnreachable, SpecDefectSchemaMismatch,
+		MissingCauseNoOperationSpec, MissingCauseSourceCandidateNoMetadata, MissingCauseSweepNotLoaded,
+		StalledBasisDegradedNotReprobe, StalledBasisSpecBrokenUnconfirmed,
+		"stalled_beyond_threshold", "fresh_within_threshold",
+		ReprobeClassKeyRequired, ReprobeClassRequestBuildDefect, ReprobeClassBusinessError,
+		ReprobeClassEndpointHTMLRedirect, ReprobeClassProbeBlocked, ReprobeClassURLDefect,
+		ReprobeClassDNSError, ReprobeClassNoResponse:
+		return true
+	}
+	for _, suffix := range []string{"_stalled_beyond_threshold", "_fresh_within_threshold"} {
+		if strings.HasSuffix(reason, suffix) {
+			prefix := strings.TrimSuffix(reason, suffix)
+			switch prefix {
+			case ReprobeClassKeyRequired, ReprobeClassRequestBuildDefect, ReprobeClassBusinessError,
+				ReprobeClassEndpointHTMLRedirect, ReprobeClassSchemaMismatch, ReprobeClassProbeBlocked,
+				ReprobeClassDNSError, ReprobeClassNoResponse:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeLookupPrimaryReason(reason string) string {
+	if isKnownLookupPrimaryReason(reason) {
+		return reason
+	}
+	return "redacted_reason"
+}
+
 func normalizeLookupEvidence(item *DatasetSweepResult) {
 	if item == nil {
 		return
 	}
-	item.Confirmed = item.Verdict != SpecVerdictMissingValue && !item.Provisional
-	if item.EvidenceState == "" {
-		item.EvidenceState = evidenceStateFor(item.Verdict, item.Provisional)
+	item.DatasetID = redactArtifactString(item.DatasetID)
+	item.Source = redactArtifactString(item.Source)
+	item.PrimaryReason = sanitizeLookupPrimaryReason(redactArtifactString(item.PrimaryReason))
+	item.ReprobeClass = redactArtifactString(item.ReprobeClass)
+	item.CadenceSource = redactArtifactString(item.CadenceSource)
+	item.StalledBasis = redactStringPtr(item.StalledBasis)
+	item.MissingCause = redactStringPtr(item.MissingCause)
+	item.PrimaryDefect = redactStringPtr(item.PrimaryDefect)
+	item.LastUpdatedAt = redactStringPtr(item.LastUpdatedAt)
+	if item.DefectCodes != nil {
+		redacted := make([]string, len(item.DefectCodes))
+		for i, code := range item.DefectCodes {
+			redacted[i] = redactArtifactString(code)
+		}
+		item.DefectCodes = redacted
 	}
+
+	knownVerdict := item.Verdict == SpecVerdictHealthy || item.Verdict == SpecVerdictStalled
+	if item.Verdict == SpecVerdictMissingValue || !knownVerdict {
+		item.Provisional = false
+		item.Confirmed = false
+		item.FreshnessVerified = false
+		item.EvidenceState = "missing_value"
+		item.LabelKO = verdictLabelKO(item.Verdict)
+		return
+	}
+
+	provisional := item.Provisional || item.EvidenceState == "provisional" ||
+		item.CadenceSource == CadenceSourceInferred || item.CadenceSource == CadenceSourceDefaultFallback
+	if item.StalledBasis != nil {
+		switch *item.StalledBasis {
+		case StalledBasisInferredCadence, StalledBasisFallback365d, StalledBasisDegradedNotReprobe, StalledBasisSpecBrokenUnconfirmed:
+			provisional = true
+		}
+	}
+	item.Provisional = provisional
+	item.Confirmed = !provisional
+	item.EvidenceState = evidenceStateFor(item.Verdict, provisional)
+	item.FreshnessVerified = item.Confirmed && item.Verdict == SpecVerdictHealthy && item.CadenceSource == CadenceSourceDeclared
+	item.LabelKO = verdictLabelKO(item.Verdict)
 }
 
 func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, now time.Time) (CoverageLookupDocument, error) {
@@ -2109,10 +2211,12 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 	for _, id := range datasetIDs {
 		if entries != nil {
 			if hit, ok := entries[id]; ok {
+				normalizeLookupEvidence(&hit)
 				results = append(results, hit)
 				continue
 			}
 			if hit, ok := entries["data_go_kr:"+id]; ok {
+				normalizeLookupEvidence(&hit)
 				results = append(results, hit)
 				continue
 			}
@@ -2237,6 +2341,9 @@ func (h *PublicStatusHandler) serveCoverageLookupJSON(w http.ResponseWriter, r *
 		var empty FileSpecSweepSource
 		doc, _ = empty.Lookup(r.Context(), ids, now)
 	}
+	for i := range doc.Results {
+		normalizeLookupEvidence(&doc.Results[i])
+	}
 	data, err := json.Marshal(doc)
 	if err != nil || schemas.ValidateHealthCoverageLookupV1(data) != nil {
 		writePublicError(w, http.StatusServiceUnavailable)
@@ -2307,6 +2414,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	}
 	if !isFiniteFloat(policy.MinJudgedRatePct) {
 		failed = append(failed, fmt.Sprintf("policy.min_judged_rate_pct=%v is not finite", policy.MinJudgedRatePct))
+	} else if policy.MinJudgedRatePct < 0 || policy.MinJudgedRatePct > 100 {
+		failed = append(failed, fmt.Sprintf("policy.min_judged_rate_pct=%v is outside [0,100]", policy.MinJudgedRatePct))
 	} else if doc.TotalDatasets > 0 {
 		// Compare the unrounded confirmed ratio: a value that merely rounds to
 		// the threshold (for example 11865/12490 = 94.996%) must still fail.

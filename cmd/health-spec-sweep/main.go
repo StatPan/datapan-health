@@ -389,6 +389,11 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 				result.Err = parseErr
 				return result
 			}
+			if info.GeneratedAt == "" {
+				result.Reason = health.InputReasonPageGeneratedAtMismatch
+				result.Err = fmt.Errorf("liveness bare fallback page missing generated_at")
+				return result
+			}
 			result.GeneratedAtFirst = info.GeneratedAt
 			result.GeneratedAtLast = info.GeneratedAt
 			result.Pages = 1
@@ -419,14 +424,17 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 			return result
 		}
 		result.Pages++
-		if info.GeneratedAt != "" {
-			if result.GeneratedAtFirst == "" {
-				result.GeneratedAtFirst = info.GeneratedAt
-			}
-			result.GeneratedAtLast = info.GeneratedAt
-			if result.GeneratedAtFirst != result.GeneratedAtLast {
-				result.GeneratedAtConsistent = false
-			}
+		if info.GeneratedAt == "" {
+			result.Reason = health.InputReasonPageGeneratedAtMismatch
+			result.Err = fmt.Errorf("liveness page at offset %d missing generated_at", offset)
+			return result
+		}
+		if result.GeneratedAtFirst == "" {
+			result.GeneratedAtFirst = info.GeneratedAt
+		}
+		result.GeneratedAtLast = info.GeneratedAt
+		if result.GeneratedAtFirst != result.GeneratedAtLast {
+			result.GeneratedAtConsistent = false
 		}
 		if totalExpected < 0 {
 			totalExpected = info.Total
@@ -623,9 +631,15 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 		result.Err = err
 		return result
 	}
-	result.Summary.Total = len(doc.Operations)
-	result.Details = make([]health.CanaryLiveStatus, 0, len(doc.Operations))
-	for _, rawOp := range doc.Operations {
+	if len(doc.Operations) == 0 {
+		result.Reason = health.InputReasonNoObservations
+		result.Err = fmt.Errorf("dependencies response has no operations")
+		return result
+	}
+	summary := health.SpecSweepCanarySummary{}
+	details := make([]health.CanaryLiveStatus, 0, len(doc.Operations))
+	seenIDs := map[string]bool{}
+	for index, rawOp := range doc.Operations {
 		var op struct {
 			OperationID         string `json:"operation_id"`
 			ObservedAt          string `json:"observed_at"`
@@ -637,10 +651,45 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 		}
 		if err := json.Unmarshal(rawOp, &op); err != nil {
 			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("parsing dependency operation: %w", err)
+			result.Err = fmt.Errorf("parsing dependency operation %d: %w", index, err)
 			return result
 		}
-		result.Details = append(result.Details, health.CanaryLiveStatus{
+		op.OperationID = strings.TrimSpace(op.OperationID)
+		op.ObservedAt = strings.TrimSpace(op.ObservedAt)
+		op.ObservationState = strings.TrimSpace(op.ObservationState)
+		op.IncidentState = strings.TrimSpace(op.IncidentState)
+		op.Availability = strings.TrimSpace(op.Availability)
+		if op.OperationID == "" {
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("dependency operation %d missing operation_id", index)
+			return result
+		}
+		if seenIDs[op.OperationID] {
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("dependency operation %d duplicate operation_id %q", index, op.OperationID)
+			return result
+		}
+		seenIDs[op.OperationID] = true
+		switch op.ObservationState {
+		case "current", "stale", "not_observed", "observed":
+		default:
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("dependency operation %q invalid observation_state %q", op.OperationID, op.ObservationState)
+			return result
+		}
+		if op.IncidentState == "" {
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("dependency operation %q missing incident_state", op.OperationID)
+			return result
+		}
+		switch op.Availability {
+		case "operational", "degraded", "unknown":
+		default:
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("dependency operation %q invalid availability %q", op.OperationID, op.Availability)
+			return result
+		}
+		details = append(details, health.CanaryLiveStatus{
 			OperationID:         op.OperationID,
 			ObservationState:    op.ObservationState,
 			Availability:        op.Availability,
@@ -650,14 +699,17 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			ObservedAt:          op.ObservedAt,
 			RawJSON:             string(rawOp),
 		})
-		if op.ObservationState == "not_observed" || op.Availability == "" {
-			result.Summary.MissingValue++
+		if op.ObservationState == "not_observed" || op.ObservationState == "stale" || op.Availability == "unknown" {
+			summary.MissingValue++
 		} else if op.Availability == "operational" {
-			result.Summary.Operational++
+			summary.Operational++
 		} else {
-			result.Summary.Degraded++
+			summary.Degraded++
 		}
 	}
+	summary.Total = len(doc.Operations)
+	result.Summary = summary
+	result.Details = details
 	result.Complete = true
 	return result
 }
@@ -671,6 +723,60 @@ func writeAtomic(path string, content []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// failedOutputPath keeps diagnostic evidence for a failed/partial refresh
+// separate from the canonical path holding the last good sweep output.
+func failedOutputPath(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	return path + ".failed"
+}
+
+func writeEntriesFile(path string, entries []health.DatasetSweepResult) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("creating entries directory: %w", err)
+	}
+	tmp := path + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return fmt.Errorf("creating entries file: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	w := bufio.NewWriter(f)
+	for _, item := range entries {
+		line, mErr := json.Marshal(item)
+		if mErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("marshaling entry: %w", mErr)
+		}
+		if _, wErr := w.Write(line); wErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("writing entry: %w", wErr)
+		}
+		if wErr := w.WriteByte('\n'); wErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("writing entry newline: %w", wErr)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("flushing entries file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("closing entries file: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("renaming entries file: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 func runOnce(
@@ -764,56 +870,47 @@ func runOnce(
 		return false, fmt.Errorf("summary failed schema validation: %w", err)
 	}
 
-	if strings.TrimSpace(outPath) != "" {
-		if err := writeAtomic(outPath, append(summaryJSON, '\n')); err != nil {
+	gate := health.EvaluateSpecSweepGate(report.Summary, gatePolicy)
+	inputsComplete := report.Summary.InputCompleteness == nil || report.Summary.InputCompleteness.Status == health.InputStatusComplete
+	// Only a complete, gate-passing sweep may promote outputs to canonical
+	// paths. A failed or partial refresh writes diagnostics to *.failed so it
+	// never replaces previously good outputs.
+	promoteOutputs := inputsComplete && gate.Passed
+	targetPath := func(path string) string {
+		if strings.TrimSpace(path) == "" {
+			return ""
+		}
+		if promoteOutputs {
+			return path
+		}
+		return failedOutputPath(path)
+	}
+
+	if target := targetPath(outPath); target != "" {
+		if err := writeAtomic(target, append(summaryJSON, '\n')); err != nil {
 			return false, fmt.Errorf("writing summary: %w", err)
 		}
 	}
-	if strings.TrimSpace(outExceptionQueuePath) != "" {
+	if target := targetPath(outExceptionQueuePath); target != "" {
 		excJSON, mErr := json.MarshalIndent(report.ExceptionQueue, "", "  ")
 		if mErr != nil {
 			return false, fmt.Errorf("marshaling exception queue: %w", mErr)
 		}
-		if err := writeAtomic(outExceptionQueuePath, append(excJSON, '\n')); err != nil {
+		if err := writeAtomic(target, append(excJSON, '\n')); err != nil {
 			return false, fmt.Errorf("writing exception queue: %w", err)
 		}
 	}
-	if strings.TrimSpace(outEntriesPath) != "" {
-		if err := os.MkdirAll(filepath.Dir(outEntriesPath), 0o755); err != nil {
-			return false, fmt.Errorf("creating entries directory: %w", err)
-		}
-		tmp := outEntriesPath + ".tmp"
-		f, err := os.Create(tmp)
-		if err != nil {
-			return false, fmt.Errorf("creating entries file: %w", err)
-		}
-		w := bufio.NewWriter(f)
-		for _, item := range report.Entries {
-			line, mErr := json.Marshal(item)
-			if mErr != nil {
-				f.Close()
-				return false, fmt.Errorf("marshaling entry: %w", mErr)
-			}
-			_, _ = w.Write(line)
-			_ = w.WriteByte('\n')
-		}
-		if err := w.Flush(); err != nil {
-			f.Close()
-			return false, fmt.Errorf("flushing entries file: %w", err)
-		}
-		_ = f.Close()
-		if err := os.Rename(tmp, outEntriesPath); err != nil {
-			return false, fmt.Errorf("renaming entries file: %w", err)
+	if target := targetPath(outEntriesPath); target != "" {
+		if err := writeEntriesFile(target, report.Entries); err != nil {
+			return false, fmt.Errorf("writing entries: %w", err)
 		}
 	}
-
-	gate := health.EvaluateSpecSweepGate(report.Summary, gatePolicy)
-	if strings.TrimSpace(outGatePath) != "" {
+	if target := targetPath(outGatePath); target != "" {
 		gateJSON, mErr := json.MarshalIndent(gate, "", "  ")
 		if mErr != nil {
 			return false, fmt.Errorf("marshaling gate result: %w", mErr)
 		}
-		if err := writeAtomic(outGatePath, append(gateJSON, '\n')); err != nil {
+		if err := writeAtomic(target, append(gateJSON, '\n')); err != nil {
 			return false, fmt.Errorf("writing gate result: %w", err)
 		}
 	}
@@ -823,8 +920,12 @@ func runOnce(
 		fmt.Fprintf(os.Stderr, "GATE FAILED: %s\n", strings.Join(gate.FailedChecks, "; "))
 		return false, nil
 	}
-	if report.Summary.InputCompleteness != nil && report.Summary.InputCompleteness.Status != health.InputStatusComplete {
-		fmt.Fprintf(os.Stderr, "INCOMPLETE INPUTS: status=%s\n", report.Summary.InputCompleteness.Status)
+	if !inputsComplete {
+		status := "missing"
+		if report.Summary.InputCompleteness != nil {
+			status = report.Summary.InputCompleteness.Status
+		}
+		fmt.Fprintf(os.Stderr, "INCOMPLETE INPUTS: status=%s\n", status)
 		return false, nil
 	}
 	return true, nil
@@ -838,10 +939,10 @@ func main() {
 	livenessTargetsPath := flag.String("liveness-targets", "config/liveness-targets.v1.json", "path to liveness-targets.v1.json for endpoint URLs during re-probe")
 	livenessURL := flag.String("liveness-url", "", "optional live /datapan/v1/liveness URL to join HTTP reachability")
 	dependenciesURL := flag.String("dependencies-url", "", "optional live /datapan/v1/dependencies URL to join canary summary")
-	outPath := flag.String("out", "", "optional output path for redacted summary JSON (datapan.health-spec-sweep.v1)")
-	outEntriesPath := flag.String("out-entries", "", "optional output path for per-dataset NDJSON verdicts")
-	outExceptionQueuePath := flag.String("out-exception-queue", "", "optional output path for structured exception queue JSON")
-	outGatePath := flag.String("out-gate", "", "optional output path for pass/fail gate result JSON")
+	outPath := flag.String("out", "", "optional canonical output path for redacted summary JSON (datapan.health-spec-sweep.v1); failed/partial runs write <path>.failed instead of replacing good output")
+	outEntriesPath := flag.String("out-entries", "", "optional canonical output path for per-dataset NDJSON verdicts; failed/partial runs write <path>.failed")
+	outExceptionQueuePath := flag.String("out-exception-queue", "", "optional canonical output path for structured exception queue JSON; failed/partial runs write <path>.failed")
+	outGatePath := flag.String("out-gate", "", "optional canonical output path for pass/fail gate result JSON; failed/partial runs write <path>.failed")
 	baselinePath := flag.String("baseline-summary", "", "optional prior summary JSON path for side-by-side stalled comparison")
 	reprobeEnabled := flag.Bool("reprobe-degraded", false, "re-probe degraded endpoints to classify root causes")
 	reprobeConcurrency := flag.Int("reprobe-concurrency", 16, "concurrency for degraded endpoint re-probes")
@@ -851,7 +952,7 @@ func main() {
 	retryInterval := flag.Duration("retry-interval", time.Second, "delay between mechanical HTTP retries")
 	enforceGate := flag.Bool("enforce-gate", false, "exit 1 when the spec-sweep gate thresholds fail")
 	defaultGate := health.DefaultSpecSweepGatePolicy()
-	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum unrounded confirmed judged ratio percentage required to pass gate (provisional outcomes excluded; non-finite values rejected)")
+	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum unrounded confirmed judged ratio percentage required to pass gate, in [0,100] (provisional outcomes excluded; non-finite or out-of-range values rejected)")
 	gateMaxURLDefects := flag.Int("gate-max-url-defects", defaultGate.MaxURLDefects, "maximum url_defect count allowed to pass gate")
 	gateMaxProbeBlocked := flag.Int("gate-max-probe-blocked", defaultGate.MaxProbeBlocked, "maximum probe_blocked count allowed to pass gate")
 	gateMaxConnFailures := flag.Int("gate-max-connection-failures", defaultGate.MaxConnectionFailures, "maximum confirmed connection_failure stalled count allowed to pass gate")

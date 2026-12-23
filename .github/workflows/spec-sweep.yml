@@ -79,7 +79,10 @@ jobs:
           name: spec-sweep-report
           path: |
             ${{ runner.temp }}/spec-sweep/summary.json
+            ${{ runner.temp }}/spec-sweep/summary.json.failed
             ${{ runner.temp }}/spec-sweep/exception-queue.json
+            ${{ runner.temp }}/spec-sweep/exception-queue.json.failed
             ${{ runner.temp }}/spec-sweep/gate.json
+            ${{ runner.temp }}/spec-sweep/gate.json.failed
           retention-days: 14
           if-no-files-found: warn

@@ -48,16 +48,26 @@ connection failures. `direct_recheck` states whether actual re-probes ran and,
 when not, the known reason (`disabled`, `not_requested`, etc.), separating
 metadata fallback from missing authorization. Per-dataset lookup output carries
 `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`)
-so provisional rows are never labeled confirmed.
+so provisional rows are never labeled confirmed. The file-backed lookup loader
+recomputes confirmed/freshness/evidence fields and redacts untrusted text, so a
+tampered entry cannot serve contradictory confirmed evidence. Candidate source
+profiles (`status=candidate`, `sweep_eligibility=excluded_candidate`) are
+excluded before counts, gate, queue, and lookup aggregation whether they appear
+inside legacy `entries` or the current separate `candidate_sources` array; this
+never double-subtracts current inventories and never excludes real deleted
+datasets.
 
 The sweep fails closed on incomplete pagination, malformed pages, duplicate or
-inconsistent entry metadata, differing liveness page `generated_at` values, or
+inconsistent entry metadata, any liveness page missing `generated_at`, differing
+liveness page `generated_at` values, malformed/empty dependency operations, or
 missing liveness/dependency inputs: `input_completeness.status` becomes
 `partial` with a reason, and the gate requires complete requested inputs and no
 `failed_sources`. The gate reconciles confirmed/provisional verdicts, stalled
 bases, source and provider breakdowns, and exception-queue totals. Its minimum
-judged threshold compares the unrounded confirmed ratio and rejects non-finite
-values, so a ratio that rounds to the threshold from below still fails.
+judged threshold must stay in `[0,100]`, rejects non-finite/negative values, and
+compares the unrounded confirmed ratio, so a ratio that rounds to the threshold
+from below still fails. Failed or partial refreshes never replace canonical
+output files: diagnostic evidence is written to `<path>.failed` alongside them.
 Exception-queue artifacts redact upstream payloads, transport causes, and query
 secrets; scheduled CI joins only Health-owned status endpoints and does not
 run upstream provider re-probes.
