@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.datapan.dev/datapan.pipeline-freshness-status.v1.schema.json",
-  "title": "Datapan public pipeline freshness and HF-to-DB projection status v1",
+  "title": "Datapan public pipeline content-advancement and HF-to-DB projection status v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,6 +10,8 @@
     "receipt_reported_at",
     "receipt_state",
     "overall_state",
+    "gate_passed",
+    "blocked_domains",
     "summary",
     "domains"
   ],
@@ -19,11 +21,17 @@
     "receipt_reported_at": { "type": ["string", "null"], "format": "date-time" },
     "receipt_state": { "enum": ["fresh", "stale", "unavailable", "invalid"] },
     "overall_state": { "enum": ["healthy", "degraded", "critical", "unknown"] },
+    "gate_passed": { "type": "boolean" },
+    "blocked_domains": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "enum": ["assembly", "camping", "fsc", "macro", "weather"] }
+    },
     "summary": { "$ref": "#/$defs/summary" },
     "domains": {
       "type": "array",
-      "minItems": 4,
-      "maxItems": 4,
+      "minItems": 5,
+      "maxItems": 5,
       "items": { "$ref": "#/$defs/domainStatus" }
     }
   },
@@ -31,7 +39,8 @@
     { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "assembly" } } } } } },
     { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "camping" } } } } } },
     { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "fsc" } } } } } },
-    { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "macro" } } } } } }
+    { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "macro" } } } } } },
+    { "properties": { "domains": { "contains": { "properties": { "domain": { "const": "weather" } } } } } }
   ],
   "$defs": {
     "summary": {
@@ -60,9 +69,16 @@
       "required": [
         "domain",
         "schedule_state",
+        "expected_refresh_hours",
+        "stall_threshold_hours",
         "state",
         "severity",
         "reason",
+        "content_advanced",
+        "content_stall_hours",
+        "last_content_changed_at",
+        "max_data_timestamp",
+        "row_count",
         "last_collect_ok_at",
         "last_project_ok_at",
         "latest_data_date",
@@ -71,11 +87,14 @@
         "data_age_days"
       ],
       "properties": {
-        "domain": { "enum": ["assembly", "camping", "fsc", "macro"] },
+        "domain": { "enum": ["assembly", "camping", "fsc", "macro", "weather"] },
         "schedule_state": { "enum": ["active", "paused_by_policy", "unknown"] },
+        "expected_refresh_hours": { "type": "integer", "minimum": 1 },
+        "stall_threshold_hours": { "type": "integer", "minimum": 2 },
         "state": {
           "enum": [
             "healthy",
+            "content_stalled",
             "projection_lag",
             "projection_stalled",
             "data_date_stalled",
@@ -86,6 +105,11 @@
         },
         "severity": { "enum": ["ok", "warn", "critical", "unknown"] },
         "reason": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "content_advanced": { "type": ["boolean", "null"] },
+        "content_stall_hours": { "type": ["number", "null"], "minimum": 0 },
+        "last_content_changed_at": { "type": ["string", "null"], "format": "date-time" },
+        "max_data_timestamp": { "type": ["string", "null"], "format": "date-time" },
+        "row_count": { "type": ["integer", "null"], "minimum": 0 },
         "last_collect_ok_at": { "type": ["string", "null"], "format": "date-time" },
         "last_project_ok_at": { "type": ["string", "null"], "format": "date-time" },
         "latest_data_date": {

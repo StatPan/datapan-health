@@ -12,7 +12,8 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/apis/{registry_api_id}/` | Korean HTML API detail | Full source description and API functions, paged at 50 rows. Shows status only for an exact configured-function join; never infers API-wide health. |
 | `GET /datapan/services/` | Korean HTML | Datapan-owned service status and a separate aggregate scheduler readiness projection. |
 | `GET /datapan/dependencies/` | Korean HTML | Results for the ten configured external API functions, with allowlisted explanation/actions and up to 50 Gatus result-receipt history points per function. |
-| `GET /datapan/v1/pipelines` | `datapan.pipeline-freshness-status.v1` | Redacted pipeline collection freshness and HF-to-DB projection lag status for `assembly`, `camping`, `fsc`, `macro`. Evaluates an internal redacted JSON receipt (`PIPELINE_FRESHNESS_STATE`) with zero DB/bucket access; fails closed to `unknown`/`stale` when missing, invalid, or expired. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
+| `GET /datapan/v1/pipelines` | `datapan.pipeline-freshness-status.v1` | Redacted content-advancement and HF-to-DB projection status for `assembly`, `camping`, `fsc`, `macro`, `weather`. Flags `content_stalled` at `2×` expected refresh even when job exit codes succeed; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
+| `GET /datapan/v1/pipelines/gate` | `datapan.pipeline-release-gate.v1` | Release gate verdict (`?domains=weather,camping` optional). Returns `HTTP 200` (`gate_passed: true`) when every requested domain is `healthy` or `paused`, or `HTTP 503` (`gate_passed: false`, `Cache-Control: no-store`) when any domain is stalled/stale/unknown. |
 | `GET /datapan/v1/liveness` | `datapan.health-liveness.v1` | Paginated summary-only liveness list (`limit` default 100, max 500; `offset` default 0, max 100000; `status`, `q` max 128B, `sort`). Strictly omits `history` arrays; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/liveness/{dataset_id}` | `datapan.health-liveness-detail.v1` | Single-dataset liveness detail with `compact.v1` history tuples `[t, s, c, ms, r]`. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
@@ -125,32 +126,32 @@ Schema: `schemas/datapan.health-liveness-list.v1.schema.json` (`schema_version`:
 
 ## Pipeline freshness & HF-to-DB projection contract
 
-`GET /datapan/v1/pipelines` surfaces domain-level collection freshness and
-HF-to-DB projection lag without giving `datapan-health` any database DSN, SQL
-query, credential, or private bucket URI.
+`GET /datapan/v1/pipelines` and `GET /datapan/v1/pipelines/gate` evaluate
+**content advancement** (output hash delta, row-count delta, `max_data_timestamp`,
+`last_content_changed_at`) ahead of execution timestamps so jobs that exit `0`
+without advancing data still trigger `content_stalled` (`critical`), active
+alerts, and release-gate blocks.
 
 - **Input receipt (`PIPELINE_FRESHNESS_STATE`)**: strict schema
   `schemas/datapan.pipeline-freshness-receipt.v1.schema.json`
-  (`schema_version`: `datapan.pipeline-freshness-receipt.v1`,
-  `additionalProperties: false`). Contains only `reported_at` and per-domain
-  `domain`, `schedule_state`, `last_collect_ok_at`, `last_project_ok_at`,
-  `latest_data_date`, `projected_rows_positive`, and optional allowlisted
-  `redacted_note`.
-- **Output status**: strict schema
-  `schemas/datapan.pipeline-freshness-status.v1.schema.json`
-  (`schema_version`: `datapan.pipeline-freshness-status.v1`). Always returns
-  all four domains (`assembly`, `camping`, `fsc`, `macro`).
+  (`additionalProperties: false`, zero DB DSNs/SQL/bucket URIs/raw rows).
+- **Output status**: `schemas/datapan.pipeline-freshness-status.v1.schema.json`
+  covering `assembly`, `camping`, `fsc`, `macro`, and `weather`.
+- **Gate verdict**: `schemas/datapan.pipeline-release-gate.v1.schema.json`
+  via `GET /datapan/v1/pipelines/gate` (`HTTP 200` pass / `HTTP 503` block,
+  `Cache-Control: no-store`) or CLI `health-pipeline-gate` (exit `0` / `1`).
+- **Active alerting**: `health-pipeline-gate` optionally pushes per-domain
+  results (`pipeline_<domain>`) to Gatus and posts concise redacted alerts to
+  `PIPELINE_ALERT_WEBHOOK_URL` whenever any domain is blocked or stalled.
 - **Receipt heartbeat**: receipts older than `30m` mark `receipt_state: "stale"`
   and fail active domains closed to `stale` (`warn`). Missing or invalid
-  receipts fail all domains closed to `unknown`.
-- **Thresholds (active domains)**:
-  - `fsc` (and active `assembly`): projection lag warn `> 6h`, stalled `> 24h`,
-    stale success `> 36h`, data date warn `> 4d` / critical `> 7d`.
-  - `macro`: projection lag warn `> 6h`, stalled `> 24h`, stale success `> 36h`,
-    data date warn `> 3d` / critical `> 7d`.
-  - `camping`: projection lag warn `> 12h`, stalled `> 48h`, stale success
-    `> 72h`, data date warn `> 7d` / critical `> 14d`.
-  - `assembly` with `schedule_state: "paused_by_policy"` reports `paused` (`ok`).
+  receipts fail all domains closed to `unknown` and block the gate.
+- **Thresholds (`2×` expected refresh for `content_stalled`)**:
+  - `weather`: refresh `6h` → content stall `> 12h`; lag warn `> 3h` / stalled `> 12h`; data date warn `> 1d` / critical `> 2d`.
+  - `fsc` (and active `assembly`): refresh `24h` → content stall `> 48h`; lag warn `> 6h` / stalled `> 24h`; data date warn `> 4d` / critical `> 7d`.
+  - `macro`: refresh `24h` → content stall `> 48h`; lag warn `> 6h` / stalled `> 24h`; data date warn `> 3d` / critical `> 7d`.
+  - `camping`: refresh `24h` → content stall `> 48h`; lag warn `> 12h` / stalled `> 48h`; data date warn `> 7d` / critical `> 14d`.
+  - `assembly` with `schedule_state: "paused_by_policy"` reports `paused` (`ok`, non-blocking).
 
 ## Dependency observation and incident meaning
 
