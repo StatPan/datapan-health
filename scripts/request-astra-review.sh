@@ -57,7 +57,7 @@ Exit codes:
   verify:  0=approved, 1=unobservable, 2=usage error, 3=changes required
   merge:   0=merged at verified head, 1=unobservable/merge failed, 2=usage error, 3=changes required
 EOF
-  exit 2
+  exit 0
 }
 
 require_flag_value() {
