@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.pipeline-freshness-receipt.v1.schema.json",
+  "title": "Datapan redacted pipeline freshness and HF-to-DB projection receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "reported_at",
+    "domains"
+  ],
+  "properties": {
+    "schema_version": { "const": "datapan.pipeline-freshness-receipt.v1" },
+    "reported_at": { "type": "string", "format": "date-time" },
+    "domains": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/domainReceipt" }
+    }
+  },
+  "$defs": {
+    "domainReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "schedule_state",
+        "last_collect_ok_at",
+        "last_project_ok_at",
+        "latest_data_date",
+        "projected_rows_positive"
+      ],
+      "properties": {
+        "domain": { "enum": ["fsc", "camping", "macro", "assembly"] },
+        "schedule_state": { "enum": ["active", "paused_by_policy"] },
+        "last_collect_ok_at": { "type": ["string", "null"], "format": "date-time" },
+        "last_project_ok_at": { "type": ["string", "null"], "format": "date-time" },
+        "latest_data_date": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "projected_rows_positive": { "type": "boolean" },
+        "redacted_note": {
+          "enum": ["none", "upstream_empty", "projection_error", "collect_error", "paused_by_policy"]
+        }
+      }
+    }
+  }
+}

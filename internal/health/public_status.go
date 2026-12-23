@@ -756,6 +756,15 @@ type PublicStatusHandler struct {
 	display       *PublicOperationDisplayMetadata
 	liveness      LivenessSnapshotSource
 	livenessCache *livenessResponseCache
+	pipelines     PipelineFreshnessSource
+}
+
+// WithPipelineFreshnessSource attaches a redacted pipeline freshness receipt
+// source so /datapan/v1/pipelines reports collection freshness and HF-to-DB
+// projection lag without giving Health any DB or private bucket credentials.
+func (h *PublicStatusHandler) WithPipelineFreshnessSource(source PipelineFreshnessSource) *PublicStatusHandler {
+	h.pipelines = source
+	return h
 }
 
 // WithLivenessSource attaches a real broad-coverage HTTP liveness source so
@@ -902,6 +911,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		h.serveLivenessJSON(w, r, livenessListRoute)
 		return
 	}
+	if r.URL.Path == "/datapan/v1/pipelines" {
+		h.servePipelinesJSON(w, r)
+		return
+	}
 	var data []byte
 	var err error
 	switch r.URL.Path {
@@ -982,7 +995,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/pipelines" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {
