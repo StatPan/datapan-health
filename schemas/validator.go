@@ -66,6 +66,12 @@ var healthLivenessListV1Schema []byte
 //go:embed datapan.health-liveness-detail.v1.schema.json
 var healthLivenessDetailV1Schema []byte
 
+//go:embed datapan.pipeline-freshness-receipt.v1.schema.json
+var pipelineFreshnessReceiptV1Schema []byte
+
+//go:embed datapan.pipeline-freshness-status.v1.schema.json
+var pipelineFreshnessStatusV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -118,6 +124,12 @@ var (
 	healthLivenessDetailV1Once         sync.Once
 	healthLivenessDetailV1             *jsonschema.Schema
 	healthLivenessDetailV1Err          error
+	pipelineFreshnessReceiptV1Once     sync.Once
+	pipelineFreshnessReceiptV1         *jsonschema.Schema
+	pipelineFreshnessReceiptV1Err      error
+	pipelineFreshnessStatusV1Once      sync.Once
+	pipelineFreshnessStatusV1          *jsonschema.Schema
+	pipelineFreshnessStatusV1Err       error
 )
 
 var (
@@ -261,6 +273,24 @@ func ValidateHealthLivenessDetailV1(data []byte) error {
 		healthLivenessDetailV1, healthLivenessDetailV1Err = compile(healthLivenessDetailV1Schema, "https://schemas.datapan.dev/datapan.health-liveness-detail.v1.schema.json")
 	})
 	return validate(data, healthLivenessDetailV1, healthLivenessDetailV1Err, "liveness detail v1")
+}
+
+// ValidatePipelineFreshnessReceiptV1 validates the redacted internal
+// collection/projection freshness receipt before Health evaluates thresholds.
+func ValidatePipelineFreshnessReceiptV1(data []byte) error {
+	pipelineFreshnessReceiptV1Once.Do(func() {
+		pipelineFreshnessReceiptV1, pipelineFreshnessReceiptV1Err = compile(pipelineFreshnessReceiptV1Schema, "https://schemas.datapan.dev/datapan.pipeline-freshness-receipt.v1.schema.json")
+	})
+	return validate(data, pipelineFreshnessReceiptV1, pipelineFreshnessReceiptV1Err, "pipeline freshness receipt v1")
+}
+
+// ValidatePipelineFreshnessStatusV1 validates the public
+// /datapan/v1/pipelines status response.
+func ValidatePipelineFreshnessStatusV1(data []byte) error {
+	pipelineFreshnessStatusV1Once.Do(func() {
+		pipelineFreshnessStatusV1, pipelineFreshnessStatusV1Err = compile(pipelineFreshnessStatusV1Schema, "https://schemas.datapan.dev/datapan.pipeline-freshness-status.v1.schema.json")
+	})
+	return validate(data, pipelineFreshnessStatusV1, pipelineFreshnessStatusV1Err, "pipeline freshness status v1")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned

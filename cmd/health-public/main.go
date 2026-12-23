@@ -22,6 +22,7 @@ func main() {
 	selfReadinessURL := flag.String("self-readiness-url", env("HEALTH_SELF_READINESS_URL", "http://scheduler:8081/status"), "private Health scheduler aggregate readiness URL")
 	livenessStatePath := flag.String("liveness-state", os.Getenv("LIVENESS_STATE"), "optional local liveness snapshot JSON file path")
 	livenessURL := flag.String("liveness-url", os.Getenv("LIVENESS_URL"), "private scheduler liveness snapshot URL (defaults to <scheduler>/liveness)")
+	pipelineFreshnessStatePath := flag.String("pipeline-freshness-state", os.Getenv("PIPELINE_FRESHNESS_STATE"), "optional redacted pipeline freshness receipt JSON file path")
 	canaryPath := flag.String("canaries", env("CANARY_CONFIG", "config/canaries.json"), "reviewed public canary identity map")
 	registryMetadataPath := flag.String("registry-api-metadata", env("REGISTRY_API_METADATA", "/opt/datapan-health/config/registry/api-metadata.v1.json"), "pinned Registry API purpose and inventory metadata")
 	registryMetadataPinPath := flag.String("registry-api-metadata-pin", env("REGISTRY_API_METADATA_PIN", "/opt/datapan-health/config/registry/api-metadata-source-pin.v1.json"), "pinned Registry API metadata source and artifact identity")
@@ -149,6 +150,10 @@ func main() {
 		if resolvedLivenessURL != "" {
 			handler.WithLivenessSource(health.NewHTTPLivenessSource(resolvedLivenessURL, 15*time.Second, 15*time.Second))
 		}
+	}
+
+	if strings.TrimSpace(*pipelineFreshnessStatePath) != "" {
+		handler.WithPipelineFreshnessSource(health.NewFilePipelineFreshnessSource(*pipelineFreshnessStatePath))
 	}
 
 	guard, err := health.NewPublicReadGuard(handler, health.PublicReadLimits{RequestsPerSecond: *readRate, Burst: *readBurst, MaxConcurrent: *readConcurrent})
