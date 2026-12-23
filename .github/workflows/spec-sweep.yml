@@ -45,14 +45,18 @@ jobs:
             -retry-interval 1s \
             -canary-escalate-threshold 5 \
             -automation-status scheduled \
+            -enforce-gate \
             -out "$RUNNER_TEMP/spec-sweep/summary.json" \
-            -out-exception-queue "$RUNNER_TEMP/spec-sweep/exception-queue.json"
-      - name: Upload redacted sweep summary and exception queue
+            -out-exception-queue "$RUNNER_TEMP/spec-sweep/exception-queue.json" \
+            -out-gate "$RUNNER_TEMP/spec-sweep/gate.json"
+      - name: Upload redacted sweep summary, exception queue, and gate verdict
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spec-sweep-report
           path: |
             ${{ runner.temp }}/spec-sweep/summary.json
             ${{ runner.temp }}/spec-sweep/exception-queue.json
+            ${{ runner.temp }}/spec-sweep/gate.json
           retention-days: 14
-          if-no-files-found: error
+          if-no-files-found: warn

@@ -214,6 +214,34 @@ func TestRunSpecSweepProviderGroupingMetricsAndBasis(t *testing.T) {
 	}
 }
 
+func TestEvaluateSpecSweepGate(t *testing.T) {
+	policy := DefaultSpecSweepGatePolicy()
+	good := SpecSweepDocument{
+		GeneratedAt:           "2026-12-23T09:40:00Z",
+		Metrics:               SpecSweepMetrics{JudgedRatePct: 96.18},
+		ExceptionQueueSummary: ExceptionQueueSummary{ByType: ExceptionQueueByType{HTTPRetryExhausted: 0}},
+		CanarySummary:         SpecSweepCanarySummary{Escalated: 0},
+		ReprobeSummary:        SpecSweepReprobeSummary{URLDefect: 0, ProbeBlocked: 0},
+		StalledBasis:          SpecSweepStalledBasis{ConnectionFailure: 35},
+	}
+	if res := EvaluateSpecSweepGate(good, policy); !res.Passed || len(res.FailedChecks) != 0 {
+		t.Fatalf("expected gate pass, got %+v", res)
+	}
+
+	bad := SpecSweepDocument{
+		GeneratedAt:           "2026-12-23T09:40:00Z",
+		Metrics:               SpecSweepMetrics{JudgedRatePct: 90.0},
+		ExceptionQueueSummary: ExceptionQueueSummary{ByType: ExceptionQueueByType{HTTPRetryExhausted: 1}},
+		CanarySummary:         SpecSweepCanarySummary{Escalated: 2},
+		ReprobeSummary:        SpecSweepReprobeSummary{URLDefect: 2, ProbeBlocked: 1},
+		StalledBasis:          SpecSweepStalledBasis{ConnectionFailure: 60},
+	}
+	res := EvaluateSpecSweepGate(bad, policy)
+	if res.Passed || len(res.FailedChecks) != 6 {
+		t.Fatalf("expected 6 failed checks, got %+v", res)
+	}
+}
+
 func TestRedactExceptionRaw(t *testing.T) {
 	raw := "Authorization: Bearer secret-token-123&serviceKey=abcdef&api_key=xyz"
 	out := RedactExceptionRaw(raw)

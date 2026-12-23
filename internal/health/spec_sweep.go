@@ -1778,3 +1778,64 @@ func writeCoverageJSONResponse(w http.ResponseWriter, r *http.Request, data []by
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
+
+// SpecSweepGatePolicy defines the numeric pass/fail thresholds enforced by
+// `health-spec-sweep -enforce-gate` and the scheduled CI workflow.
+type SpecSweepGatePolicy struct {
+	MinJudgedRatePct      float64 `json:"min_judged_rate_pct"`
+	MaxHTTPRetryExhausted int     `json:"max_http_retry_exhausted"`
+	MaxCanaryEscalated    int     `json:"max_canary_escalated"`
+	MaxURLDefects         int     `json:"max_url_defects"`
+	MaxProbeBlocked       int     `json:"max_probe_blocked"`
+	MaxConnectionFailures int     `json:"max_connection_failures"`
+}
+
+// DefaultSpecSweepGatePolicy returns the default pass/fail gate thresholds.
+func DefaultSpecSweepGatePolicy() SpecSweepGatePolicy {
+	return SpecSweepGatePolicy{
+		MinJudgedRatePct:      95.0,
+		MaxHTTPRetryExhausted: 0,
+		MaxCanaryEscalated:    0,
+		MaxURLDefects:         0,
+		MaxProbeBlocked:       0,
+		MaxConnectionFailures: 50,
+	}
+}
+
+// SpecSweepGateResult captures the deterministic pass/fail verdict of one sweep.
+type SpecSweepGateResult struct {
+	Passed       bool                `json:"passed"`
+	GeneratedAt  string              `json:"generated_at"`
+	FailedChecks []string            `json:"failed_checks"`
+	Policy       SpecSweepGatePolicy `json:"policy"`
+}
+
+// EvaluateSpecSweepGate evaluates a completed SpecSweepDocument against numeric
+// pass/fail thresholds. Any violation sets Passed=false and records the reason.
+func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) SpecSweepGateResult {
+	failed := make([]string, 0)
+	if doc.Metrics.JudgedRatePct < policy.MinJudgedRatePct {
+		failed = append(failed, fmt.Sprintf("judged_rate_pct=%.2f < min=%.2f", doc.Metrics.JudgedRatePct, policy.MinJudgedRatePct))
+	}
+	if doc.ExceptionQueueSummary.ByType.HTTPRetryExhausted > policy.MaxHTTPRetryExhausted {
+		failed = append(failed, fmt.Sprintf("http_retry_exhausted=%d > max=%d", doc.ExceptionQueueSummary.ByType.HTTPRetryExhausted, policy.MaxHTTPRetryExhausted))
+	}
+	if doc.CanarySummary.Escalated > policy.MaxCanaryEscalated {
+		failed = append(failed, fmt.Sprintf("canary_escalated=%d > max=%d", doc.CanarySummary.Escalated, policy.MaxCanaryEscalated))
+	}
+	if doc.ReprobeSummary.URLDefect > policy.MaxURLDefects {
+		failed = append(failed, fmt.Sprintf("url_defect_count=%d > max=%d", doc.ReprobeSummary.URLDefect, policy.MaxURLDefects))
+	}
+	if doc.ReprobeSummary.ProbeBlocked > policy.MaxProbeBlocked {
+		failed = append(failed, fmt.Sprintf("probe_blocked=%d > max=%d", doc.ReprobeSummary.ProbeBlocked, policy.MaxProbeBlocked))
+	}
+	if doc.StalledBasis.ConnectionFailure > policy.MaxConnectionFailures {
+		failed = append(failed, fmt.Sprintf("connection_failure=%d > max=%d", doc.StalledBasis.ConnectionFailure, policy.MaxConnectionFailures))
+	}
+	return SpecSweepGateResult{
+		Passed:       len(failed) == 0,
+		GeneratedAt:  doc.GeneratedAt,
+		FailedChecks: failed,
+		Policy:       policy,
+	}
+}

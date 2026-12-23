@@ -506,28 +506,30 @@ func writeAtomic(path string, content []byte) error {
 
 func runOnce(
 	inventoryPath, registryRawPath, livenessTargetsPath, livenessURL, dependenciesURL string,
-	outPath, outEntriesPath, outExceptionQueuePath, baselinePath string,
+	outPath, outEntriesPath, outExceptionQueuePath, outGatePath, baselinePath string,
 	reprobeEnabled bool, reprobeConcurrency int, reprobeTimeout time.Duration,
 	canaryEscalateThreshold int,
 	policy health.RetryPolicy,
+	enforceGate bool,
+	gatePolicy health.SpecSweepGatePolicy,
 	automationStatus string,
-) error {
+) (bool, error) {
 	started := time.Now()
 	invBytes, err := os.ReadFile(inventoryPath)
 	if err != nil {
-		return fmt.Errorf("reading inventory: %w", err)
+		return false, fmt.Errorf("reading inventory: %w", err)
 	}
 	var inv health.SpecSweepInventory
 	if err := json.Unmarshal(invBytes, &inv); err != nil {
-		return fmt.Errorf("parsing inventory: %w", err)
+		return false, fmt.Errorf("parsing inventory: %w", err)
 	}
 	enrichment, err := loadRegistryEnrichment(registryRawPath)
 	if err != nil {
-		return fmt.Errorf("loading registry enrichment: %w", err)
+		return false, fmt.Errorf("loading registry enrichment: %w", err)
 	}
 	baseline, err := loadBaseline(baselinePath)
 	if err != nil {
-		return fmt.Errorf("loading baseline: %w", err)
+		return false, fmt.Errorf("loading baseline: %w", err)
 	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -558,57 +560,72 @@ func runOnce(
 
 	summaryJSON, err := json.MarshalIndent(report.Summary, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshaling summary: %w", err)
+		return false, fmt.Errorf("marshaling summary: %w", err)
 	}
 	if err := schemas.ValidateHealthSpecSweepV1(summaryJSON); err != nil {
-		return fmt.Errorf("summary failed schema validation: %w", err)
+		return false, fmt.Errorf("summary failed schema validation: %w", err)
 	}
 
 	if strings.TrimSpace(outPath) != "" {
 		if err := writeAtomic(outPath, append(summaryJSON, '\n')); err != nil {
-			return fmt.Errorf("writing summary: %w", err)
+			return false, fmt.Errorf("writing summary: %w", err)
 		}
 	}
 	if strings.TrimSpace(outExceptionQueuePath) != "" {
 		excJSON, mErr := json.MarshalIndent(report.ExceptionQueue, "", "  ")
 		if mErr != nil {
-			return fmt.Errorf("marshaling exception queue: %w", mErr)
+			return false, fmt.Errorf("marshaling exception queue: %w", mErr)
 		}
 		if err := writeAtomic(outExceptionQueuePath, append(excJSON, '\n')); err != nil {
-			return fmt.Errorf("writing exception queue: %w", err)
+			return false, fmt.Errorf("writing exception queue: %w", err)
 		}
 	}
 	if strings.TrimSpace(outEntriesPath) != "" {
 		if err := os.MkdirAll(filepath.Dir(outEntriesPath), 0o755); err != nil {
-			return fmt.Errorf("creating entries directory: %w", err)
+			return false, fmt.Errorf("creating entries directory: %w", err)
 		}
 		tmp := outEntriesPath + ".tmp"
 		f, err := os.Create(tmp)
 		if err != nil {
-			return fmt.Errorf("creating entries file: %w", err)
+			return false, fmt.Errorf("creating entries file: %w", err)
 		}
 		w := bufio.NewWriter(f)
 		for _, item := range report.Entries {
 			line, mErr := json.Marshal(item)
 			if mErr != nil {
 				f.Close()
-				return fmt.Errorf("marshaling entry: %w", mErr)
+				return false, fmt.Errorf("marshaling entry: %w", mErr)
 			}
 			_, _ = w.Write(line)
 			_ = w.WriteByte('\n')
 		}
 		if err := w.Flush(); err != nil {
 			f.Close()
-			return fmt.Errorf("flushing entries file: %w", err)
+			return false, fmt.Errorf("flushing entries file: %w", err)
 		}
 		_ = f.Close()
 		if err := os.Rename(tmp, outEntriesPath); err != nil {
-			return fmt.Errorf("renaming entries file: %w", err)
+			return false, fmt.Errorf("renaming entries file: %w", err)
+		}
+	}
+
+	gate := health.EvaluateSpecSweepGate(report.Summary, gatePolicy)
+	if strings.TrimSpace(outGatePath) != "" {
+		gateJSON, mErr := json.MarshalIndent(gate, "", "  ")
+		if mErr != nil {
+			return false, fmt.Errorf("marshaling gate result: %w", mErr)
+		}
+		if err := writeAtomic(outGatePath, append(gateJSON, '\n')); err != nil {
+			return false, fmt.Errorf("writing gate result: %w", err)
 		}
 	}
 
 	fmt.Println(string(summaryJSON))
-	return nil
+	if enforceGate && !gate.Passed {
+		fmt.Fprintf(os.Stderr, "GATE FAILED: %s\n", strings.Join(gate.FailedChecks, "; "))
+		return false, nil
+	}
+	return true, nil
 }
 
 func main() {
@@ -620,13 +637,20 @@ func main() {
 	outPath := flag.String("out", "", "optional output path for redacted summary JSON (datapan.health-spec-sweep.v1)")
 	outEntriesPath := flag.String("out-entries", "", "optional output path for per-dataset NDJSON verdicts")
 	outExceptionQueuePath := flag.String("out-exception-queue", "", "optional output path for structured exception queue JSON")
+	outGatePath := flag.String("out-gate", "", "optional output path for pass/fail gate result JSON")
 	baselinePath := flag.String("baseline-summary", "", "optional prior summary JSON path for side-by-side stalled comparison")
-	reprobeEnabled := flag.Bool("reprobe-degraded", false, "re-probe degraded endpoints to split key_required, no_response, and probe_blocked")
+	reprobeEnabled := flag.Bool("reprobe-degraded", false, "re-probe degraded endpoints to classify root causes")
 	reprobeConcurrency := flag.Int("reprobe-concurrency", 16, "concurrency for degraded endpoint re-probes")
 	reprobeTimeout := flag.Duration("reprobe-timeout", 6*time.Second, "per-endpoint timeout for degraded re-probes")
 	canaryEscalateThreshold := flag.Int("canary-escalate-threshold", health.DefaultCanaryEscalateThreshold, "consecutive failures required before escalating a canary to the exception queue")
 	maxRetries := flag.Int("max-retries", 3, "mechanical HTTP retry count on transport/5xx/429 errors")
 	retryInterval := flag.Duration("retry-interval", time.Second, "delay between mechanical HTTP retries")
+	enforceGate := flag.Bool("enforce-gate", false, "exit 1 when the spec-sweep gate thresholds fail")
+	defaultGate := health.DefaultSpecSweepGatePolicy()
+	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum judged_rate_pct required to pass gate")
+	gateMaxURLDefects := flag.Int("gate-max-url-defects", defaultGate.MaxURLDefects, "maximum url_defect count allowed to pass gate")
+	gateMaxProbeBlocked := flag.Int("gate-max-probe-blocked", defaultGate.MaxProbeBlocked, "maximum probe_blocked count allowed to pass gate")
+	gateMaxConnFailures := flag.Int("gate-max-connection-failures", defaultGate.MaxConnectionFailures, "maximum connection_failure stalled count allowed to pass gate")
 	interval := flag.Duration("interval", 0, "optional periodic sweep interval (e.g. 6h); runs continuously when > 0")
 	automationStatus := flag.String("automation-status", "", "automation status metadata (defaults to scheduled when -interval > 0)")
 	flag.Parse()
@@ -656,24 +680,37 @@ func main() {
 		policy.RetryIntervalMS = 0
 	}
 
-	exec := func() error {
+	gatePolicy := health.SpecSweepGatePolicy{
+		MinJudgedRatePct:      *gateMinJudged,
+		MaxHTTPRetryExhausted: defaultGate.MaxHTTPRetryExhausted,
+		MaxCanaryEscalated:    defaultGate.MaxCanaryEscalated,
+		MaxURLDefects:         *gateMaxURLDefects,
+		MaxProbeBlocked:       *gateMaxProbeBlocked,
+		MaxConnectionFailures: *gateMaxConnFailures,
+	}
+
+	exec := func() (bool, error) {
 		return runOnce(
 			*inventoryPath, *registryRawPath, *livenessTargetsPath, *livenessURL, *dependenciesURL,
-			*outPath, *outEntriesPath, *outExceptionQueuePath, *baselinePath,
+			*outPath, *outEntriesPath, *outExceptionQueuePath, *outGatePath, *baselinePath,
 			*reprobeEnabled, *reprobeConcurrency, *reprobeTimeout,
-			*canaryEscalateThreshold, policy, resolvedAuto,
+			*canaryEscalateThreshold, policy, *enforceGate, gatePolicy, resolvedAuto,
 		)
 	}
 
-	if err := exec(); err != nil {
+	passed, err := exec()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	if !passed && *interval <= 0 {
 		os.Exit(1)
 	}
 	if *interval > 0 {
 		ticker := time.NewTicker(*interval)
 		defer ticker.Stop()
 		for range ticker.C {
-			if err := exec(); err != nil {
+			if _, err := exec(); err != nil {
 				fmt.Fprintf(os.Stderr, "error (periodic sweep): %v\n", err)
 			}
 		}
