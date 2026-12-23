@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,14 +82,14 @@ type targetMeta struct {
 	Organization string
 }
 
-func loadTargetURLs(path string) map[string]targetMeta {
+func loadTargetURLs(path string) (map[string]targetMeta, error) {
 	urls := map[string]targetMeta{}
 	if strings.TrimSpace(path) == "" {
-		return urls
+		return urls, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return urls
+		return nil, err
 	}
 	var doc struct {
 		Targets []struct {
@@ -99,7 +100,7 @@ func loadTargetURLs(path string) map[string]targetMeta {
 		} `json:"targets"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return urls
+		return nil, err
 	}
 	for _, t := range doc.Targets {
 		id := strings.TrimSpace(t.DatasetID)
@@ -114,7 +115,7 @@ func loadTargetURLs(path string) map[string]targetMeta {
 			urls["data_go_kr:"+id] = meta
 		}
 	}
-	return urls
+	return urls, nil
 }
 
 func loadBaseline(path string) (*health.SpecSweepBaselineInput, error) {
@@ -187,18 +188,77 @@ func httpGetWithRetry(client *http.Client, reqURL string, maxRetries int, interv
 	return lastStatus, lastBody, attempts, lastErr
 }
 
-func parseLivenessEntries(body []byte, out map[string]health.DatasetLiveObservation) (bool, *int, int, error) {
+func safeReproduceCurl(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "curl -i -sS <redacted-url>"
+	}
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.User = nil
+	return fmt.Sprintf("curl -i -sS %q", parsed.String())
+}
+
+type livenessPageInfo struct {
+	Total       int
+	Limit       int
+	Offset      int
+	Returned    int
+	HasMore     bool
+	NextOffset  *int
+	GeneratedAt string
+}
+
+func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]bool, out map[string]health.DatasetLiveObservation) (livenessPageInfo, error) {
 	var page struct {
-		Pagination struct {
-			HasMore    bool `json:"has_more"`
-			NextOffset *int `json:"next_offset"`
+		GeneratedAt string `json:"generated_at"`
+		Pagination  *struct {
+			Total      *int  `json:"total"`
+			Limit      *int  `json:"limit"`
+			Offset     *int  `json:"offset"`
+			Returned   *int  `json:"returned"`
+			HasMore    *bool `json:"has_more"`
+			NextOffset *int  `json:"next_offset"`
 		} `json:"pagination"`
-		Entries []json.RawMessage `json:"entries"`
+		Entries *[]json.RawMessage `json:"entries"`
 	}
 	if err := json.Unmarshal(body, &page); err != nil {
-		return false, nil, 0, err
+		return livenessPageInfo{}, fmt.Errorf("malformed liveness page: %w", err)
 	}
-	for _, rawEntry := range page.Entries {
+	if page.Pagination == nil || page.Pagination.Total == nil || page.Pagination.Limit == nil ||
+		page.Pagination.Offset == nil || page.Pagination.Returned == nil || page.Pagination.HasMore == nil {
+		return livenessPageInfo{}, fmt.Errorf("malformed liveness pagination metadata")
+	}
+	if page.Entries == nil {
+		return livenessPageInfo{}, fmt.Errorf("malformed liveness entries list")
+	}
+	info := livenessPageInfo{
+		Total:       *page.Pagination.Total,
+		Limit:       *page.Pagination.Limit,
+		Offset:      *page.Pagination.Offset,
+		Returned:    *page.Pagination.Returned,
+		HasMore:     *page.Pagination.HasMore,
+		NextOffset:  page.Pagination.NextOffset,
+		GeneratedAt: strings.TrimSpace(page.GeneratedAt),
+	}
+	if info.Total < 0 || info.Limit < 1 || info.Limit > 500 || info.Offset < 0 || info.Offset > 100000 || info.Returned < 0 || info.Returned > 500 || info.Returned > info.Limit {
+		return livenessPageInfo{}, fmt.Errorf("invalid liveness pagination bounds")
+	}
+	if expectedOffset >= 0 && info.Offset != expectedOffset {
+		return livenessPageInfo{}, fmt.Errorf("liveness page offset %d != expected %d", info.Offset, expectedOffset)
+	}
+	entries := *page.Entries
+	if info.Returned != len(entries) {
+		return livenessPageInfo{}, fmt.Errorf("liveness returned %d != entries %d", info.Returned, len(entries))
+	}
+	if info.NextOffset != nil && *info.NextOffset != info.Offset+info.Returned {
+		return livenessPageInfo{}, fmt.Errorf("liveness next_offset %d != offset+returned %d", *info.NextOffset, info.Offset+info.Returned)
+	}
+	if info.HasMore && (info.NextOffset == nil || info.Returned == 0) {
+		return livenessPageInfo{}, fmt.Errorf("liveness has_more without next_offset/returned progress")
+	}
+	for _, rawEntry := range entries {
 		var e struct {
 			DatasetID  string `json:"dataset_id"`
 			Status     string `json:"status"`
@@ -206,11 +266,17 @@ func parseLivenessEntries(body []byte, out map[string]health.DatasetLiveObservat
 			Reason     string `json:"reason"`
 		}
 		if err := json.Unmarshal(rawEntry, &e); err != nil {
-			continue
+			return livenessPageInfo{}, fmt.Errorf("malformed liveness entry: %w", err)
 		}
 		id := strings.TrimSpace(e.DatasetID)
 		if id == "" {
-			continue
+			return livenessPageInfo{}, fmt.Errorf("liveness entry missing dataset_id")
+		}
+		if seen != nil {
+			if seen[id] {
+				return livenessPageInfo{}, fmt.Errorf("duplicate liveness dataset_id %q", id)
+			}
+			seen[id] = true
 		}
 		obs := health.DatasetLiveObservation{
 			Present:    true,
@@ -222,35 +288,68 @@ func parseLivenessEntries(body []byte, out map[string]health.DatasetLiveObservat
 		out[id] = obs
 		out["data_go_kr:"+id] = obs
 	}
-	return page.Pagination.HasMore, page.Pagination.NextOffset, len(page.Entries), nil
+	return info, nil
 }
 
-func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolicy, httpCalls *atomic.Int64, exceptions *[]health.ExceptionQueueItem) (map[string]health.DatasetLiveObservation, error) {
-	out := make(map[string]health.DatasetLiveObservation, 8000)
+func parseLivenessEntries(body []byte, out map[string]health.DatasetLiveObservation) (bool, *int, int, error) {
+	info, err := parseLivenessEntriesPage(body, -1, map[string]bool{}, out)
+	if err != nil {
+		return false, nil, 0, err
+	}
+	return info.HasMore, info.NextOffset, info.Returned, nil
+}
+
+type livenessFetchResult struct {
+	Observations          map[string]health.DatasetLiveObservation
+	Complete              bool
+	Pages                 int
+	Reason                string
+	Err                   error
+	GeneratedAtFirst      string
+	GeneratedAtLast       string
+	GeneratedAtConsistent bool
+}
+
+func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolicy, httpCalls *atomic.Int64, exceptions *[]health.ExceptionQueueItem) livenessFetchResult {
+	result := livenessFetchResult{
+		Observations:          make(map[string]health.DatasetLiveObservation, 8000),
+		GeneratedAtConsistent: true,
+	}
 	if strings.TrimSpace(baseURL) == "" {
-		return out, nil
+		return result
 	}
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	interval := time.Duration(policy.RetryIntervalMS) * time.Millisecond
 	offset := 0
 	const limit = 500
-	for {
+	const maxPages = 1000
+	seen := map[string]bool{}
+	totalExpected := -1
+	fetchedCount := 0
+	for pages := 0; ; pages++ {
+		if pages >= maxPages {
+			result.Reason = health.InputReasonIncompletePage
+			result.Err = fmt.Errorf("liveness pagination exceeded %d pages", maxPages)
+			return result
+		}
 		reqURL := fmt.Sprintf("%s?limit=%d&offset=%d", base, limit, offset)
 		status, body, attempts, err := httpGetWithRetry(client, reqURL, policy.MaxRetries, interval, httpCalls)
 		if err != nil {
 			*exceptions = append(*exceptions, health.ExceptionQueueItem{
 				ID:              fmt.Sprintf("http:liveness:%d", offset),
 				ExceptionType:   health.ExceptionTypeHTTPRetryExhausted,
-				Target:          reqURL,
-				Cause:           fmt.Sprintf("liveness fetch exhausted %d attempts: %v", attempts, err),
-				Input:           map[string]any{"url": reqURL, "limit": limit, "offset": offset, "http_status": status},
-				ReproduceCmd:    fmt.Sprintf("curl -i -sS %q", reqURL),
+				Target:          base,
+				Cause:           fmt.Sprintf("liveness fetch exhausted %d attempts at offset %d", attempts, offset),
+				Input:           map[string]any{"limit": limit, "offset": offset, "http_status": status},
+				ReproduceCmd:    safeReproduceCurl(base),
 				LastResponseRaw: string(body),
 				RetryAttempts:   attempts,
 				RetryIntervalMS: policy.RetryIntervalMS,
 				Owner:           health.ExceptionQueueOwner,
 			})
-			return out, err
+			result.Reason = health.InputReasonFetchFailed
+			result.Err = err
+			return result
 		}
 		if status == http.StatusBadRequest && offset == 0 {
 			// Edge gateway blocks query strings — classify as route_constraint with zero retries.
@@ -259,63 +358,105 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 				ExceptionType:   health.ExceptionTypeRouteConstraint,
 				Target:          base,
 				Cause:           "edge gateway blocks query string (?limit=&offset=) with HTTP 400",
-				Input:           map[string]any{"url": reqURL, "limit": limit, "offset": offset, "http_status": status},
-				ReproduceCmd:    fmt.Sprintf("curl -i -sS %q", reqURL),
+				Input:           map[string]any{"limit": limit, "offset": offset, "http_status": status},
+				ReproduceCmd:    safeReproduceCurl(base),
 				LastResponseRaw: string(body),
 				RetryAttempts:   attempts,
 				RetryIntervalMS: policy.RetryIntervalMS,
 				Owner:           health.PlatformHandoffOwner,
 			})
 			bareStatus, bareBody, bareAttempts, bareErr := httpGetWithRetry(client, base, policy.MaxRetries, interval, httpCalls)
+			result.Reason = health.InputReasonHTTP400Pagination
 			if bareErr != nil || bareStatus != http.StatusOK {
 				*exceptions = append(*exceptions, health.ExceptionQueueItem{
 					ID:              "http:liveness:bare-fallback",
 					ExceptionType:   health.ExceptionTypeHTTPRetryExhausted,
 					Target:          base,
-					Cause:           fmt.Sprintf("liveness bare fallback failed: status=%d err=%v", bareStatus, bareErr),
-					Input:           map[string]any{"url": base, "http_status": bareStatus},
-					ReproduceCmd:    fmt.Sprintf("curl -i -sS %q", base),
+					Cause:           fmt.Sprintf("liveness bare fallback failed: status=%d", bareStatus),
+					Input:           map[string]any{"http_status": bareStatus},
+					ReproduceCmd:    safeReproduceCurl(base),
 					LastResponseRaw: string(bareBody),
 					RetryAttempts:   bareAttempts,
 					RetryIntervalMS: policy.RetryIntervalMS,
 					Owner:           health.ExceptionQueueOwner,
 				})
-				return out, fmt.Errorf("liveness HTTP %d (bare fallback HTTP %d)", status, bareStatus)
+				result.Err = fmt.Errorf("liveness HTTP %d (bare fallback HTTP %d)", status, bareStatus)
+				return result
 			}
-			_, _, count, parseErr := parseLivenessEntries(bareBody, out)
+			info, parseErr := parseLivenessEntriesPage(bareBody, -1, seen, result.Observations)
 			if parseErr != nil {
-				return out, parseErr
+				result.Reason = health.InputReasonParseFailed
+				result.Err = parseErr
+				return result
 			}
-			return out, fmt.Errorf("route constraint: edge rejected pagination query (HTTP 400); joined first %d entries only", count)
+			result.GeneratedAtFirst = info.GeneratedAt
+			result.GeneratedAtLast = info.GeneratedAt
+			result.Pages = 1
+			result.Err = fmt.Errorf("route constraint: edge rejected pagination query (HTTP 400); joined first %d entries only", info.Returned)
+			return result
 		}
 		if status != http.StatusOK {
 			*exceptions = append(*exceptions, health.ExceptionQueueItem{
 				ID:              fmt.Sprintf("http:liveness:status:%d", offset),
 				ExceptionType:   health.ExceptionTypeHTTPRetryExhausted,
-				Target:          reqURL,
-				Cause:           fmt.Sprintf("unexpected HTTP status %d", status),
-				Input:           map[string]any{"url": reqURL, "http_status": status},
-				ReproduceCmd:    fmt.Sprintf("curl -i -sS %q", reqURL),
+				Target:          base,
+				Cause:           fmt.Sprintf("unexpected HTTP status %d at offset %d", status, offset),
+				Input:           map[string]any{"limit": limit, "offset": offset, "http_status": status},
+				ReproduceCmd:    safeReproduceCurl(base),
 				LastResponseRaw: string(body),
 				RetryAttempts:   attempts,
 				RetryIntervalMS: policy.RetryIntervalMS,
 				Owner:           health.ExceptionQueueOwner,
 			})
-			return out, fmt.Errorf("liveness HTTP %d", status)
+			result.Reason = fmt.Sprintf("http_status_%d", status)
+			result.Err = fmt.Errorf("liveness HTTP %d", status)
+			return result
 		}
-		hasMore, nextOffset, count, parseErr := parseLivenessEntries(body, out)
+		info, parseErr := parseLivenessEntriesPage(body, offset, seen, result.Observations)
 		if parseErr != nil {
-			return out, parseErr
+			result.Reason = health.InputReasonParseFailed
+			result.Err = parseErr
+			return result
 		}
-		if !hasMore || nextOffset == nil || count == 0 {
-			break
+		result.Pages++
+		if info.GeneratedAt != "" {
+			if result.GeneratedAtFirst == "" {
+				result.GeneratedAtFirst = info.GeneratedAt
+			}
+			result.GeneratedAtLast = info.GeneratedAt
+			if result.GeneratedAtFirst != result.GeneratedAtLast {
+				result.GeneratedAtConsistent = false
+			}
 		}
-		offset = *nextOffset
-		if offset > 100000 {
-			break
+		if totalExpected < 0 {
+			totalExpected = info.Total
+		} else if info.Total != totalExpected {
+			result.Reason = health.InputReasonIncompletePage
+			result.Err = fmt.Errorf("liveness total changed from %d to %d", totalExpected, info.Total)
+			return result
 		}
+		fetchedCount += info.Returned
+		if fetchedCount > totalExpected {
+			result.Reason = health.InputReasonIncompletePage
+			result.Err = fmt.Errorf("liveness fetched %d entries > total %d", fetchedCount, totalExpected)
+			return result
+		}
+		if !info.HasMore {
+			if fetchedCount != totalExpected {
+				result.Reason = health.InputReasonIncompletePage
+				result.Err = fmt.Errorf("liveness fetched %d entries != total %d", fetchedCount, totalExpected)
+				return result
+			}
+			result.Complete = true
+			return result
+		}
+		if info.NextOffset == nil || info.Returned == 0 || *info.NextOffset != offset+info.Returned || *info.NextOffset > 100000 {
+			result.Reason = health.InputReasonIncompletePage
+			result.Err = fmt.Errorf("liveness pagination incomplete at offset %d", offset)
+			return result
+		}
+		offset = *info.NextOffset
 	}
-	return out, nil
 }
 
 func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetURLs map[string]targetMeta, concurrency int, timeout time.Duration, httpCalls *atomic.Int64) {
@@ -394,6 +535,13 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 			req.Header.Set("Accept", "application/json, application/xml, text/xml, */*")
 
 			httpCalls.Add(1)
+			mu.Lock()
+			obsExecuted := liveness[id]
+			obsExecuted.ReprobeAttempted = true
+			obsExecuted.ReprobeExecuted = true
+			liveness[id] = obsExecuted
+			liveness[strings.TrimPrefix(id, "data_go_kr:")] = obsExecuted
+			mu.Unlock()
 			resp, doErr := client.Do(req)
 			statusCode := 0
 			bodyStr := ""
@@ -418,6 +566,7 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 			obs.Host = m.Host
 			obs.Organization = m.Organization
 			obs.ReprobeAttempted = true
+			obs.ReprobeExecuted = true
 			obs.ReprobeClass = cls
 			obs.ReprobeStatus = statusCode
 			obs.ReprobeError = errMsg
@@ -430,10 +579,18 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 	wg.Wait()
 }
 
-func fetchDependencies(client *http.Client, depsURL string, policy health.RetryPolicy, httpCalls *atomic.Int64, exceptions *[]health.ExceptionQueueItem) (health.SpecSweepCanarySummary, []health.CanaryLiveStatus, error) {
-	var summary health.SpecSweepCanarySummary
+type dependenciesFetchResult struct {
+	Summary  health.SpecSweepCanarySummary
+	Details  []health.CanaryLiveStatus
+	Complete bool
+	Reason   string
+	Err      error
+}
+
+func fetchDependencies(client *http.Client, depsURL string, policy health.RetryPolicy, httpCalls *atomic.Int64, exceptions *[]health.ExceptionQueueItem) dependenciesFetchResult {
+	var result dependenciesFetchResult
 	if strings.TrimSpace(depsURL) == "" {
-		return summary, nil, nil
+		return result
 	}
 	target := strings.TrimSpace(depsURL)
 	interval := time.Duration(policy.RetryIntervalMS) * time.Millisecond
@@ -443,24 +600,31 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			ID:              "http:dependencies",
 			ExceptionType:   health.ExceptionTypeHTTPRetryExhausted,
 			Target:          target,
-			Cause:           fmt.Sprintf("dependencies fetch failed: status=%d err=%v", status, err),
-			Input:           map[string]any{"url": target, "http_status": status},
-			ReproduceCmd:    fmt.Sprintf("curl -i -sS %q", target),
+			Cause:           fmt.Sprintf("dependencies fetch failed: status=%d", status),
+			Input:           map[string]any{"http_status": status},
+			ReproduceCmd:    safeReproduceCurl(target),
 			LastResponseRaw: string(body),
 			RetryAttempts:   attempts,
 			RetryIntervalMS: policy.RetryIntervalMS,
 			Owner:           health.ExceptionQueueOwner,
 		})
-		return summary, nil, fmt.Errorf("dependencies HTTP %d err=%v", status, err)
+		result.Reason = health.InputReasonFetchFailed
+		if status > 0 {
+			result.Reason = fmt.Sprintf("http_status_%d", status)
+		}
+		result.Err = fmt.Errorf("dependencies HTTP %d", status)
+		return result
 	}
 	var doc struct {
 		Operations []json.RawMessage `json:"operations"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return summary, nil, err
+		result.Reason = health.InputReasonParseFailed
+		result.Err = err
+		return result
 	}
-	summary.Total = len(doc.Operations)
-	details := make([]health.CanaryLiveStatus, 0, len(doc.Operations))
+	result.Summary.Total = len(doc.Operations)
+	result.Details = make([]health.CanaryLiveStatus, 0, len(doc.Operations))
 	for _, rawOp := range doc.Operations {
 		var op struct {
 			OperationID         string `json:"operation_id"`
@@ -472,9 +636,11 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			Availability        string `json:"availability"`
 		}
 		if err := json.Unmarshal(rawOp, &op); err != nil {
-			continue
+			result.Reason = health.InputReasonParseFailed
+			result.Err = fmt.Errorf("parsing dependency operation: %w", err)
+			return result
 		}
-		details = append(details, health.CanaryLiveStatus{
+		result.Details = append(result.Details, health.CanaryLiveStatus{
 			OperationID:         op.OperationID,
 			ObservationState:    op.ObservationState,
 			Availability:        op.Availability,
@@ -485,14 +651,15 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			RawJSON:             string(rawOp),
 		})
 		if op.ObservationState == "not_observed" || op.Availability == "" {
-			summary.MissingValue++
+			result.Summary.MissingValue++
 		} else if op.Availability == "operational" {
-			summary.Operational++
+			result.Summary.Operational++
 		} else {
-			summary.Degraded++
+			result.Summary.Degraded++
 		}
 	}
-	return summary, details, nil
+	result.Complete = true
+	return result
 }
 
 func writeAtomic(path string, content []byte) error {
@@ -549,26 +716,44 @@ func runOnce(
 	var httpCalls atomic.Int64
 	var transportExceptions []health.ExceptionQueueItem
 
-	livenessMap, liveErr := fetchLiveness(client, livenessURL, policy, &httpCalls, &transportExceptions)
-	if liveErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: liveness fetch notice: %v\n", liveErr)
+	livenessResult := fetchLiveness(client, livenessURL, policy, &httpCalls, &transportExceptions)
+	if livenessResult.Err != nil {
+		fmt.Fprintf(os.Stderr, "warning: liveness fetch notice: %v\n", livenessResult.Err)
 	}
-	if reprobeEnabled && len(livenessMap) > 0 {
-		targetURLs := loadTargetURLs(livenessTargetsPath)
-		reprobeDegraded(livenessMap, targetURLs, reprobeConcurrency, reprobeTimeout, &httpCalls)
+	if reprobeEnabled && len(livenessResult.Observations) > 0 {
+		targetURLs, err := loadTargetURLs(livenessTargetsPath)
+		if err != nil {
+			return false, fmt.Errorf("loading liveness targets for re-probe: %w", err)
+		}
+		reprobeDegraded(livenessResult.Observations, targetURLs, reprobeConcurrency, reprobeTimeout, &httpCalls)
 	}
 
-	canarySummary, canaryDetails, canaryErr := fetchDependencies(client, dependenciesURL, policy, &httpCalls, &transportExceptions)
-	if canaryErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: dependencies fetch notice: %v\n", canaryErr)
+	dependenciesResult := fetchDependencies(client, dependenciesURL, policy, &httpCalls, &transportExceptions)
+	if dependenciesResult.Err != nil {
+		fmt.Fprintf(os.Stderr, "warning: dependencies fetch notice: %v\n", dependenciesResult.Err)
 	}
 
 	now := time.Now().UTC()
-	report := health.RunSpecSweep(
-		inv, enrichment, livenessMap,
-		canarySummary, canaryDetails, canaryEscalateThreshold,
+	genConsistent := livenessResult.GeneratedAtConsistent
+	inputs := health.SpecSweepInputs{
+		LivenessRequested:             strings.TrimSpace(livenessURL) != "",
+		LivenessComplete:              livenessResult.Complete,
+		LivenessPages:                 livenessResult.Pages,
+		LivenessReason:                livenessResult.Reason,
+		LivenessGeneratedAtFirst:      livenessResult.GeneratedAtFirst,
+		LivenessGeneratedAtLast:       livenessResult.GeneratedAtLast,
+		LivenessGeneratedAtConsistent: &genConsistent,
+		DependenciesRequested:         strings.TrimSpace(dependenciesURL) != "",
+		DependenciesComplete:          dependenciesResult.Complete,
+		DependenciesReason:            dependenciesResult.Reason,
+		ReprobeRequested:              reprobeEnabled,
+		ReprobeDisabled:               !reprobeEnabled,
+	}
+	report := health.RunSpecSweepWithInputs(
+		inv, enrichment, livenessResult.Observations,
+		dependenciesResult.Summary, dependenciesResult.Details, canaryEscalateThreshold,
 		transportExceptions, policy, baseline,
-		now, time.Since(started), int(httpCalls.Load()), automationStatus,
+		now, time.Since(started), int(httpCalls.Load()), automationStatus, inputs,
 	)
 
 	summaryJSON, err := json.MarshalIndent(report.Summary, "", "  ")
@@ -638,6 +823,10 @@ func runOnce(
 		fmt.Fprintf(os.Stderr, "GATE FAILED: %s\n", strings.Join(gate.FailedChecks, "; "))
 		return false, nil
 	}
+	if report.Summary.InputCompleteness != nil && report.Summary.InputCompleteness.Status != health.InputStatusComplete {
+		fmt.Fprintf(os.Stderr, "INCOMPLETE INPUTS: status=%s\n", report.Summary.InputCompleteness.Status)
+		return false, nil
+	}
 	return true, nil
 }
 
@@ -662,10 +851,10 @@ func main() {
 	retryInterval := flag.Duration("retry-interval", time.Second, "delay between mechanical HTTP retries")
 	enforceGate := flag.Bool("enforce-gate", false, "exit 1 when the spec-sweep gate thresholds fail")
 	defaultGate := health.DefaultSpecSweepGatePolicy()
-	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum judged_rate_pct required to pass gate")
+	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum unrounded confirmed judged ratio percentage required to pass gate (provisional outcomes excluded; non-finite values rejected)")
 	gateMaxURLDefects := flag.Int("gate-max-url-defects", defaultGate.MaxURLDefects, "maximum url_defect count allowed to pass gate")
 	gateMaxProbeBlocked := flag.Int("gate-max-probe-blocked", defaultGate.MaxProbeBlocked, "maximum probe_blocked count allowed to pass gate")
-	gateMaxConnFailures := flag.Int("gate-max-connection-failures", defaultGate.MaxConnectionFailures, "maximum connection_failure stalled count allowed to pass gate")
+	gateMaxConnFailures := flag.Int("gate-max-connection-failures", defaultGate.MaxConnectionFailures, "maximum confirmed connection_failure stalled count allowed to pass gate")
 	interval := flag.Duration("interval", 0, "optional periodic sweep interval (e.g. 6h); runs continuously when > 0")
 	automationStatus := flag.String("automation-status", "", "automation status metadata (defaults to scheduled when -interval > 0)")
 	flag.Parse()

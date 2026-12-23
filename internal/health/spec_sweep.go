@@ -31,11 +31,14 @@ const (
 	SpecVerdictStalled      = "stalled"
 	SpecVerdictMissingValue = "missing_value"
 
-	StalledBasisDeclaredCadence   = "declared_cadence"
-	StalledBasisFallback365d      = "fallback_365d"
-	StalledBasisConnectionFailure = "connection_failure"
-	StalledBasisSourceDeleted     = "source_deleted"
-	StalledBasisSchemaMismatch    = "schema_mismatch"
+	StalledBasisDeclaredCadence       = "declared_cadence"
+	StalledBasisInferredCadence       = "inferred_cadence"
+	StalledBasisFallback365d          = "fallback_365d"
+	StalledBasisDegradedNotReprobe    = "degraded_not_reprobed"
+	StalledBasisSpecBrokenUnconfirmed = "spec_broken_unconfirmed"
+	StalledBasisConnectionFailure     = "connection_failure"
+	StalledBasisSourceDeleted         = "source_deleted"
+	StalledBasisSchemaMismatch        = "schema_mismatch"
 
 	MissingCauseNoOperationSpec           = "no_operation_spec"
 	MissingCauseSourceCandidateNoMetadata = "source_candidate_no_metadata"
@@ -54,8 +57,30 @@ const (
 	ReprobeClassNoResponse           = "no_response"
 
 	CadenceSourceDeclared        = "declared"
+	CadenceSourceInferred        = "inferred"
 	CadenceSourceDefaultFallback = "default_fallback_365d"
 	CadenceSourceNone            = "none"
+
+	InputStatusComplete    = "complete"
+	InputStatusPartial     = "partial"
+	InputStatusUnavailable = "unavailable"
+
+	InputReasonHTTP400Pagination       = "http_400_pagination"
+	InputReasonFetchFailed             = "fetch_failed"
+	InputReasonParseFailed             = "parse_failed"
+	InputReasonIncompletePage          = "incomplete_pagination"
+	InputReasonNoObservations          = "no_observations"
+	InputReasonPageGeneratedAtMismatch = "page_generated_at_mismatch"
+
+	DirectRecheckPerformed                   = "performed"
+	DirectRecheckNotPerformed                = "not_performed"
+	DirectRecheckReasonDisabled              = "disabled"
+	DirectRecheckReasonNotRequested          = "not_requested"
+	DirectRecheckReasonLivenessIncomplete    = "liveness_incomplete"
+	DirectRecheckReasonSkippedWithoutAttempt = "skipped_without_attempt"
+	DirectRecheckReasonNotRecorded           = "not_recorded"
+
+	RedactedUpstreamPayloadPlaceholder = "[redacted upstream payload]"
 
 	DefaultFallbackCadenceDays     = 365
 	DefaultCanaryEscalateThreshold = 5
@@ -101,7 +126,8 @@ const (
 
 var (
 	coverageDatasetIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	secretRedactPattern      = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|servicekey=[^&\s"']+|api[_-]?key=[^&\s"']+|token=[^&\s"']+)`)
+	secretRedactPattern      = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|servicekey=[^&\s"']+|api[_-]?key=[^&\s"']+|token=[^&\s"']+|secret=[^&\s"']+)`)
+	queryValueRedactPattern  = regexp.MustCompile(`(?i)([?&][a-z0-9_.-]+=)[^&\s"'<>]+`)
 	xmlResultCodePattern     = regexp.MustCompile(`(?i)<resultcode>\s*([^<\s]+)\s*</resultcode>`)
 	jsonResultCodePattern    = regexp.MustCompile(`(?i)"resultcode"\s*:\s*"?([^",\s}]+)"?`)
 	defectPriorityOrder      = []string{
@@ -194,14 +220,15 @@ type SpecSweepInventory struct {
 
 // DatasetSpecInput contains the spec fields for a single dataset.
 type DatasetSpecInput struct {
-	ID              string `json:"id"`
-	Source          string `json:"source"`
-	Organization    string `json:"organization"`
-	UpdateCadence   string `json:"update_cadence"`
-	Status          string `json:"status"`
-	OperationsCount int    `json:"operations_count"`
-	LastUpdatedAt   string `json:"last_updated_at"`
-	HealthProbed    bool   `json:"health_probed"`
+	ID                string `json:"id"`
+	Source            string `json:"source"`
+	Organization      string `json:"organization"`
+	UpdateCadence     string `json:"update_cadence"`
+	CadenceIsInferred bool   `json:"cadence_is_inferred"`
+	Status            string `json:"status"`
+	OperationsCount   int    `json:"operations_count"`
+	LastUpdatedAt     string `json:"last_updated_at"`
+	HealthProbed      bool   `json:"health_probed"`
 }
 
 // DatasetSpecEnrichment holds optional spec completeness facts extracted from
@@ -227,6 +254,7 @@ type DatasetLiveObservation struct {
 	Organization     string
 	RawSummary       string
 	ReprobeAttempted bool
+	ReprobeExecuted  bool
 	ReprobeClass     string
 	ReprobeStatus    int
 	ReprobeError     string
@@ -255,40 +283,120 @@ type RetryPolicy struct {
 // live re-probe scope, and actual availability (marked not_computable when
 // end-to-end authenticated probes are absent).
 type SpecSweepMetrics struct {
-	JudgedRatePct            float64  `json:"judged_rate_pct"`
-	HealthyRatePct           float64  `json:"healthy_rate_pct"`
-	StalledRatePct           float64  `json:"stalled_rate_pct"`
-	MissingValueRatePct      float64  `json:"missing_value_rate_pct"`
-	LiveReprobeScopeCount    int      `json:"live_reprobe_scope_count"`
-	LiveReprobeScopePct      float64  `json:"live_reprobe_scope_pct"`
-	ActualAvailabilityPct    *float64 `json:"actual_availability_pct"`
-	ActualAvailabilityStatus string   `json:"actual_availability_status"`
-	ActualAvailabilityReason string   `json:"actual_availability_reason"`
+	JudgedRatePct             float64  `json:"judged_rate_pct"`
+	HealthyRatePct            float64  `json:"healthy_rate_pct"`
+	StalledRatePct            float64  `json:"stalled_rate_pct"`
+	MissingValueRatePct       float64  `json:"missing_value_rate_pct"`
+	ConfirmedJudgedCount      int      `json:"confirmed_judged_count"`
+	ConfirmedJudgedRatePct    float64  `json:"confirmed_judged_rate_pct"`
+	ProvisionalJudgedCount    int      `json:"provisional_judged_count"`
+	ProvisionalJudgedRatePct  float64  `json:"provisional_judged_rate_pct"`
+	ConfirmedHealthyCount     int      `json:"confirmed_healthy_count"`
+	ConfirmedHealthyRatePct   float64  `json:"confirmed_healthy_rate_pct"`
+	ConfirmedStalledCount     int      `json:"confirmed_stalled_count"`
+	ConfirmedStalledRatePct   float64  `json:"confirmed_stalled_rate_pct"`
+	ProvisionalHealthyCount   int      `json:"provisional_healthy_count"`
+	ProvisionalHealthyRatePct float64  `json:"provisional_healthy_rate_pct"`
+	ProvisionalStalledCount   int      `json:"provisional_stalled_count"`
+	ProvisionalStalledRatePct float64  `json:"provisional_stalled_rate_pct"`
+	LiveReprobeScopeCount     int      `json:"live_reprobe_scope_count"`
+	LiveReprobeScopePct       float64  `json:"live_reprobe_scope_pct"`
+	ActualAvailabilityPct     *float64 `json:"actual_availability_pct"`
+	ActualAvailabilityStatus  string   `json:"actual_availability_status"`
+	ActualAvailabilityReason  string   `json:"actual_availability_reason"`
 }
 
-// SpecSweepVerdictCounts aggregates mutually exclusive direct verdicts.
+// SpecSweepInputCompleteness records whether every requested live input was
+// fetched completely so a partial sweep can never present itself as complete.
+type SpecSweepInputCompleteness struct {
+	Status                        string `json:"status"`
+	LivenessRequested             bool   `json:"liveness_requested"`
+	LivenessComplete              bool   `json:"liveness_complete"`
+	LivenessPages                 int    `json:"liveness_pages"`
+	LivenessReason                string `json:"liveness_reason"`
+	LivenessGeneratedAtFirst      string `json:"liveness_generated_at_first"`
+	LivenessGeneratedAtLast       string `json:"liveness_generated_at_last"`
+	LivenessGeneratedAtConsistent bool   `json:"liveness_generated_at_consistent"`
+	DependenciesRequested         bool   `json:"dependencies_requested"`
+	DependenciesComplete          bool   `json:"dependencies_complete"`
+	DependenciesReason            string `json:"dependencies_reason"`
+}
+
+// SpecSweepProvisionalBreakdown keeps provisional verdict counts and reasons
+// separately named per basis so they are never reported as confirmed.
+type SpecSweepProvisionalBreakdown struct {
+	InferredCadenceHealthy       int      `json:"inferred_cadence_healthy"`
+	InferredCadenceStalled       int      `json:"inferred_cadence_stalled"`
+	Fallback365dHealthy          int      `json:"fallback_365d_healthy"`
+	Fallback365dStalled          int      `json:"fallback_365d_stalled"`
+	DegradedNotReprobedStalled   int      `json:"degraded_not_reprobed_stalled"`
+	SpecBrokenUnconfirmedStalled int      `json:"spec_broken_unconfirmed_stalled"`
+	Reasons                      []string `json:"reasons"`
+}
+
+// SpecSweepDirectRecheckSummary explicitly states whether direct payload
+// rechecks ran and why not, separating metadata fallback from missing auth.
+type SpecSweepDirectRecheckSummary struct {
+	Performed                 bool   `json:"performed"`
+	Status                    string `json:"status"`
+	NoDirectRecheckReason     string `json:"no_direct_recheck_reason"`
+	MetadataFallbackCount     int    `json:"metadata_fallback_count"`
+	MissingAuthorizationCount int    `json:"missing_authorization_count"`
+}
+
+// SpecSweepInputs carries verified fetch-completeness facts from the CLI into
+// the summary builder without changing the original RunSpecSweep signature.
+type SpecSweepInputs struct {
+	LivenessRequested             bool
+	LivenessComplete              bool
+	LivenessPages                 int
+	LivenessReason                string
+	LivenessGeneratedAtFirst      string
+	LivenessGeneratedAtLast       string
+	LivenessGeneratedAtConsistent *bool
+	DependenciesRequested         bool
+	DependenciesComplete          bool
+	DependenciesReason            string
+	ReprobeRequested              bool
+	ReprobeDisabled               bool
+}
+
+// SpecSweepVerdictCounts aggregates mutually exclusive confirmed verdicts and
+// separately named provisional verdicts. Unqualified healthy/stalled are
+// confirmed-only; provisional outcomes remain explicit and never mixed in.
 type SpecSweepVerdictCounts struct {
-	Healthy      int `json:"healthy"`
-	Stalled      int `json:"stalled"`
-	MissingValue int `json:"missing_value"`
+	Healthy            int `json:"healthy"`
+	Stalled            int `json:"stalled"`
+	MissingValue       int `json:"missing_value"`
+	ProvisionalHealthy int `json:"provisional_healthy"`
+	ProvisionalStalled int `json:"provisional_stalled"`
 }
 
-// SpecSweepStalledBasis breaks down every stalled dataset by its exact basis
-// so declared cadence, 365-day fallback, and connection failures never mix.
+// SpecSweepStalledBasis breaks down confirmed stalled datasets by their exact
+// basis. Provisional stalled basis counts live in provisional_breakdown.
 type SpecSweepStalledBasis struct {
-	DeclaredCadence   int `json:"declared_cadence"`
-	Fallback365d      int `json:"fallback_365d"`
-	ConnectionFailure int `json:"connection_failure"`
-	SourceDeleted     int `json:"source_deleted"`
-	SchemaMismatch    int `json:"schema_mismatch"`
+	DeclaredCadence       int `json:"declared_cadence"`
+	InferredCadence       int `json:"inferred_cadence"`
+	Fallback365d          int `json:"fallback_365d"`
+	DegradedNotReprobed   int `json:"degraded_not_reprobed"`
+	SpecBrokenUnconfirmed int `json:"spec_broken_unconfirmed"`
+	ConnectionFailure     int `json:"connection_failure"`
+	SourceDeleted         int `json:"source_deleted"`
+	SchemaMismatch        int `json:"schema_mismatch"`
 }
 
 func (b *SpecSweepStalledBasis) add(basis string) {
 	switch basis {
 	case StalledBasisDeclaredCadence:
 		b.DeclaredCadence++
+	case StalledBasisInferredCadence:
+		b.InferredCadence++
 	case StalledBasisFallback365d:
 		b.Fallback365d++
+	case StalledBasisDegradedNotReprobe:
+		b.DegradedNotReprobed++
+	case StalledBasisSpecBrokenUnconfirmed:
+		b.SpecBrokenUnconfirmed++
 	case StalledBasisConnectionFailure:
 		b.ConnectionFailure++
 	case StalledBasisSourceDeleted:
@@ -296,6 +404,10 @@ func (b *SpecSweepStalledBasis) add(basis string) {
 	case StalledBasisSchemaMismatch:
 		b.SchemaMismatch++
 	}
+}
+
+func (b SpecSweepStalledBasis) total() int {
+	return b.DeclaredCadence + b.InferredCadence + b.Fallback365d + b.DegradedNotReprobed + b.SpecBrokenUnconfirmed + b.ConnectionFailure + b.SourceDeleted + b.SchemaMismatch
 }
 
 // SpecSweepMissingCauses breaks down why datasets lacked sufficient values.
@@ -322,8 +434,13 @@ func (m *SpecSweepMissingCauses) add(cause string) {
 // SpecSweepCadenceBreakdown counts declared vs 365-day fallback vs none.
 type SpecSweepCadenceBreakdown struct {
 	Declared     int `json:"declared"`
+	Inferred     int `json:"inferred"`
 	Fallback365d int `json:"fallback_365d"`
 	None         int `json:"none"`
+}
+
+func (c SpecSweepCadenceBreakdown) total() int {
+	return c.Declared + c.Inferred + c.Fallback365d + c.None
 }
 
 // SpecSweepDefectCounts counts every typed spec defect across the catalog.
@@ -359,16 +476,20 @@ func (c *SpecSweepDefectCounts) add(code string) {
 	}
 }
 
-// SpecSweepSourceSummary captures coverage and verdict distribution per source.
+// SpecSweepSourceSummary captures confirmed coverage/verdict distribution per
+// source plus explicitly named provisional counts.
 type SpecSweepSourceSummary struct {
-	Source       string  `json:"source"`
-	Total        int     `json:"total"`
-	Judged       int     `json:"judged"`
-	Healthy      int     `json:"healthy"`
-	Stalled      int     `json:"stalled"`
-	MissingValue int     `json:"missing_value"`
-	JudgedPct    float64 `json:"judged_pct"`
-	Failed       bool    `json:"failed"`
+	Source             string  `json:"source"`
+	Total              int     `json:"total"`
+	Judged             int     `json:"judged"`
+	Healthy            int     `json:"healthy"`
+	Stalled            int     `json:"stalled"`
+	MissingValue       int     `json:"missing_value"`
+	ProvisionalJudged  int     `json:"provisional_judged"`
+	ProvisionalHealthy int     `json:"provisional_healthy"`
+	ProvisionalStalled int     `json:"provisional_stalled"`
+	JudgedPct          float64 `json:"judged_pct"`
+	Failed             bool    `json:"failed"`
 }
 
 // ProviderIncident groups upstream failures sharing the same host & error type
@@ -463,6 +584,7 @@ type ExceptionQueueDocument struct {
 // SpecSweepReprobeSummary summarizes live body-first re-probe classification counts.
 type SpecSweepReprobeSummary struct {
 	Attempted            int `json:"attempted"`
+	Skipped              int `json:"skipped"`
 	KeyRequired          int `json:"key_required"`
 	RequestBuildDefect   int `json:"request_build_defect"`
 	BusinessError        int `json:"business_error"`
@@ -486,12 +608,19 @@ type SpecSweepCanarySummary struct {
 
 // SpecSweepLivenessSummary summarizes the joined live liveness observations.
 type SpecSweepLivenessSummary struct {
-	Joined      int `json:"joined"`
-	Operational int `json:"operational"`
-	SpecBroken  int `json:"spec_broken"`
-	Degraded    int `json:"degraded"`
-	Pending     int `json:"pending"`
-	AuthGated   int `json:"auth_gated"`
+	Joined        int  `json:"joined"`
+	Expected      int  `json:"expected"`
+	Unjoined      int  `json:"unjoined"`
+	FetchComplete bool `json:"fetch_complete"`
+	Operational   int  `json:"operational"`
+	SpecBroken    int  `json:"spec_broken"`
+	Degraded      int  `json:"degraded"`
+	Pending       int  `json:"pending"`
+	AuthGated     int  `json:"auth_gated"`
+}
+
+func (l SpecSweepLivenessSummary) classifiedTotal() int {
+	return l.Operational + l.SpecBroken + l.Degraded + l.Pending
 }
 
 // SpecSweepBaselineComparison puts a prior sweep side by side with the current sweep.
@@ -522,6 +651,9 @@ type DatasetSweepResult struct {
 	Verdict             string   `json:"verdict"`
 	LabelKO             string   `json:"label_ko"`
 	FreshnessVerified   bool     `json:"freshness_verified"`
+	Provisional         bool     `json:"provisional"`
+	Confirmed           bool     `json:"confirmed"`
+	EvidenceState       string   `json:"evidence_state"`
 	PrimaryReason       string   `json:"primary_reason"`
 	StalledBasis        *string  `json:"stalled_basis"`
 	MissingCause        *string  `json:"missing_cause"`
@@ -537,33 +669,36 @@ type DatasetSweepResult struct {
 // SpecSweepDocument is the redacted public summary returned by
 // `GET /datapan/v1/coverage` and emitted by `cmd/health-spec-sweep`.
 type SpecSweepDocument struct {
-	SchemaVersion         string                       `json:"schema_version"`
-	GeneratedAt           string                       `json:"generated_at"`
-	InventoryGeneratedAt  string                       `json:"inventory_generated_at"`
-	SourceRegistrySHA256  string                       `json:"source_registry_sha256"`
-	Provenance            SpecSweepProvenance          `json:"provenance"`
-	TotalDatasets         int                          `json:"total_datasets"`
-	JudgedCount           int                          `json:"judged_count"`
-	JudgedPct             float64                      `json:"judged_pct"`
-	Metrics               SpecSweepMetrics             `json:"metrics"`
-	FallbackCadenceDays   int                          `json:"fallback_cadence_days"`
-	RetryPolicy           RetryPolicy                  `json:"retry_policy"`
-	VerdictCounts         SpecSweepVerdictCounts       `json:"verdict_counts"`
-	StalledBasis          SpecSweepStalledBasis        `json:"stalled_basis"`
-	MissingValueCauses    SpecSweepMissingCauses       `json:"missing_value_causes"`
-	CadenceBreakdown      SpecSweepCadenceBreakdown    `json:"cadence_breakdown"`
-	DefectCounts          SpecSweepDefectCounts        `json:"defect_counts"`
-	BySource              []SpecSweepSourceSummary     `json:"by_source"`
-	FailedSources         []string                     `json:"failed_sources"`
-	ProviderIncidents     []ProviderIncident           `json:"provider_incidents"`
-	ExceptionQueueSummary ExceptionQueueSummary        `json:"exception_queue_summary"`
-	ReprobeSummary        SpecSweepReprobeSummary      `json:"reprobe_summary"`
-	CanarySummary         SpecSweepCanarySummary       `json:"canary_summary"`
-	LivenessSummary       SpecSweepLivenessSummary     `json:"liveness_summary"`
-	BaselineComparison    *SpecSweepBaselineComparison `json:"baseline_comparison"`
-	SweepDurationMS       int64                        `json:"sweep_duration_ms"`
-	HTTPCallCount         int                          `json:"http_call_count"`
-	AutomationStatus      string                       `json:"automation_status"`
+	SchemaVersion         string                        `json:"schema_version"`
+	GeneratedAt           string                        `json:"generated_at"`
+	InventoryGeneratedAt  string                        `json:"inventory_generated_at"`
+	SourceRegistrySHA256  string                        `json:"source_registry_sha256"`
+	Provenance            SpecSweepProvenance           `json:"provenance"`
+	InputCompleteness     *SpecSweepInputCompleteness   `json:"input_completeness,omitempty"`
+	ProvisionalBreakdown  SpecSweepProvisionalBreakdown `json:"provisional_breakdown"`
+	DirectRecheck         SpecSweepDirectRecheckSummary `json:"direct_recheck"`
+	TotalDatasets         int                           `json:"total_datasets"`
+	JudgedCount           int                           `json:"judged_count"`
+	JudgedPct             float64                       `json:"judged_pct"`
+	Metrics               SpecSweepMetrics              `json:"metrics"`
+	FallbackCadenceDays   int                           `json:"fallback_cadence_days"`
+	RetryPolicy           RetryPolicy                   `json:"retry_policy"`
+	VerdictCounts         SpecSweepVerdictCounts        `json:"verdict_counts"`
+	StalledBasis          SpecSweepStalledBasis         `json:"stalled_basis"`
+	MissingValueCauses    SpecSweepMissingCauses        `json:"missing_value_causes"`
+	CadenceBreakdown      SpecSweepCadenceBreakdown     `json:"cadence_breakdown"`
+	DefectCounts          SpecSweepDefectCounts         `json:"defect_counts"`
+	BySource              []SpecSweepSourceSummary      `json:"by_source"`
+	FailedSources         []string                      `json:"failed_sources"`
+	ProviderIncidents     []ProviderIncident            `json:"provider_incidents"`
+	ExceptionQueueSummary ExceptionQueueSummary         `json:"exception_queue_summary"`
+	ReprobeSummary        SpecSweepReprobeSummary       `json:"reprobe_summary"`
+	CanarySummary         SpecSweepCanarySummary        `json:"canary_summary"`
+	LivenessSummary       SpecSweepLivenessSummary      `json:"liveness_summary"`
+	BaselineComparison    *SpecSweepBaselineComparison  `json:"baseline_comparison"`
+	SweepDurationMS       int64                         `json:"sweep_duration_ms"`
+	HTTPCallCount         int                           `json:"http_call_count"`
+	AutomationStatus      string                        `json:"automation_status"`
 }
 
 // SpecSweepReport bundles the redacted summary, per-dataset verdicts, and the
@@ -721,10 +856,52 @@ func ClassifyReprobeResponse(statusCode int, body string, probeErr error) string
 // payloads before placing them in the exception queue.
 func RedactExceptionRaw(raw string) string {
 	scrubbed := secretRedactPattern.ReplaceAllString(raw, "[REDACTED]")
+	scrubbed = queryValueRedactPattern.ReplaceAllString(scrubbed, "${1}[REDACTED]")
 	if len(scrubbed) > maxExceptionRawBytes {
 		return scrubbed[:maxExceptionRawBytes] + "...[truncated]"
 	}
 	return scrubbed
+}
+
+func redactArtifactString(s string) string {
+	return RedactExceptionRaw(s)
+}
+
+func redactArtifactAny(v any) any {
+	switch typed := v.(type) {
+	case string:
+		return redactArtifactString(typed)
+	case []string:
+		out := make([]string, len(typed))
+		for i, item := range typed {
+			out[i] = redactArtifactString(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, item := range typed {
+			out[k] = redactArtifactAny(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// ParseUpdateCadenceWithSource distinguishes a declared cadence from an
+// explicitly inferred cadence so inferred values are never labeled declared.
+func ParseUpdateCadenceWithSource(raw string) (time.Duration, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	inferred := strings.HasPrefix(lower, "추정:")
+	dur, ok := ParseUpdateCadence(raw)
+	if !ok {
+		return 0, CadenceSourceNone, false
+	}
+	if inferred {
+		return dur, CadenceSourceInferred, true
+	}
+	return dur, CadenceSourceDeclared, true
 }
 
 // ParseUpdateCadence normalizes source update cadence strings into a concrete
@@ -793,6 +970,16 @@ func isAuthGateReason(reason string) bool {
 	}
 }
 
+func evidenceStateFor(verdict string, provisional bool) string {
+	if verdict == SpecVerdictMissingValue {
+		return "missing_value"
+	}
+	if provisional {
+		return "provisional"
+	}
+	return "confirmed"
+}
+
 func verdictLabelKO(verdict string) string {
 	switch verdict {
 	case SpecVerdictHealthy:
@@ -802,6 +989,10 @@ func verdictLabelKO(verdict string) string {
 	default:
 		return "값 없음"
 	}
+}
+
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func roundPct2(num, denom int) float64 {
@@ -827,9 +1018,17 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		}
 	}
 
+	// Only a reprobe whose HTTP call actually executed can provide direct
+	// evidence of connection failure or schema mismatch. A preflight URL
+	// defect is still reported (and queued) as url_defect, but it must never
+	// be promoted to confirmed connection/schema evidence.
 	reprobeClass := ReprobeClassNone
-	if obs.ReprobeAttempted && obs.ReprobeClass != "" {
+	if obs.ReprobeExecuted && obs.ReprobeClass != "" {
 		reprobeClass = obs.ReprobeClass
+	}
+	reportedReprobeClass := reprobeClass
+	if reportedReprobeClass == ReprobeClassNone && obs.ReprobeAttempted && obs.ReprobeClass == ReprobeClassURLDefect {
+		reportedReprobeClass = ReprobeClassURLDefect
 	}
 
 	statusLower := strings.TrimSpace(strings.ToLower(entry.Status))
@@ -845,7 +1044,10 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		addDefect(SpecDefectNoSpec)
 	}
 
-	cadence, cadenceOK := ParseUpdateCadence(entry.UpdateCadence)
+	cadence, parsedCadenceSource, cadenceOK := ParseUpdateCadenceWithSource(entry.UpdateCadence)
+	if cadenceOK && entry.CadenceIsInferred {
+		parsedCadenceSource = CadenceSourceInferred
+	}
 	if !cadenceOK {
 		addDefect(SpecDefectMissingCadence)
 	}
@@ -859,14 +1061,18 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		addDefect(SpecDefectMissingSchema)
 	}
 
-	if (enrich.AuthKnown && enrich.AuthRequired) || (obs.Present && isAuthGateReason(obs.Reason)) || reprobeClass == ReprobeClassKeyRequired {
+	obsAuthReason := strings.ToUpper(strings.TrimSpace(obs.Reason))
+	if (enrich.AuthKnown && enrich.AuthRequired) || (obs.Present && (obsAuthReason == "HTTP_401_AUTH" || obsAuthReason == "HTTP_403_AUTH")) || reprobeClass == ReprobeClassKeyRequired {
 		addDefect(SpecDefectMissingKey)
 	}
 
 	isConnectionFail := reprobeClass == ReprobeClassNoResponse || reprobeClass == ReprobeClassDNSError || reprobeClass == ReprobeClassURLDefect
-	isSchemaMismatch := reprobeClass == ReprobeClassSchemaMismatch || (obs.Present && obs.Status == LivenessStatusSpecBroken)
+	unreprobedDegraded := obs.Present && obs.Status == LivenessStatusDegraded && !obs.ReprobeExecuted
+	directSchemaMismatch := reprobeClass == ReprobeClassSchemaMismatch
+	unconfirmedSpecBroken := obs.Present && obs.Status == LivenessStatusSpecBroken && !directSchemaMismatch
+	isSchemaMismatch := directSchemaMismatch
 
-	if isConnectionFail || (obs.Present && obs.Status == LivenessStatusDegraded && !obs.ReprobeAttempted) {
+	if isConnectionFail {
 		addDefect(SpecDefectEndpointUnreachable)
 	}
 	if isSchemaMismatch {
@@ -883,8 +1089,10 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 	}
 
 	var lastUpdatedPtr *string
-	if trimmed := strings.TrimSpace(entry.LastUpdatedAt); trimmed != "" {
-		lastUpdatedPtr = &trimmed
+	if updatedOK {
+		if trimmed := strings.TrimSpace(entry.LastUpdatedAt); trimmed != "" {
+			lastUpdatedPtr = &trimmed
+		}
 	}
 
 	cadenceSource := CadenceSourceNone
@@ -893,6 +1101,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 	var missingCause *string
 	var stalledBasis *string
 	verdict := SpecVerdictMissingValue
+	provisional := false
 	reason := ""
 
 	setBasis := func(b string) {
@@ -905,13 +1114,11 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSourceDeleted
 		setBasis(StalledBasisSourceDeleted)
-	case opCount <= 0 && !updatedOK:
-		c := MissingCauseSourceCandidateNoMetadata
-		missingCause = &c
-		verdict = SpecVerdictMissingValue
-		reason = c
-	case opCount <= 0:
+	case defectSet[SpecDefectNoSpec]:
 		c := MissingCauseNoOperationSpec
+		if !updatedOK {
+			c = MissingCauseSourceCandidateNoMetadata
+		}
 		missingCause = &c
 		verdict = SpecVerdictMissingValue
 		reason = c
@@ -920,14 +1127,20 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		missingCause = &c
 		verdict = SpecVerdictMissingValue
 		reason = c
-	case isConnectionFail || (obs.Present && obs.Status == LivenessStatusDegraded && !obs.ReprobeAttempted):
+	case isConnectionFail:
 		verdict = SpecVerdictStalled
-		if reprobeClass != ReprobeClassNone {
-			reason = reprobeClass
-		} else {
-			reason = ReprobeClassNoResponse
-		}
+		reason = reprobeClass
 		setBasis(StalledBasisConnectionFailure)
+	case unreprobedDegraded:
+		verdict = SpecVerdictStalled
+		provisional = true
+		reason = StalledBasisDegradedNotReprobe
+		setBasis(StalledBasisDegradedNotReprobe)
+	case unconfirmedSpecBroken:
+		verdict = SpecVerdictStalled
+		provisional = true
+		reason = StalledBasisSpecBrokenUnconfirmed
+		setBasis(StalledBasisSpecBrokenUnconfirmed)
 	case isSchemaMismatch:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSchemaMismatch
@@ -936,8 +1149,12 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		var threshold time.Duration
 		var basis string
 		if cadenceOK {
-			cadenceSource = CadenceSourceDeclared
-			basis = StalledBasisDeclaredCadence
+			cadenceSource = parsedCadenceSource
+			if cadenceSource == CadenceSourceInferred {
+				basis = StalledBasisInferredCadence
+			} else {
+				basis = StalledBasisDeclaredCadence
+			}
 			ch := math.Round(cadence.Hours()*100) / 100
 			th := math.Round((cadence*2).Hours()*100) / 100
 			cadenceHours = &ch
@@ -950,6 +1167,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 			stallHours = &th
 			threshold = time.Duration(DefaultFallbackCadenceDays) * 24 * time.Hour
 		}
+		provisional = cadenceSource != CadenceSourceDeclared
 		if now.UTC().Sub(updatedAt) > threshold {
 			verdict = SpecVerdictStalled
 			setBasis(basis)
@@ -972,16 +1190,22 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		return defectPriorityIndex(defects[i]) < defectPriorityIndex(defects[j])
 	})
 
+	// Unqualified summary counts and rates are confirmed-only. Provisional
+	// outcomes are reported separately in verdict_counts.provisional_*,
+	// provisional_breakdown, and metrics.provisional_* fields.
 	return DatasetSweepResult{
 		DatasetID:           strings.TrimSpace(entry.ID),
 		Source:              strings.TrimSpace(entry.Source),
 		Verdict:             verdict,
 		LabelKO:             verdictLabelKO(verdict),
-		FreshnessVerified:   verdict == SpecVerdictHealthy,
+		FreshnessVerified:   verdict == SpecVerdictHealthy && !provisional && cadenceSource == CadenceSourceDeclared,
+		Provisional:         provisional,
+		Confirmed:           verdict != SpecVerdictMissingValue && !provisional,
+		EvidenceState:       evidenceStateFor(verdict, provisional),
 		PrimaryReason:       reason,
 		StalledBasis:        stalledBasis,
 		MissingCause:        missingCause,
-		ReprobeClass:        reprobeClass,
+		ReprobeClass:        reportedReprobeClass,
 		PrimaryDefect:       primaryDefect,
 		DefectCodes:         defects,
 		CadenceSource:       cadenceSource,
@@ -1033,6 +1257,34 @@ func RunSpecSweep(
 	httpCalls int,
 	automationStatus string,
 ) SpecSweepReport {
+	inputs := SpecSweepInputs{
+		LivenessRequested:     len(liveness) > 0,
+		LivenessComplete:      true,
+		DependenciesRequested: canarySummary.Total > 0 || len(canaryDetails) > 0,
+		DependenciesComplete:  true,
+	}
+	return RunSpecSweepWithInputs(inventory, enrichment, liveness, canarySummary, canaryDetails,
+		canaryEscalateThreshold, transportExceptions, retryPolicy, baseline, now, duration, httpCalls, automationStatus, inputs)
+}
+
+// RunSpecSweepWithInputs is RunSpecSweep plus explicit live-input completeness
+// so HTTP failures or partial pagination fail closed instead of looking full.
+func RunSpecSweepWithInputs(
+	inventory SpecSweepInventory,
+	enrichment map[string]DatasetSpecEnrichment,
+	liveness map[string]DatasetLiveObservation,
+	canarySummary SpecSweepCanarySummary,
+	canaryDetails []CanaryLiveStatus,
+	canaryEscalateThreshold int,
+	transportExceptions []ExceptionQueueItem,
+	retryPolicy RetryPolicy,
+	baseline *SpecSweepBaselineInput,
+	now time.Time,
+	duration time.Duration,
+	httpCalls int,
+	automationStatus string,
+	inputs SpecSweepInputs,
+) SpecSweepReport {
 	if canaryEscalateThreshold < 1 {
 		canaryEscalateThreshold = DefaultCanaryEscalateThreshold
 	}
@@ -1052,6 +1304,14 @@ func RunSpecSweep(
 	var allDefects SpecSweepDefectCounts
 	var liveSummary SpecSweepLivenessSummary
 	var reprobeSummary SpecSweepReprobeSummary
+	confirmedJudged := 0
+	provisionalJudged := 0
+	confirmedHealthy := 0
+	confirmedStalled := 0
+	provisionalHealthy := 0
+	provisionalStalled := 0
+	var provisionalBreakdown SpecSweepProvisionalBreakdown
+	provisionalReasonSet := map[string]bool{}
 
 	excItems := make([]ExceptionQueueItem, 0, len(transportExceptions)+len(canaryDetails)+64)
 	var excByType ExceptionQueueByType
@@ -1062,12 +1322,25 @@ func RunSpecSweep(
 		if item.CreatedAt == "" {
 			item.CreatedAt = nowStr
 		}
-		item.LastResponseRaw = RedactExceptionRaw(item.LastResponseRaw)
+		item.Target = redactArtifactString(item.Target)
+		item.Cause = redactArtifactString(item.Cause)
+		item.ReproduceCmd = redactArtifactString(item.ReproduceCmd)
+		if strings.TrimSpace(item.LastResponseRaw) != "" {
+			item.LastResponseRaw = RedactedUpstreamPayloadPlaceholder
+		}
+		if item.Input != nil {
+			if redacted, ok := redactArtifactAny(item.Input).(map[string]any); ok {
+				item.Input = redacted
+			}
+		}
 		excByType.add(item.ExceptionType)
 		excItems = append(excItems, item)
 	}
 
 	for _, te := range transportExceptions {
+		// Caller-supplied transport exceptions are untrusted at the artifact
+		// boundary; keep only the bounded classification, never raw errors.
+		te.Cause = "transport exception: " + te.ExceptionType
 		pushExc(te)
 	}
 	for _, cd := range canaryDetails {
@@ -1150,27 +1423,35 @@ func RunSpecSweep(
 			}
 		}
 		if obs.ReprobeAttempted {
-			reprobeSummary.Attempted++
-			switch obs.ReprobeClass {
-			case ReprobeClassKeyRequired:
-				reprobeSummary.KeyRequired++
-			case ReprobeClassRequestBuildDefect:
-				reprobeSummary.RequestBuildDefect++
-			case ReprobeClassBusinessError:
-				reprobeSummary.BusinessError++
-			case ReprobeClassEndpointHTMLRedirect:
-				reprobeSummary.EndpointHTMLRedirect++
-			case ReprobeClassSchemaMismatch:
-				reprobeSummary.SchemaMismatch++
-			case ReprobeClassProbeBlocked:
-				reprobeSummary.ProbeBlocked++
-			case ReprobeClassURLDefect:
+			if obs.ReprobeClass == ReprobeClassURLDefect {
 				reprobeSummary.URLDefect++
-			case ReprobeClassDNSError:
-				reprobeSummary.DNSError++
-			case ReprobeClassNoResponse:
-				reprobeSummary.NoResponse++
 			}
+			// A preflight failure never issued client.Do and therefore is not
+			// an actual reprobe attempt.
+			actualReprobe := obs.ReprobeExecuted && obs.ReprobeClass != ReprobeClassURLDefect
+			if actualReprobe {
+				reprobeSummary.Attempted++
+				switch obs.ReprobeClass {
+				case ReprobeClassKeyRequired:
+					reprobeSummary.KeyRequired++
+				case ReprobeClassRequestBuildDefect:
+					reprobeSummary.RequestBuildDefect++
+				case ReprobeClassBusinessError:
+					reprobeSummary.BusinessError++
+				case ReprobeClassEndpointHTMLRedirect:
+					reprobeSummary.EndpointHTMLRedirect++
+				case ReprobeClassSchemaMismatch:
+					reprobeSummary.SchemaMismatch++
+				case ReprobeClassProbeBlocked:
+					reprobeSummary.ProbeBlocked++
+				case ReprobeClassDNSError:
+					reprobeSummary.DNSError++
+				case ReprobeClassNoResponse:
+					reprobeSummary.NoResponse++
+				}
+			}
+		} else if obs.Present && obs.Status == LivenessStatusDegraded {
+			reprobeSummary.Skipped++
 		}
 
 		res := EvaluateDatasetSpec(entry, enrich, hasEnrich, obs, now)
@@ -1178,11 +1459,53 @@ func RunSpecSweep(
 
 		switch res.Verdict {
 		case SpecVerdictHealthy:
-			verdicts.Healthy++
+			if res.Provisional {
+				verdicts.ProvisionalHealthy++
+				provisionalHealthy++
+				provisionalJudged++
+				switch res.CadenceSource {
+				case CadenceSourceInferred:
+					provisionalBreakdown.InferredCadenceHealthy++
+					provisionalReasonSet["inferred_cadence_healthy"] = true
+				case CadenceSourceDefaultFallback:
+					provisionalBreakdown.Fallback365dHealthy++
+					provisionalReasonSet["fallback_365d_healthy"] = true
+				}
+			} else {
+				verdicts.Healthy++
+				confirmedHealthy++
+				confirmedJudged++
+			}
 		case SpecVerdictStalled:
-			verdicts.Stalled++
-			if res.StalledBasis != nil {
-				stalledBasis.add(*res.StalledBasis)
+			if res.Provisional {
+				verdicts.ProvisionalStalled++
+				provisionalStalled++
+				provisionalJudged++
+				basis := ""
+				if res.StalledBasis != nil {
+					basis = *res.StalledBasis
+				}
+				switch basis {
+				case StalledBasisInferredCadence:
+					provisionalBreakdown.InferredCadenceStalled++
+					provisionalReasonSet["inferred_cadence_stalled"] = true
+				case StalledBasisFallback365d:
+					provisionalBreakdown.Fallback365dStalled++
+					provisionalReasonSet["fallback_365d_stalled"] = true
+				case StalledBasisDegradedNotReprobe:
+					provisionalBreakdown.DegradedNotReprobedStalled++
+					provisionalReasonSet["degraded_not_reprobed_stalled"] = true
+				case StalledBasisSpecBrokenUnconfirmed:
+					provisionalBreakdown.SpecBrokenUnconfirmedStalled++
+					provisionalReasonSet["spec_broken_unconfirmed_stalled"] = true
+				}
+			} else {
+				verdicts.Stalled++
+				confirmedStalled++
+				confirmedJudged++
+				if res.StalledBasis != nil {
+					stalledBasis.add(*res.StalledBasis)
+				}
 			}
 		default:
 			verdicts.MissingValue++
@@ -1193,6 +1516,8 @@ func RunSpecSweep(
 		switch res.CadenceSource {
 		case CadenceSourceDeclared:
 			cadenceBreakdown.Declared++
+		case CadenceSourceInferred:
+			cadenceBreakdown.Inferred++
 		case CadenceSourceDefaultFallback:
 			cadenceBreakdown.Fallback365d++
 		default:
@@ -1206,6 +1531,10 @@ func RunSpecSweep(
 		if org == "" {
 			org = entry.Organization
 		}
+		safeUpdatedAt := "invalid"
+		if _, ok := parseDatasetUpdatedAt(entry.LastUpdatedAt); ok {
+			safeUpdatedAt = strings.TrimSpace(entry.LastUpdatedAt)
+		}
 
 		switch {
 		case res.PrimaryReason == SpecDefectSourceDeleted:
@@ -1214,9 +1543,9 @@ func RunSpecSweep(
 				ExceptionType:   ExceptionTypeRegistryHandoff,
 				Target:          res.DatasetID,
 				Cause:           "source_deleted (handed off to datapan-registry)",
-				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "last_updated_at": entry.LastUpdatedAt},
+				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "last_updated_at": safeUpdatedAt},
 				ReproduceCmd:    fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
-				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
+				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, safeUpdatedAt),
 				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           RegistryHandoffOwner,
@@ -1229,18 +1558,18 @@ func RunSpecSweep(
 				Cause:           "source_candidate_no_metadata (handed off to datapan-registry)",
 				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "status": entry.Status},
 				ReproduceCmd:    fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
-				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
+				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, safeUpdatedAt),
 				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           RegistryHandoffOwner,
 			})
 		case res.ReprobeClass == ReprobeClassNoResponse:
 			recordProvider(obs.Host, org, ExceptionTypeProviderNoResponse, res.DatasetID,
-				fmt.Sprintf("provider no_response: prior_reason=%s reprobe_status=%d reprobe_err=%s", obs.Reason, obs.ReprobeStatus, obs.ReprobeError),
+				fmt.Sprintf("provider no_response: prior_reason=%s reprobe_status=%d", obs.Reason, obs.ReprobeStatus),
 				obs.ReprobeRaw, retryPolicy.MaxRetries)
 		case res.ReprobeClass == ReprobeClassDNSError:
 			recordProvider(obs.Host, org, ExceptionTypeProviderDNSError, res.DatasetID,
-				fmt.Sprintf("provider dns_error: %s", obs.ReprobeError),
+				"provider dns_error",
 				obs.ReprobeRaw, 0)
 		case res.ReprobeClass == ReprobeClassBusinessError:
 			recordProvider(obs.Host, org, ExceptionTypeProviderBusinessError, res.DatasetID,
@@ -1303,7 +1632,7 @@ func RunSpecSweep(
 				ID:              "url_defect:" + res.DatasetID,
 				ExceptionType:   ExceptionTypeURLDefect,
 				Target:          res.DatasetID,
-				Cause:           fmt.Sprintf("invalid endpoint URL before request: %s", obs.ReprobeError),
+				Cause:           "invalid endpoint URL before request",
 				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host},
 				ReproduceCmd:    fmt.Sprintf("jq '.targets[] | select(.dataset_id==\"%s\")' config/liveness-targets.v1.json", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
 				LastResponseRaw: obs.ReprobeRaw,
@@ -1325,11 +1654,21 @@ func RunSpecSweep(
 		ss.Total++
 		switch res.Verdict {
 		case SpecVerdictHealthy:
-			ss.Healthy++
-			ss.Judged++
+			if res.Provisional {
+				ss.ProvisionalHealthy++
+				ss.ProvisionalJudged++
+			} else {
+				ss.Healthy++
+				ss.Judged++
+			}
 		case SpecVerdictStalled:
-			ss.Stalled++
-			ss.Judged++
+			if res.Provisional {
+				ss.ProvisionalStalled++
+				ss.ProvisionalJudged++
+			} else {
+				ss.Stalled++
+				ss.Judged++
+			}
 		default:
 			ss.MissingValue++
 		}
@@ -1376,11 +1715,48 @@ func RunSpecSweep(
 		})
 	}
 
+	total := len(results)
+	livenessComplete := inputs.LivenessComplete
+	livenessReason := strings.TrimSpace(inputs.LivenessReason)
+	generatedAtFirst := strings.TrimSpace(inputs.LivenessGeneratedAtFirst)
+	generatedAtLast := strings.TrimSpace(inputs.LivenessGeneratedAtLast)
+	generatedAtConsistent := true
+	if inputs.LivenessGeneratedAtConsistent != nil {
+		generatedAtConsistent = *inputs.LivenessGeneratedAtConsistent
+	} else if generatedAtFirst != "" && generatedAtLast != "" && generatedAtFirst != generatedAtLast {
+		generatedAtConsistent = false
+	}
+	if inputs.LivenessRequested && livenessComplete && total > 0 && liveSummary.Joined == 0 {
+		livenessComplete = false
+		livenessReason = InputReasonNoObservations
+	}
+	if inputs.LivenessRequested && livenessComplete && !generatedAtConsistent {
+		livenessComplete = false
+		livenessReason = InputReasonPageGeneratedAtMismatch
+	}
+	dependenciesComplete := inputs.DependenciesComplete
+	dependenciesReason := strings.TrimSpace(inputs.DependenciesReason)
+	if inputs.DependenciesRequested && dependenciesComplete && canarySummary.Total == 0 {
+		dependenciesComplete = false
+		dependenciesReason = InputReasonNoObservations
+	}
+	inputStatus := InputStatusComplete
+	if (inputs.LivenessRequested && !livenessComplete) || (inputs.DependenciesRequested && !dependenciesComplete) {
+		inputStatus = InputStatusPartial
+	}
+	liveSummary.Expected = total
+	liveSummary.Unjoined = total - liveSummary.Joined
+	if liveSummary.Unjoined < 0 {
+		liveSummary.Unjoined = 0
+	}
+	liveSummary.FetchComplete = inputs.LivenessRequested && livenessComplete
+
 	sources := make([]SpecSweepSourceSummary, 0, len(sourceMap))
 	failedSources := make([]string, 0)
+	livenessIncomplete := inputs.LivenessRequested && !livenessComplete
 	for _, ss := range sourceMap {
 		ss.JudgedPct = roundPct2(ss.Judged, ss.Total)
-		ss.Failed = ss.Total > 0 && ss.Judged == 0
+		ss.Failed = ss.Total > 0 && ((ss.Judged == 0 && ss.ProvisionalJudged == 0) || livenessIncomplete)
 		if ss.Failed {
 			failedSources = append(failedSources, ss.Source)
 		}
@@ -1409,23 +1785,66 @@ func RunSpecSweep(
 		}
 	}
 
-	total := len(results)
 	judged := verdicts.Healthy + verdicts.Stalled
 	durMS := duration.Milliseconds()
 	if durMS < 0 {
 		durMS = 0
 	}
+	provisionalBreakdown.Reasons = make([]string, 0, len(provisionalReasonSet))
+	for reason := range provisionalReasonSet {
+		provisionalBreakdown.Reasons = append(provisionalBreakdown.Reasons, reason)
+	}
+	sort.Strings(provisionalBreakdown.Reasons)
+
+	directPerformed := reprobeSummary.Attempted > 0
+	directStatus := DirectRecheckNotPerformed
+	directReason := ""
+	if directPerformed {
+		directStatus = DirectRecheckPerformed
+	} else {
+		switch {
+		case inputs.ReprobeDisabled:
+			directReason = DirectRecheckReasonDisabled
+		case !inputs.ReprobeRequested:
+			directReason = DirectRecheckReasonNotRequested
+		case inputs.LivenessRequested && !livenessComplete:
+			directReason = DirectRecheckReasonLivenessIncomplete
+		case reprobeSummary.Skipped > 0:
+			directReason = DirectRecheckReasonSkippedWithoutAttempt
+		default:
+			directReason = DirectRecheckReasonNotRecorded
+		}
+	}
+	directRecheck := SpecSweepDirectRecheckSummary{
+		Performed:                 directPerformed,
+		Status:                    directStatus,
+		NoDirectRecheckReason:     directReason,
+		MetadataFallbackCount:     cadenceBreakdown.Fallback365d,
+		MissingAuthorizationCount: reprobeSummary.KeyRequired,
+	}
 
 	metrics := SpecSweepMetrics{
-		JudgedRatePct:            roundPct2(judged, total),
-		HealthyRatePct:           roundPct2(verdicts.Healthy, total),
-		StalledRatePct:           roundPct2(verdicts.Stalled, total),
-		MissingValueRatePct:      roundPct2(verdicts.MissingValue, total),
-		LiveReprobeScopeCount:    reprobeSummary.Attempted,
-		LiveReprobeScopePct:      roundPct2(reprobeSummary.Attempted, total),
-		ActualAvailabilityPct:    nil,
-		ActualAvailabilityStatus: ActualAvailabilityNotComputable,
-		ActualAvailabilityReason: "authenticated end-to-end payload probes are not wired across full catalog",
+		JudgedRatePct:             roundPct2(judged, total),
+		HealthyRatePct:            roundPct2(verdicts.Healthy, total),
+		StalledRatePct:            roundPct2(verdicts.Stalled, total),
+		MissingValueRatePct:       roundPct2(verdicts.MissingValue, total),
+		ConfirmedJudgedCount:      confirmedJudged,
+		ConfirmedJudgedRatePct:    roundPct2(confirmedJudged, total),
+		ProvisionalJudgedCount:    provisionalJudged,
+		ProvisionalJudgedRatePct:  roundPct2(provisionalJudged, total),
+		ConfirmedHealthyCount:     confirmedHealthy,
+		ConfirmedHealthyRatePct:   roundPct2(confirmedHealthy, total),
+		ConfirmedStalledCount:     confirmedStalled,
+		ConfirmedStalledRatePct:   roundPct2(confirmedStalled, total),
+		ProvisionalHealthyCount:   provisionalHealthy,
+		ProvisionalHealthyRatePct: roundPct2(provisionalHealthy, total),
+		ProvisionalStalledCount:   provisionalStalled,
+		ProvisionalStalledRatePct: roundPct2(provisionalStalled, total),
+		LiveReprobeScopeCount:     reprobeSummary.Attempted,
+		LiveReprobeScopePct:       roundPct2(reprobeSummary.Attempted, total),
+		ActualAvailabilityPct:     nil,
+		ActualAvailabilityStatus:  ActualAvailabilityNotComputable,
+		ActualAvailabilityReason:  "authenticated end-to-end payload probes are not wired across full catalog",
 	}
 
 	excDoc := ExceptionQueueDocument{
@@ -1451,6 +1870,21 @@ func RunSpecSweep(
 			InventoryGeneratedAt: strings.TrimSpace(inventory.GeneratedAt),
 			SourceRegistrySHA256: strings.TrimSpace(inventory.SourceRegistrySHA256),
 			Provenance:           prov,
+			InputCompleteness: &SpecSweepInputCompleteness{
+				Status:                        inputStatus,
+				LivenessRequested:             inputs.LivenessRequested,
+				LivenessComplete:              livenessComplete,
+				LivenessPages:                 inputs.LivenessPages,
+				LivenessReason:                livenessReason,
+				LivenessGeneratedAtFirst:      generatedAtFirst,
+				LivenessGeneratedAtLast:       generatedAtLast,
+				LivenessGeneratedAtConsistent: generatedAtConsistent,
+				DependenciesRequested:         inputs.DependenciesRequested,
+				DependenciesComplete:          dependenciesComplete,
+				DependenciesReason:            dependenciesReason,
+			},
+			ProvisionalBreakdown: provisionalBreakdown,
+			DirectRecheck:        directRecheck,
 			TotalDatasets:        total,
 			JudgedCount:          judged,
 			JudgedPct:            roundPct2(judged, total),
@@ -1522,9 +1956,18 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 		InventoryGeneratedAt: "",
 		SourceRegistrySHA256: "",
 		Provenance:           SpecSweepProvenance{SweptAt: nowStr},
-		TotalDatasets:        totalRegistered,
-		JudgedCount:          0,
-		JudgedPct:            0,
+		InputCompleteness: &SpecSweepInputCompleteness{
+			Status: InputStatusUnavailable,
+		},
+		ProvisionalBreakdown: SpecSweepProvisionalBreakdown{Reasons: []string{}},
+		DirectRecheck: SpecSweepDirectRecheckSummary{
+			Performed:             false,
+			Status:                DirectRecheckNotPerformed,
+			NoDirectRecheckReason: DirectRecheckReasonNotRecorded,
+		},
+		TotalDatasets: totalRegistered,
+		JudgedCount:   0,
+		JudgedPct:     0,
 		Metrics: SpecSweepMetrics{
 			MissingValueRatePct:      roundPct2(totalRegistered, totalRegistered),
 			ActualAvailabilityPct:    nil,
@@ -1547,7 +1990,7 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 		},
 		ReprobeSummary:     SpecSweepReprobeSummary{},
 		CanarySummary:      SpecSweepCanarySummary{EscalateThreshold: DefaultCanaryEscalateThreshold},
-		LivenessSummary:    SpecSweepLivenessSummary{},
+		LivenessSummary:    SpecSweepLivenessSummary{Expected: totalRegistered, Unjoined: totalRegistered},
 		BaselineComparison: nil,
 		SweepDurationMS:    0,
 		HTTPCallCount:      0,
@@ -1581,6 +2024,13 @@ func (s *FileSpecSweepSource) loadSummary() (SpecSweepDocument, error) {
 	var doc SpecSweepDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return SpecSweepDocument{}, err
+	}
+	if doc.ProvisionalBreakdown.Reasons == nil {
+		doc.ProvisionalBreakdown.Reasons = []string{}
+	}
+	if doc.DirectRecheck.Status == "" {
+		doc.DirectRecheck.Status = DirectRecheckNotPerformed
+		doc.DirectRecheck.NoDirectRecheckReason = DirectRecheckReasonNotRecorded
 	}
 	s.cachedSummary = doc
 	s.summaryMtime = info.ModTime()
@@ -1618,6 +2068,7 @@ func (s *FileSpecSweepSource) loadEntries() map[string]DatasetSweepResult {
 		if err := json.Unmarshal([]byte(line), &item); err != nil || item.DatasetID == "" {
 			continue
 		}
+		normalizeLookupEvidence(&item)
 		table[item.DatasetID] = item
 		if strings.HasPrefix(item.DatasetID, "data_go_kr:") {
 			table[strings.TrimPrefix(item.DatasetID, "data_go_kr:")] = item
@@ -1634,6 +2085,16 @@ func (s *FileSpecSweepSource) loadEntries() map[string]DatasetSweepResult {
 func (s *FileSpecSweepSource) Summary(ctx context.Context) (SpecSweepDocument, error) {
 	_ = ctx
 	return s.loadSummary()
+}
+
+func normalizeLookupEvidence(item *DatasetSweepResult) {
+	if item == nil {
+		return
+	}
+	item.Confirmed = item.Verdict != SpecVerdictMissingValue && !item.Provisional
+	if item.EvidenceState == "" {
+		item.EvidenceState = evidenceStateFor(item.Verdict, item.Provisional)
+	}
 }
 
 func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, now time.Time) (CoverageLookupDocument, error) {
@@ -1667,6 +2128,9 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 			Verdict:           SpecVerdictMissingValue,
 			LabelKO:           verdictLabelKO(SpecVerdictMissingValue),
 			FreshnessVerified: false,
+			Provisional:       false,
+			Confirmed:         false,
+			EvidenceState:     "missing_value",
 			PrimaryReason:     cause,
 			MissingCause:      &cause,
 			ReprobeClass:      ReprobeClassNone,
@@ -1741,7 +2205,8 @@ func (h *PublicStatusHandler) serveCoverageJSON(w http.ResponseWriter, r *http.R
 		if loaded, err := h.specSweep.Summary(r.Context()); err == nil {
 			doc = loaded
 		} else {
-			doc = defaultUnavailableSpecSweep(0, now)
+			writePublicError(w, http.StatusServiceUnavailable)
+			return
 		}
 	} else {
 		doc = defaultUnavailableSpecSweep(0, now)
@@ -1833,11 +2298,44 @@ type SpecSweepGateResult struct {
 }
 
 // EvaluateSpecSweepGate evaluates a completed SpecSweepDocument against numeric
-// pass/fail thresholds. Any violation sets Passed=false and records the reason.
+// pass/fail thresholds and fail-closed arithmetic/input-completeness invariants.
+// Any violation sets Passed=false and records the reason.
 func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) SpecSweepGateResult {
 	failed := make([]string, 0)
-	if doc.Metrics.JudgedRatePct < policy.MinJudgedRatePct {
-		failed = append(failed, fmt.Sprintf("judged_rate_pct=%.2f < min=%.2f", doc.Metrics.JudgedRatePct, policy.MinJudgedRatePct))
+	if doc.TotalDatasets <= 0 {
+		failed = append(failed, fmt.Sprintf("total_datasets=%d <= 0", doc.TotalDatasets))
+	}
+	if !isFiniteFloat(policy.MinJudgedRatePct) {
+		failed = append(failed, fmt.Sprintf("policy.min_judged_rate_pct=%v is not finite", policy.MinJudgedRatePct))
+	} else if doc.TotalDatasets > 0 {
+		// Compare the unrounded confirmed ratio: a value that merely rounds to
+		// the threshold (for example 11865/12490 = 94.996%) must still fail.
+		if float64(doc.Metrics.ConfirmedJudgedCount)*100 < policy.MinJudgedRatePct*float64(doc.TotalDatasets) {
+			ratio := float64(doc.Metrics.ConfirmedJudgedCount) / float64(doc.TotalDatasets) * 100
+			failed = append(failed, fmt.Sprintf("confirmed_judged_ratio=%d/%d (%.4f%%) < min=%.2f%%", doc.Metrics.ConfirmedJudgedCount, doc.TotalDatasets, ratio, policy.MinJudgedRatePct))
+		}
+	}
+	rateChecks := []struct {
+		name  string
+		value float64
+	}{
+		{"judged_pct", doc.JudgedPct},
+		{"metrics.judged_rate_pct", doc.Metrics.JudgedRatePct},
+		{"metrics.healthy_rate_pct", doc.Metrics.HealthyRatePct},
+		{"metrics.stalled_rate_pct", doc.Metrics.StalledRatePct},
+		{"metrics.missing_value_rate_pct", doc.Metrics.MissingValueRatePct},
+		{"metrics.confirmed_judged_rate_pct", doc.Metrics.ConfirmedJudgedRatePct},
+		{"metrics.provisional_judged_rate_pct", doc.Metrics.ProvisionalJudgedRatePct},
+		{"metrics.confirmed_healthy_rate_pct", doc.Metrics.ConfirmedHealthyRatePct},
+		{"metrics.confirmed_stalled_rate_pct", doc.Metrics.ConfirmedStalledRatePct},
+		{"metrics.provisional_healthy_rate_pct", doc.Metrics.ProvisionalHealthyRatePct},
+		{"metrics.provisional_stalled_rate_pct", doc.Metrics.ProvisionalStalledRatePct},
+		{"metrics.live_reprobe_scope_pct", doc.Metrics.LiveReprobeScopePct},
+	}
+	for _, rc := range rateChecks {
+		if !isFiniteFloat(rc.value) {
+			failed = append(failed, fmt.Sprintf("%s=%v is not finite", rc.name, rc.value))
+		}
 	}
 	if doc.ExceptionQueueSummary.ByType.HTTPRetryExhausted > policy.MaxHTTPRetryExhausted {
 		failed = append(failed, fmt.Sprintf("http_retry_exhausted=%d > max=%d", doc.ExceptionQueueSummary.ByType.HTTPRetryExhausted, policy.MaxHTTPRetryExhausted))
@@ -1853,6 +2351,473 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	}
 	if doc.StalledBasis.ConnectionFailure > policy.MaxConnectionFailures {
 		failed = append(failed, fmt.Sprintf("connection_failure=%d > max=%d", doc.StalledBasis.ConnectionFailure, policy.MaxConnectionFailures))
+	}
+	checkNonNegative := func(name string, value int) {
+		if value < 0 {
+			failed = append(failed, fmt.Sprintf("%s=%d is negative", name, value))
+		}
+	}
+	type intCheck struct {
+		name  string
+		value int
+	}
+	checkInts := func(checks []intCheck) {
+		for _, c := range checks {
+			checkNonNegative(c.name, c.value)
+		}
+	}
+	vc := doc.VerdictCounts
+	m := doc.Metrics
+	checkNonNegative("verdict_counts.healthy", vc.Healthy)
+	checkNonNegative("verdict_counts.stalled", vc.Stalled)
+	checkNonNegative("verdict_counts.missing_value", vc.MissingValue)
+	checkNonNegative("verdict_counts.provisional_healthy", vc.ProvisionalHealthy)
+	checkNonNegative("verdict_counts.provisional_stalled", vc.ProvisionalStalled)
+	checkNonNegative("judged_count", doc.JudgedCount)
+	checkNonNegative("total_datasets", doc.TotalDatasets)
+	checkNonNegative("metrics.confirmed_judged_count", m.ConfirmedJudgedCount)
+	checkNonNegative("metrics.provisional_judged_count", m.ProvisionalJudgedCount)
+	checkNonNegative("metrics.confirmed_healthy_count", m.ConfirmedHealthyCount)
+	checkNonNegative("metrics.confirmed_stalled_count", m.ConfirmedStalledCount)
+	checkNonNegative("metrics.provisional_healthy_count", m.ProvisionalHealthyCount)
+	checkNonNegative("metrics.provisional_stalled_count", m.ProvisionalStalledCount)
+	verdictSum := vc.Healthy + vc.Stalled + vc.MissingValue + vc.ProvisionalHealthy + vc.ProvisionalStalled
+	if verdictSum != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("verdict_counts_sum=%d != total_datasets=%d", verdictSum, doc.TotalDatasets))
+	}
+	if vc.Healthy != m.ConfirmedHealthyCount {
+		failed = append(failed, fmt.Sprintf("verdict_counts.healthy=%d != metrics.confirmed_healthy_count=%d", vc.Healthy, m.ConfirmedHealthyCount))
+	}
+	if vc.Stalled != m.ConfirmedStalledCount {
+		failed = append(failed, fmt.Sprintf("verdict_counts.stalled=%d != metrics.confirmed_stalled_count=%d", vc.Stalled, m.ConfirmedStalledCount))
+	}
+	if vc.ProvisionalHealthy != m.ProvisionalHealthyCount {
+		failed = append(failed, fmt.Sprintf("verdict_counts.provisional_healthy=%d != metrics.provisional_healthy_count=%d", vc.ProvisionalHealthy, m.ProvisionalHealthyCount))
+	}
+	if vc.ProvisionalStalled != m.ProvisionalStalledCount {
+		failed = append(failed, fmt.Sprintf("verdict_counts.provisional_stalled=%d != metrics.provisional_stalled_count=%d", vc.ProvisionalStalled, m.ProvisionalStalledCount))
+	}
+	confirmedJudgedSum := vc.Healthy + vc.Stalled
+	if doc.JudgedCount != confirmedJudgedSum {
+		failed = append(failed, fmt.Sprintf("judged_count=%d != healthy+stalled=%d", doc.JudgedCount, confirmedJudgedSum))
+	}
+	if m.ConfirmedJudgedCount != doc.JudgedCount {
+		failed = append(failed, fmt.Sprintf("metrics.confirmed_judged_count=%d != judged_count=%d", m.ConfirmedJudgedCount, doc.JudgedCount))
+	}
+	if m.ConfirmedJudgedCount != m.ConfirmedHealthyCount+m.ConfirmedStalledCount {
+		failed = append(failed, fmt.Sprintf("confirmed_judged=%d != confirmed_healthy+confirmed_stalled=%d", m.ConfirmedJudgedCount, m.ConfirmedHealthyCount+m.ConfirmedStalledCount))
+	}
+	if m.ProvisionalJudgedCount != m.ProvisionalHealthyCount+m.ProvisionalStalledCount {
+		failed = append(failed, fmt.Sprintf("provisional_judged=%d != provisional_healthy+provisional_stalled=%d", m.ProvisionalJudgedCount, m.ProvisionalHealthyCount+m.ProvisionalStalledCount))
+	}
+	if m.ProvisionalJudgedCount != vc.ProvisionalHealthy+vc.ProvisionalStalled {
+		failed = append(failed, fmt.Sprintf("metrics.provisional_judged_count=%d != verdict provisional sum=%d", m.ProvisionalJudgedCount, vc.ProvisionalHealthy+vc.ProvisionalStalled))
+	}
+	if doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("confirmed+provisional+missing=%d != total_datasets=%d", doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue, doc.TotalDatasets))
+	}
+	sb := doc.StalledBasis
+	checkInts([]intCheck{
+		{"stalled_basis.declared_cadence", sb.DeclaredCadence},
+		{"stalled_basis.inferred_cadence", sb.InferredCadence},
+		{"stalled_basis.fallback_365d", sb.Fallback365d},
+		{"stalled_basis.degraded_not_reprobed", sb.DegradedNotReprobed},
+		{"stalled_basis.spec_broken_unconfirmed", sb.SpecBrokenUnconfirmed},
+		{"stalled_basis.connection_failure", sb.ConnectionFailure},
+		{"stalled_basis.source_deleted", sb.SourceDeleted},
+		{"stalled_basis.schema_mismatch", sb.SchemaMismatch},
+	})
+	if sb.InferredCadence+sb.Fallback365d+sb.DegradedNotReprobed+sb.SpecBrokenUnconfirmed != 0 {
+		failed = append(failed, fmt.Sprintf("stalled_basis contains provisional-only bases: inferred=%d fallback=%d degraded=%d spec_broken=%d", sb.InferredCadence, sb.Fallback365d, sb.DegradedNotReprobed, sb.SpecBrokenUnconfirmed))
+	}
+	if sb.total() != vc.Stalled {
+		failed = append(failed, fmt.Sprintf("stalled_basis_sum=%d != stalled=%d", sb.total(), vc.Stalled))
+	}
+	mc := doc.MissingValueCauses
+	checkNonNegative("missing_value_causes.no_operation_spec", mc.NoOperationSpec)
+	checkNonNegative("missing_value_causes.source_candidate_no_metadata", mc.SourceCandidateNoMetadata)
+	checkNonNegative("missing_value_causes.missing_updated_at", mc.MissingUpdatedAt)
+	checkNonNegative("missing_value_causes.sweep_not_loaded", mc.SweepNotLoaded)
+	missingSum := mc.NoOperationSpec + mc.SourceCandidateNoMetadata + mc.MissingUpdatedAt + mc.SweepNotLoaded
+	if missingSum != vc.MissingValue {
+		failed = append(failed, fmt.Sprintf("missing_value_causes_sum=%d != missing_value=%d", missingSum, vc.MissingValue))
+	}
+	cb := doc.CadenceBreakdown
+	checkInts([]intCheck{
+		{"cadence_breakdown.declared", cb.Declared},
+		{"cadence_breakdown.inferred", cb.Inferred},
+		{"cadence_breakdown.fallback_365d", cb.Fallback365d},
+		{"cadence_breakdown.none", cb.None},
+	})
+	if cb.total() != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("cadence_breakdown_sum=%d != total_datasets=%d", cb.total(), doc.TotalDatasets))
+	}
+	pb := doc.ProvisionalBreakdown
+	checkInts([]intCheck{
+		{"provisional_breakdown.inferred_cadence_healthy", pb.InferredCadenceHealthy},
+		{"provisional_breakdown.inferred_cadence_stalled", pb.InferredCadenceStalled},
+		{"provisional_breakdown.fallback_365d_healthy", pb.Fallback365dHealthy},
+		{"provisional_breakdown.fallback_365d_stalled", pb.Fallback365dStalled},
+		{"provisional_breakdown.degraded_not_reprobed_stalled", pb.DegradedNotReprobedStalled},
+		{"provisional_breakdown.spec_broken_unconfirmed_stalled", pb.SpecBrokenUnconfirmedStalled},
+	})
+	pbHealthy := pb.InferredCadenceHealthy + pb.Fallback365dHealthy
+	if pbHealthy != m.ProvisionalHealthyCount {
+		failed = append(failed, fmt.Sprintf("provisional_breakdown_healthy_sum=%d != provisional_healthy=%d", pbHealthy, m.ProvisionalHealthyCount))
+	}
+	pbStalled := pb.InferredCadenceStalled + pb.Fallback365dStalled + pb.DegradedNotReprobedStalled + pb.SpecBrokenUnconfirmedStalled
+	if pbStalled != m.ProvisionalStalledCount {
+		failed = append(failed, fmt.Sprintf("provisional_breakdown_stalled_sum=%d != provisional_stalled=%d", pbStalled, m.ProvisionalStalledCount))
+	}
+	if pb.InferredCadenceHealthy+pb.InferredCadenceStalled != cb.Inferred {
+		failed = append(failed, fmt.Sprintf("provisional_breakdown_inferred_sum=%d != cadence_breakdown.inferred=%d", pb.InferredCadenceHealthy+pb.InferredCadenceStalled, cb.Inferred))
+	}
+	if pb.Fallback365dHealthy+pb.Fallback365dStalled != cb.Fallback365d {
+		failed = append(failed, fmt.Sprintf("provisional_breakdown_fallback_sum=%d != cadence_breakdown.fallback_365d=%d", pb.Fallback365dHealthy+pb.Fallback365dStalled, cb.Fallback365d))
+	}
+	reasonPairs := []struct {
+		name  string
+		count int
+	}{
+		{"inferred_cadence_healthy", pb.InferredCadenceHealthy},
+		{"inferred_cadence_stalled", pb.InferredCadenceStalled},
+		{"fallback_365d_healthy", pb.Fallback365dHealthy},
+		{"fallback_365d_stalled", pb.Fallback365dStalled},
+		{"degraded_not_reprobed_stalled", pb.DegradedNotReprobedStalled},
+		{"spec_broken_unconfirmed_stalled", pb.SpecBrokenUnconfirmedStalled},
+	}
+	reasonSeen := map[string]bool{}
+	knownReason := map[string]bool{}
+	for _, rp := range reasonPairs {
+		knownReason[rp.name] = true
+	}
+	for _, reason := range pb.Reasons {
+		if reason == "" || !knownReason[reason] {
+			failed = append(failed, fmt.Sprintf("provisional_breakdown.reasons contains unknown reason %q", reason))
+			continue
+		}
+		if reasonSeen[reason] {
+			failed = append(failed, fmt.Sprintf("provisional_breakdown.reasons contains duplicate reason %q", reason))
+			continue
+		}
+		reasonSeen[reason] = true
+	}
+	for _, rp := range reasonPairs {
+		if rp.count > 0 && !reasonSeen[rp.name] {
+			failed = append(failed, fmt.Sprintf("provisional_breakdown.reasons missing %q for count=%d", rp.name, rp.count))
+		}
+		if rp.count == 0 && reasonSeen[rp.name] {
+			failed = append(failed, fmt.Sprintf("provisional_breakdown.reasons has %q for count=0", rp.name))
+		}
+	}
+	dr := doc.DirectRecheck
+	if dr.MetadataFallbackCount != cb.Fallback365d {
+		failed = append(failed, fmt.Sprintf("direct_recheck.metadata_fallback_count=%d != fallback_365d=%d", dr.MetadataFallbackCount, cb.Fallback365d))
+	}
+	if dr.MissingAuthorizationCount != doc.ReprobeSummary.KeyRequired {
+		failed = append(failed, fmt.Sprintf("direct_recheck.missing_authorization_count=%d != reprobe_summary.key_required=%d", dr.MissingAuthorizationCount, doc.ReprobeSummary.KeyRequired))
+	}
+	if dr.Performed != (doc.ReprobeSummary.Attempted > 0) {
+		failed = append(failed, fmt.Sprintf("direct_recheck.performed=%v != actual_reprobes>0 (%v)", dr.Performed, doc.ReprobeSummary.Attempted > 0))
+	}
+	if dr.Performed {
+		if dr.Status != DirectRecheckPerformed {
+			failed = append(failed, fmt.Sprintf("direct_recheck.status=%q != %q", dr.Status, DirectRecheckPerformed))
+		}
+		if dr.NoDirectRecheckReason != "" {
+			failed = append(failed, fmt.Sprintf("direct_recheck.no_direct_recheck_reason=%q must be empty when performed", dr.NoDirectRecheckReason))
+		}
+	} else {
+		if dr.Status != DirectRecheckNotPerformed {
+			failed = append(failed, fmt.Sprintf("direct_recheck.status=%q != %q", dr.Status, DirectRecheckNotPerformed))
+		}
+		switch dr.NoDirectRecheckReason {
+		case DirectRecheckReasonDisabled, DirectRecheckReasonNotRequested, DirectRecheckReasonLivenessIncomplete, DirectRecheckReasonSkippedWithoutAttempt, DirectRecheckReasonNotRecorded:
+		default:
+			failed = append(failed, fmt.Sprintf("direct_recheck.no_direct_recheck_reason=%q is invalid", dr.NoDirectRecheckReason))
+		}
+	}
+	rs := doc.ReprobeSummary
+	checkInts([]intCheck{
+		{"reprobe_summary.attempted", rs.Attempted},
+		{"reprobe_summary.skipped", rs.Skipped},
+		{"reprobe_summary.key_required", rs.KeyRequired},
+		{"reprobe_summary.request_build_defect", rs.RequestBuildDefect},
+		{"reprobe_summary.business_error", rs.BusinessError},
+		{"reprobe_summary.endpoint_html_redirect", rs.EndpointHTMLRedirect},
+		{"reprobe_summary.schema_mismatch", rs.SchemaMismatch},
+		{"reprobe_summary.probe_blocked", rs.ProbeBlocked},
+		{"reprobe_summary.url_defect", rs.URLDefect},
+		{"reprobe_summary.dns_error", rs.DNSError},
+		{"reprobe_summary.no_response", rs.NoResponse},
+	})
+	actualClassSum := rs.KeyRequired + rs.RequestBuildDefect + rs.BusinessError + rs.EndpointHTMLRedirect + rs.SchemaMismatch + rs.ProbeBlocked + rs.DNSError + rs.NoResponse
+	if actualClassSum > rs.Attempted {
+		failed = append(failed, fmt.Sprintf("reprobe_class_sum=%d > attempted=%d", actualClassSum, rs.Attempted))
+	}
+	eq := doc.ExceptionQueueSummary
+	et := eq.ByType
+	queueTypeSum := et.RouteConstraint + et.HTTPRetryExhausted + et.ProviderNoResponse + et.ProviderDNSError + et.ProviderBusinessError + et.RequestBuildDefect + et.EndpointHTMLRedirect + et.SchemaMismatch + et.ProbeBlocked + et.URLDefect + et.CanaryEscalated + et.RegistryHandoff
+	checkInts([]intCheck{
+		{"exception_queue_summary.by_type.route_constraint", et.RouteConstraint},
+		{"exception_queue_summary.by_type.http_retry_exhausted", et.HTTPRetryExhausted},
+		{"exception_queue_summary.by_type.provider_no_response", et.ProviderNoResponse},
+		{"exception_queue_summary.by_type.provider_dns_error", et.ProviderDNSError},
+		{"exception_queue_summary.by_type.provider_business_error", et.ProviderBusinessError},
+		{"exception_queue_summary.by_type.request_build_defect", et.RequestBuildDefect},
+		{"exception_queue_summary.by_type.endpoint_html_redirect", et.EndpointHTMLRedirect},
+		{"exception_queue_summary.by_type.schema_mismatch", et.SchemaMismatch},
+		{"exception_queue_summary.by_type.probe_blocked", et.ProbeBlocked},
+		{"exception_queue_summary.by_type.url_defect", et.URLDefect},
+		{"exception_queue_summary.by_type.canary_escalated", et.CanaryEscalated},
+		{"exception_queue_summary.by_type.registry_handoff", et.RegistryHandoff},
+	})
+	checkNonNegative("exception_queue_summary.total", eq.Total)
+	if queueTypeSum != eq.Total {
+		failed = append(failed, fmt.Sprintf("exception_queue_by_type_sum=%d != total=%d", queueTypeSum, eq.Total))
+	}
+	providerTypes := []string{ExceptionTypeProviderNoResponse, ExceptionTypeProviderDNSError, ExceptionTypeProviderBusinessError}
+	providerTypeCounts := map[string]int{
+		ExceptionTypeProviderNoResponse:    et.ProviderNoResponse,
+		ExceptionTypeProviderDNSError:      et.ProviderDNSError,
+		ExceptionTypeProviderBusinessError: et.ProviderBusinessError,
+	}
+	incidentTypeCounts := map[string]int{}
+	incidentKeys := map[string]bool{}
+	incidentTotal := 0
+	for i, inc := range doc.ProviderIncidents {
+		if inc.Host == "" {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d].host is empty", i))
+		}
+		if inc.ErrorType != ExceptionTypeProviderNoResponse && inc.ErrorType != ExceptionTypeProviderDNSError && inc.ErrorType != ExceptionTypeProviderBusinessError {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d].error_type=%q is invalid", i, inc.ErrorType))
+		}
+		if inc.AffectedCount <= 0 {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d].affected_count=%d <= 0", i, inc.AffectedCount))
+		}
+		if inc.AffectedCount > doc.TotalDatasets {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d].affected_count=%d > total_datasets=%d", i, inc.AffectedCount, doc.TotalDatasets))
+		}
+		if len(inc.SampleDatasetIDs) == 0 || len(inc.SampleDatasetIDs) > inc.AffectedCount {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d].sample_dataset_ids=%d invalid for affected_count=%d", i, len(inc.SampleDatasetIDs), inc.AffectedCount))
+		}
+		sampleSeen := map[string]bool{}
+		for _, id := range inc.SampleDatasetIDs {
+			if id == "" || sampleSeen[id] {
+				failed = append(failed, fmt.Sprintf("provider_incidents[%d] has invalid/duplicate sample id %q", i, id))
+			}
+			sampleSeen[id] = true
+		}
+		key := inc.Host + "\x00" + inc.ErrorType
+		if incidentKeys[key] {
+			failed = append(failed, fmt.Sprintf("provider_incidents[%d] duplicates host/error_type %q/%q", i, inc.Host, inc.ErrorType))
+		}
+		incidentKeys[key] = true
+		if inc.AffectedCount > 0 {
+			incidentTypeCounts[inc.ErrorType] += inc.AffectedCount
+			incidentTotal += inc.AffectedCount
+		}
+	}
+	for _, typ := range providerTypes {
+		queueCount := providerTypeCounts[typ]
+		if incidentTypeCounts[typ] != queueCount {
+			failed = append(failed, fmt.Sprintf("provider_incidents.%s_affected_sum=%d != exception_queue_summary.by_type=%d", typ, incidentTypeCounts[typ], queueCount))
+		}
+	}
+	if incidentTotal != et.ProviderNoResponse+et.ProviderDNSError+et.ProviderBusinessError {
+		failed = append(failed, fmt.Sprintf("provider_incidents_total=%d != provider_exception_queue_total=%d", incidentTotal, et.ProviderNoResponse+et.ProviderDNSError+et.ProviderBusinessError))
+	}
+	if doc.CanarySummary.Escalated != et.CanaryEscalated {
+		failed = append(failed, fmt.Sprintf("canary_summary.escalated=%d != exception_queue_summary.by_type.canary_escalated=%d", doc.CanarySummary.Escalated, et.CanaryEscalated))
+	}
+	// Source breakdown must reconcile with the catalog-level confirmed and
+	// provisional verdicts, including failed-source flags.
+	sourceSeen := map[string]bool{}
+	sourceFailed := map[string]bool{}
+	var sourceTotal, sourceHealthy, sourceStalled, sourceMissing, sourceJudged, sourceProvHealthy, sourceProvStalled, sourceProvJudged int
+	livenessIncomplete := doc.InputCompleteness != nil && doc.InputCompleteness.LivenessRequested && !doc.InputCompleteness.LivenessComplete
+	for i, ss := range doc.BySource {
+		if ss.Source == "" || sourceSeen[ss.Source] {
+			failed = append(failed, fmt.Sprintf("by_source[%d].source=%q is empty/duplicate", i, ss.Source))
+		}
+		sourceSeen[ss.Source] = true
+		for _, c := range []intCheck{
+			{"total", ss.Total},
+			{"judged", ss.Judged},
+			{"healthy", ss.Healthy},
+			{"stalled", ss.Stalled},
+			{"missing_value", ss.MissingValue},
+			{"provisional_judged", ss.ProvisionalJudged},
+			{"provisional_healthy", ss.ProvisionalHealthy},
+			{"provisional_stalled", ss.ProvisionalStalled},
+		} {
+			checkNonNegative(fmt.Sprintf("by_source[%s].%s", ss.Source, c.name), c.value)
+		}
+		if ss.Total <= 0 {
+			failed = append(failed, fmt.Sprintf("by_source[%s].total=%d <= 0", ss.Source, ss.Total))
+		}
+		if ss.Judged != ss.Healthy+ss.Stalled {
+			failed = append(failed, fmt.Sprintf("by_source[%s].judged=%d != healthy+stalled=%d", ss.Source, ss.Judged, ss.Healthy+ss.Stalled))
+		}
+		if ss.ProvisionalJudged != ss.ProvisionalHealthy+ss.ProvisionalStalled {
+			failed = append(failed, fmt.Sprintf("by_source[%s].provisional_judged=%d != provisional_healthy+provisional_stalled=%d", ss.Source, ss.ProvisionalJudged, ss.ProvisionalHealthy+ss.ProvisionalStalled))
+		}
+		if ss.Judged+ss.ProvisionalJudged+ss.MissingValue != ss.Total {
+			failed = append(failed, fmt.Sprintf("by_source[%s] verdict sum=%d != total=%d", ss.Source, ss.Judged+ss.ProvisionalJudged+ss.MissingValue, ss.Total))
+		}
+		if !isFiniteFloat(ss.JudgedPct) {
+			failed = append(failed, fmt.Sprintf("by_source[%s].judged_pct=%v is not finite", ss.Source, ss.JudgedPct))
+		} else if ss.Total > 0 {
+			if expected := roundPct2(ss.Judged, ss.Total); math.Abs(ss.JudgedPct-expected) > 0.01 {
+				failed = append(failed, fmt.Sprintf("by_source[%s].judged_pct=%.2f != recomputed=%.2f", ss.Source, ss.JudgedPct, expected))
+			}
+		}
+		expectedFailed := (ss.Judged == 0 && ss.ProvisionalJudged == 0) || livenessIncomplete
+		if ss.Failed != expectedFailed {
+			failed = append(failed, fmt.Sprintf("by_source[%s].failed=%v != expected=%v", ss.Source, ss.Failed, expectedFailed))
+		}
+		if ss.Failed {
+			sourceFailed[ss.Source] = true
+		}
+		sourceTotal += ss.Total
+		sourceHealthy += ss.Healthy
+		sourceStalled += ss.Stalled
+		sourceMissing += ss.MissingValue
+		sourceJudged += ss.Judged
+		sourceProvHealthy += ss.ProvisionalHealthy
+		sourceProvStalled += ss.ProvisionalStalled
+		sourceProvJudged += ss.ProvisionalJudged
+	}
+	if sourceTotal != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("by_source.total_sum=%d != total_datasets=%d", sourceTotal, doc.TotalDatasets))
+	}
+	if sourceHealthy != vc.Healthy || sourceStalled != vc.Stalled || sourceMissing != vc.MissingValue {
+		failed = append(failed, fmt.Sprintf("by_source confirmed/missing sums=(%d,%d,%d) != verdicts=(%d,%d,%d)", sourceHealthy, sourceStalled, sourceMissing, vc.Healthy, vc.Stalled, vc.MissingValue))
+	}
+	if sourceJudged != doc.JudgedCount || sourceJudged != m.ConfirmedJudgedCount {
+		failed = append(failed, fmt.Sprintf("by_source.judged_sum=%d != judged_count=%d / confirmed_judged=%d", sourceJudged, doc.JudgedCount, m.ConfirmedJudgedCount))
+	}
+	if sourceProvHealthy != vc.ProvisionalHealthy || sourceProvStalled != vc.ProvisionalStalled || sourceProvJudged != m.ProvisionalJudgedCount {
+		failed = append(failed, fmt.Sprintf("by_source provisional sums=(%d,%d,%d) != verdicts/metrics=(%d,%d,%d)", sourceProvHealthy, sourceProvStalled, sourceProvJudged, vc.ProvisionalHealthy, vc.ProvisionalStalled, m.ProvisionalJudgedCount))
+	}
+	listedFailed := map[string]bool{}
+	for _, source := range doc.FailedSources {
+		if listedFailed[source] {
+			failed = append(failed, fmt.Sprintf("failed_sources contains duplicate %q", source))
+			continue
+		}
+		listedFailed[source] = true
+		if !sourceSeen[source] {
+			failed = append(failed, fmt.Sprintf("failed_sources contains unknown source %q", source))
+		} else if !sourceFailed[source] {
+			failed = append(failed, fmt.Sprintf("failed_sources contains source %q whose failed=false", source))
+		}
+	}
+	for _, ss := range doc.BySource {
+		if ss.Failed && !listedFailed[ss.Source] {
+			failed = append(failed, fmt.Sprintf("failed_sources missing failed source %q", ss.Source))
+		}
+	}
+	if len(doc.FailedSources) > 0 {
+		failed = append(failed, fmt.Sprintf("failed_sources=%d > max=0", len(doc.FailedSources)))
+	}
+	if doc.InputCompleteness == nil {
+		failed = append(failed, "input_completeness=missing")
+	} else {
+		ic := doc.InputCompleteness
+		if ic.Status != InputStatusComplete {
+			failed = append(failed, fmt.Sprintf("input_completeness=%s", ic.Status))
+		}
+		if ic.LivenessRequested && !ic.LivenessComplete {
+			failed = append(failed, "input_completeness.liveness_incomplete=true")
+		}
+		if ic.DependenciesRequested && !ic.DependenciesComplete {
+			failed = append(failed, "input_completeness.dependencies_incomplete=true")
+		}
+		if !ic.LivenessRequested && ic.LivenessComplete {
+			failed = append(failed, "input_completeness.liveness_complete_without_request=true")
+		}
+		if !ic.DependenciesRequested && ic.DependenciesComplete {
+			failed = append(failed, "input_completeness.dependencies_complete_without_request=true")
+		}
+		if doc.LivenessSummary.FetchComplete != (ic.LivenessRequested && ic.LivenessComplete) {
+			failed = append(failed, fmt.Sprintf("liveness_summary.fetch_complete=%v != requested_complete=%v", doc.LivenessSummary.FetchComplete, ic.LivenessRequested && ic.LivenessComplete))
+		}
+		if ic.LivenessGeneratedAtFirst != "" || ic.LivenessGeneratedAtLast != "" {
+			consistent := ic.LivenessGeneratedAtFirst == ic.LivenessGeneratedAtLast
+			if ic.LivenessGeneratedAtConsistent != consistent {
+				failed = append(failed, fmt.Sprintf("input_completeness.liveness_generated_at_consistent=%v != observed=%v", ic.LivenessGeneratedAtConsistent, consistent))
+			}
+		}
+		if !ic.LivenessGeneratedAtConsistent && (ic.LivenessGeneratedAtFirst != "" || ic.LivenessGeneratedAtLast != "") {
+			failed = append(failed, "liveness_page_generated_at_inconsistent=true")
+		}
+	}
+	ls := doc.LivenessSummary
+	checkInts([]intCheck{
+		{"liveness_summary.joined", ls.Joined},
+		{"liveness_summary.expected", ls.Expected},
+		{"liveness_summary.unjoined", ls.Unjoined},
+		{"liveness_summary.operational", ls.Operational},
+		{"liveness_summary.spec_broken", ls.SpecBroken},
+		{"liveness_summary.degraded", ls.Degraded},
+		{"liveness_summary.pending", ls.Pending},
+		{"liveness_summary.auth_gated", ls.AuthGated},
+		{"canary_summary.total", doc.CanarySummary.Total},
+		{"canary_summary.escalated", doc.CanarySummary.Escalated},
+	})
+	if ls.Joined == 0 {
+		failed = append(failed, "liveness_joined=0")
+	}
+	if ls.Expected != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("liveness_expected=%d != total_datasets=%d", ls.Expected, doc.TotalDatasets))
+	}
+	if ls.Joined > ls.Expected {
+		failed = append(failed, fmt.Sprintf("liveness_joined=%d > expected=%d", ls.Joined, ls.Expected))
+	}
+	if ls.Unjoined != ls.Expected-ls.Joined {
+		failed = append(failed, fmt.Sprintf("liveness_unjoined=%d != expected-joined=%d", ls.Unjoined, ls.Expected-ls.Joined))
+	}
+	if doc.CanarySummary.Total == 0 {
+		failed = append(failed, "canary_total=0")
+	}
+	if doc.TotalDatasets > 0 {
+		if expected := roundPct2(doc.JudgedCount, doc.TotalDatasets); math.Abs(doc.JudgedPct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("judged_pct=%.2f != recomputed=%.2f", doc.JudgedPct, expected))
+		}
+		if expected := roundPct2(doc.JudgedCount, doc.TotalDatasets); math.Abs(doc.Metrics.JudgedRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.judged_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.JudgedRatePct, expected))
+		}
+		if expected := roundPct2(vc.Healthy, doc.TotalDatasets); math.Abs(doc.Metrics.HealthyRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.healthy_rate_pct=%.2f != recomputed confirmed=%.2f", doc.Metrics.HealthyRatePct, expected))
+		}
+		if expected := roundPct2(vc.Stalled, doc.TotalDatasets); math.Abs(doc.Metrics.StalledRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.stalled_rate_pct=%.2f != recomputed confirmed=%.2f", doc.Metrics.StalledRatePct, expected))
+		}
+		if expected := roundPct2(vc.MissingValue, doc.TotalDatasets); math.Abs(doc.Metrics.MissingValueRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.missing_value_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.MissingValueRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ConfirmedJudgedCount, doc.TotalDatasets); math.Abs(doc.Metrics.ConfirmedJudgedRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.confirmed_judged_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ConfirmedJudgedRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ConfirmedHealthyCount, doc.TotalDatasets); math.Abs(doc.Metrics.ConfirmedHealthyRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.confirmed_healthy_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ConfirmedHealthyRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ConfirmedStalledCount, doc.TotalDatasets); math.Abs(doc.Metrics.ConfirmedStalledRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.confirmed_stalled_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ConfirmedStalledRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ProvisionalJudgedCount, doc.TotalDatasets); math.Abs(doc.Metrics.ProvisionalJudgedRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.provisional_judged_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ProvisionalJudgedRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ProvisionalHealthyCount, doc.TotalDatasets); math.Abs(doc.Metrics.ProvisionalHealthyRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.provisional_healthy_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ProvisionalHealthyRatePct, expected))
+		}
+		if expected := roundPct2(doc.Metrics.ProvisionalStalledCount, doc.TotalDatasets); math.Abs(doc.Metrics.ProvisionalStalledRatePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.provisional_stalled_rate_pct=%.2f != recomputed=%.2f", doc.Metrics.ProvisionalStalledRatePct, expected))
+		}
+		if expected := roundPct2(doc.ReprobeSummary.Attempted, doc.TotalDatasets); math.Abs(doc.Metrics.LiveReprobeScopePct-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("metrics.live_reprobe_scope_pct=%.2f != recomputed=%.2f", doc.Metrics.LiveReprobeScopePct, expected))
+		}
 	}
 	return SpecSweepGateResult{
 		Passed:       len(failed) == 0,

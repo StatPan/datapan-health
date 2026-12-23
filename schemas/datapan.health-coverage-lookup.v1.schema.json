@@ -48,13 +48,19 @@
         "verdict": { "enum": ["healthy", "stalled", "missing_value"] },
         "label_ko": { "enum": ["정상", "정체", "값 없음"] },
         "freshness_verified": { "type": "boolean" },
+        "provisional": { "type": "boolean" },
+        "confirmed": { "type": "boolean", "description": "True only for confirmed healthy/stalled verdicts; provisional or missing values are never confirmed." },
+        "evidence_state": { "enum": ["confirmed", "provisional", "missing_value"] },
         "primary_reason": { "type": "string", "minLength": 1, "maxLength": 128 },
         "stalled_basis": {
           "type": ["string", "null"],
           "enum": [
             null,
             "declared_cadence",
+            "inferred_cadence",
             "fallback_365d",
+            "degraded_not_reprobed",
+            "spec_broken_unconfirmed",
             "connection_failure",
             "source_deleted",
             "schema_mismatch"
@@ -114,7 +120,7 @@
             ]
           }
         },
-        "cadence_source": { "enum": ["declared", "default_fallback_365d", "none"] },
+        "cadence_source": { "enum": ["declared", "inferred", "default_fallback_365d", "none"] },
         "cadence_hours": { "type": ["number", "null"], "minimum": 0 },
         "stall_threshold_hours": { "type": ["number", "null"], "minimum": 0 },
         "last_updated_at": { "type": ["string", "null"], "maxLength": 64 }

@@ -18,6 +18,8 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/v1/liveness/{dataset_id}` | `datapan.health-liveness-detail.v1` | Single-dataset liveness detail with `compact.v1` history tuples `[t, s, c, ms, r]`. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
 | `GET /datapan/v1/dependencies` | `datapan.dependency-observation.v1` | The ten Registry-owned `dpr-op-*` canaries. This is not a Datapan service SLA or catalogue-coverage claim. |
+| `GET /datapan/v1/coverage` | `datapan.health-spec-sweep.v1` | Redacted full-catalog spec-sweep summary. Unqualified counts/rates are confirmed-only; provisional outcomes and cadence bases are reported separately. |
+| `GET /datapan/v1/coverage/lookup` | `datapan.health-coverage-lookup.v1` | Per-dataset lookup from the summary/entries, with explicit `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`). |
 | `GET /datapan/v1/status` | `datapan.dependency-status-legacy.v1` | Dependency-only compatibility alias for one release. It emits `Deprecation: true`, `Sunset: Thu, 31 Dec 2026 23:59:59 GMT`, and links to both successors. |
 | `GET /v1/status` | `datapan.health-public-status.v1` | Private upstream for the installed Status gateway's fixed `/datapan/v1/status` adapter. It projects only the historical five-key, ten-canary browser ABI; this does not add a public ingress route. |
 
@@ -25,6 +27,40 @@ The legacy alias can be removed only with a separately reviewed decision that
 records one full release of consumer evidence, successor parity, a visible
 warning period, and the exact removal release. It never represents
 Datapan-owned service status.
+
+## Spec sweep coverage semantics
+
+`datapan.health-spec-sweep.v1` separates declared cadence from inferred cadence
+and the 365-day fallback. Inferred and fallback outcomes are provisional and
+never set `freshness_verified`. Unqualified `verdict_counts` (`healthy`,
+`stalled`, `missing_value`), `judged_count`, `judged_pct`, unqualified
+`metrics` rates/counts, and unqualified `by_source` counts/rates are
+confirmed-only. Provisional outcomes are reported separately in
+`verdict_counts.provisional_*`, `metrics.provisional_*`, `by_source.provisional_*`,
+`provisional_breakdown` (with per-basis reasons), and confirmed stalled bases
+live only in `stalled_basis`. Degraded datasets without an executed re-probe
+are provisional `degraded_not_reprobed`; `spec_broken` reasons such as
+`NO_OPENAPI_SERVICE` or `HTTP_404` without direct evidence are provisional
+`spec_broken_unconfirmed`, not confirmed `schema_mismatch`. Confirmed
+connection/schema evidence requires an executed direct re-probe; preflight URL
+defects remain separately counted as `url_defect` and never become confirmed
+connection failures. `direct_recheck` states whether actual re-probes ran and,
+when not, the known reason (`disabled`, `not_requested`, etc.), separating
+metadata fallback from missing authorization. Per-dataset lookup output carries
+`confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`)
+so provisional rows are never labeled confirmed.
+
+The sweep fails closed on incomplete pagination, malformed pages, duplicate or
+inconsistent entry metadata, differing liveness page `generated_at` values, or
+missing liveness/dependency inputs: `input_completeness.status` becomes
+`partial` with a reason, and the gate requires complete requested inputs and no
+`failed_sources`. The gate reconciles confirmed/provisional verdicts, stalled
+bases, source and provider breakdowns, and exception-queue totals. Its minimum
+judged threshold compares the unrounded confirmed ratio and rejects non-finite
+values, so a ratio that rounds to the threshold from below still fails.
+Exception-queue artifacts redact upstream payloads, transport causes, and query
+secrets; scheduled CI joins only Health-owned status endpoints and does not
+run upstream provider re-probes.
 
 The checked-in metadata artifact describes the complete pinned `data.go.kr`
 Registry source snapshot at revision `dce8f2c73008fea5500e9604a2a6b39db13aa659`:

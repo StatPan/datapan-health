@@ -16,6 +16,8 @@ jobs:
   sweep:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      REGISTRY_PIN: 32a7e5a855bdb6adddf6de0b6f8cbe54edd531cf
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -23,24 +25,45 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           repository: StatPan/datapan-registry
+          ref: ${{ env.REGISTRY_PIN }}
           path: .registry
-          sparse-checkout: data/health-coverage-inventory.json
+          lfs: true
+          sparse-checkout: |
+            /.gitattributes
+            /data/health-coverage-inventory.json
+            /data/data-go-kr.registry.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Run full-catalog spec sweep with degraded re-probe
+      - name: Verify pinned Registry inventory and LFS raw digest
+        shell: bash
+        run: |
+          inventory=.registry/data/health-coverage-inventory.json
+          raw=.registry/data/data-go-kr.registry.json
+          test "$(git -C .registry rev-parse HEAD)" = "$REGISTRY_PIN"
+          ! head -c 128 "$inventory" | grep -q 'git-lfs.github.com/spec/v1'
+          ! head -c 128 "$raw" | grep -q 'git-lfs.github.com/spec/v1'
+          expected="$(jq -er .source_registry_sha256 "$inventory")"
+          actual="$(sha256sum "$raw" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          pointer_oid="$(git -C .registry show HEAD:data/data-go-kr.registry.json | sed -n 's/^oid sha256://p')"
+          test "$pointer_oid" = "$expected"
+      - name: Run full-catalog spec sweep against pinned status inputs
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/spec-sweep"
+          # Do not run degraded upstream provider re-probes from scheduled CI.
+          # Only Health-owned status endpoints are joined here.
           go run ./cmd/health-spec-sweep \
             -inventory .registry/data/health-coverage-inventory.json \
-            -liveness-targets config/liveness-targets.v1.json \
+            -registry-raw .registry/data/data-go-kr.registry.json \
+            -inventory-commit-sha "$REGISTRY_PIN" \
+            -inventory-source-path data/health-coverage-inventory.json \
             -liveness-url https://status.statpan.com/datapan/v1/liveness \
             -dependencies-url https://status.statpan.com/datapan/v1/dependencies \
-            -reprobe-degraded \
             -max-retries 3 \
             -retry-interval 1s \
             -canary-escalate-threshold 5 \
