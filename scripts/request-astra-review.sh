@@ -15,6 +15,8 @@ set -euo pipefail
 #   - verify: validate GitHub PR reviews (COMMENTED) containing `<!-- gira:independent-review/v1 -->`
 #     against immutable base-commit policy `config/independent-review-gate.v1.json` and remote PR
 #     head/base (receipt schema parity with gira finish_review_policy.go).
+#     Second line of defense alongside gira's engine-level base-tip check: rejects any PR where
+#     `pr.base.sha != live git/ref/heads/<base_ref>` unconditionally (`base_sha_stale`).
 #     Independence model:
 #       - Separation is tracked by agent/process execution unit (`reviewer.id`/`run_ref` distinct
 #         from `implementer.id`/`run_ref`), NOT by separate GitHub accounts.

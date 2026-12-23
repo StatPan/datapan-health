@@ -685,5 +685,23 @@ expect_exit_stdout "stale-base guard gate file added -> exit 1" 1 "^STALE_BASE_P
 expect_exit_stdout "stale-base guard config.yaml changed -> exit 1" 1 "^STALE_BASE_POLICY_DRIFT changed=\.gira/config\.yaml$" \
   bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_GATE" --live-base-sha "$C_POL"
 
+# Non-linear divergent branches: identical policy blobs -> exit 0, differing blob -> exit 1
+git -C "$TEST_REPO" checkout -qb alt-same "$C_POL"
+echo "divergent non-policy" >> "$TEST_REPO/README.md"
+git -C "$TEST_REPO" add README.md
+git -C "$TEST_REPO" commit -qm "divergent same policy"
+C_DIV_SAME="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+git -C "$TEST_REPO" checkout -qb alt-diff "$C_POL"
+echo '{"schema_version":"independent-review-gate/v1","allowed_recorders":["other"]}' > "$TEST_REPO/config/independent-review-gate.v1.json"
+git -C "$TEST_REPO" add config/independent-review-gate.v1.json
+git -C "$TEST_REPO" commit -qm "divergent diff policy"
+C_DIV_DIFF="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+expect_exit_stdout "stale-base guard non-linear identical policy blobs -> exit 0" 0 "^BASE_POLICY_CURRENT$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_POL" --live-base-sha "$C_DIV_SAME"
+expect_exit_stdout "stale-base guard non-linear differing policy blob -> exit 1" 1 "^STALE_BASE_POLICY_DRIFT changed=config/independent-review-gate\.v1\.json$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_DIV_SAME" --live-base-sha "$C_DIV_DIFF"
+
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

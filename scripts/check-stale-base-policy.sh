@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Portable CI guard: blocks pull requests whose base commit is missing gate
-# policy updates that landed on the live base branch tip.
+# Canonical portable CI guard: blocks pull requests whose base commit policy
+# blobs differ from the live base branch tip.
 # Shared contract for StatPan repositories using gira finish_review_policy.
+# Role: second line of defense alongside gira's engine-level base-tip check.
+#
+# Comparison method: direct Git blob OID comparison (handles non-linear history
+# and missing/deleted files unambiguously).
+#
+# Watched files:
+#   - .gira/config.yaml
+#   - config/independent-review-gate.v1.json
 #
 # Exit codes:
-#   0 = BASE_POLICY_CURRENT (no gate policy drift between --base-sha and --live-base-sha)
+#   0 = BASE_POLICY_CURRENT (both watched policy blob OIDs match exactly)
 #   1 = STALE_BASE_POLICY_DRIFT or fail-closed error (commit unavailable)
 #   2 = usage error
 
@@ -75,7 +83,24 @@ if [ "$BASE_SHA" = "$LIVE_BASE_SHA" ]; then
   exit 0
 fi
 
-CHANGED="$(git -C "$REPO_DIR" diff --name-only "${BASE_SHA}..${LIVE_BASE_SHA}" -- .gira/config.yaml config/independent-review-gate.v1.json | tr '\n' ',' | sed 's/,$//')"
+WATCHED_FILES=(
+  ".gira/config.yaml"
+  "config/independent-review-gate.v1.json"
+)
+
+CHANGED=""
+for f in "${WATCHED_FILES[@]}"; do
+  oid_base="$(git -C "$REPO_DIR" rev-parse --verify --quiet "${BASE_SHA}:${f}" 2>/dev/null || echo "__MISSING__")"
+  oid_live="$(git -C "$REPO_DIR" rev-parse --verify --quiet "${LIVE_BASE_SHA}:${f}" 2>/dev/null || echo "__MISSING__")"
+  if [ "$oid_base" != "$oid_live" ]; then
+    if [ -n "$CHANGED" ]; then
+      CHANGED="${CHANGED},${f}"
+    else
+      CHANGED="${f}"
+    fi
+  fi
+done
+
 if [ -n "$CHANGED" ]; then
   echo "STALE_BASE_POLICY_DRIFT changed=${CHANGED}"
   exit 1
