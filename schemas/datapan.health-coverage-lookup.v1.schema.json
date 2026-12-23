@@ -33,6 +33,7 @@
         "freshness_verified",
         "primary_reason",
         "missing_cause",
+        "reprobe_class",
         "primary_defect",
         "defect_codes",
         "cadence_source",
@@ -57,6 +58,7 @@
             "sweep_not_loaded"
           ]
         },
+        "reprobe_class": { "enum": ["none", "key_required", "no_response", "probe_blocked"] },
         "primary_defect": {
           "type": ["string", "null"],
           "enum": [

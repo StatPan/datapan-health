@@ -1,0 +1,58 @@
+name: Periodic Full-Catalog Spec Sweep
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: periodic-spec-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: StatPan/datapan-registry
+          path: .registry
+          sparse-checkout: data/health-coverage-inventory.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run full-catalog spec sweep with degraded re-probe
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/spec-sweep"
+          go run ./cmd/health-spec-sweep \
+            -inventory .registry/data/health-coverage-inventory.json \
+            -liveness-targets config/liveness-targets.v1.json \
+            -liveness-url https://status.statpan.com/datapan/v1/liveness \
+            -dependencies-url https://status.statpan.com/datapan/v1/dependencies \
+            -reprobe-degraded \
+            -max-retries 3 \
+            -retry-interval 1s \
+            -canary-escalate-threshold 5 \
+            -automation-status scheduled \
+            -out "$RUNNER_TEMP/spec-sweep/summary.json" \
+            -out-exception-queue "$RUNNER_TEMP/spec-sweep/exception-queue.json"
+      - name: Upload redacted sweep summary and exception queue
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spec-sweep-report
+          path: |
+            ${{ runner.temp }}/spec-sweep/summary.json
+            ${{ runner.temp }}/spec-sweep/exception-queue.json
+          retention-days: 14
+          if-no-files-found: error

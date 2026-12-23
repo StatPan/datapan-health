@@ -31,16 +31,22 @@ const (
 	SpecVerdictStalled      = "stalled"
 	SpecVerdictMissingValue = "missing_value"
 
-	MissingCauseNoOperationSpec          = "no_operation_spec"
+	MissingCauseNoOperationSpec           = "no_operation_spec"
 	MissingCauseSourceCandidateNoMetadata = "source_candidate_no_metadata"
-	MissingCauseMissingUpdatedAt         = "missing_updated_at"
-	MissingCauseSweepNotLoaded           = "sweep_not_loaded"
+	MissingCauseMissingUpdatedAt          = "missing_updated_at"
+	MissingCauseSweepNotLoaded            = "sweep_not_loaded"
+
+	ReprobeClassNone        = "none"
+	ReprobeClassKeyRequired = "key_required"
+	ReprobeClassNoResponse  = "no_response"
+	ReprobeClassProbeBlocked = "probe_blocked"
 
 	CadenceSourceDeclared        = "declared"
 	CadenceSourceDefaultFallback = "default_fallback_365d"
 	CadenceSourceNone            = "none"
 
-	DefaultFallbackCadenceDays = 365
+	DefaultFallbackCadenceDays     = 365
+	DefaultCanaryEscalateThreshold = 5
 
 	SpecDefectSourceDeleted       = "source_deleted"
 	SpecDefectNoSpec              = "no_spec"
@@ -51,15 +57,17 @@ const (
 	SpecDefectEndpointUnreachable = "endpoint_unreachable"
 	SpecDefectSchemaMismatch      = "schema_mismatch"
 
-	ExceptionTypeGatewayQueryRejected      = "gateway_query_rejected"
-	ExceptionTypeHTTPRetryExhausted        = "http_retry_exhausted"
-	ExceptionTypeEndpointUnreachable       = "endpoint_unreachable"
-	ExceptionTypeSchemaMismatch            = "schema_mismatch"
-	ExceptionTypeCanaryDegraded            = "canary_degraded"
-	ExceptionTypeSourceDeleted             = "source_deleted"
-	ExceptionTypeSourceCandidateNoMetadata = "source_candidate_no_metadata"
+	ExceptionTypeRouteConstraint    = "route_constraint"
+	ExceptionTypeHTTPRetryExhausted = "http_retry_exhausted"
+	ExceptionTypeNoResponse         = "no_response"
+	ExceptionTypeProbeBlocked       = "probe_blocked"
+	ExceptionTypeSchemaMismatch     = "schema_mismatch"
+	ExceptionTypeCanaryEscalated    = "canary_escalated"
+	ExceptionTypeRegistryHandoff    = "registry_handoff"
 
 	ExceptionQueueOwner = "product-main"
+	RegistryHandoffOwner = "datapan-registry"
+	PlatformHandoffOwner = "platform-main"
 
 	SpecAutomationScheduled     = "scheduled"
 	SpecAutomationManualPending = "manual_pending_schedule_wiring"
@@ -84,6 +92,39 @@ var (
 		SpecDefectMissingUpdatedAt,
 		SpecDefectMissingSchema,
 		SpecDefectMissingKey,
+	}
+
+	authKeyMarkers = []string{
+		"service_key",
+		"servicekey",
+		"service_key_is_not_registered",
+		"no_openapi_service_key",
+		"unregistered_key",
+		"limited_number_of_service_requests",
+		"invalid_request_parameter",
+		"authkey",
+		"apikey",
+		"missing api key",
+		"unauthorized",
+		"인증키",
+		"승인되지 않은 키",
+		"서비스키",
+		"등록되지 않은 서비스키",
+		"키가 등록",
+	}
+
+	probeBlockMarkers = []string{
+		"cloudflare",
+		"access denied",
+		"forbidden",
+		"blocked",
+		"captcha",
+		"waf",
+		"bot detection",
+		"방화벽",
+		"차단",
+		"접근이 거부",
+		"비정상적인 접근",
 	}
 
 	ErrCoverageQueryInvalid = errors.New("invalid coverage lookup query")
@@ -123,23 +164,30 @@ type DatasetSpecEnrichment struct {
 }
 
 // DatasetLiveObservation holds live reachability/gate observations joined by
-// dataset ID from Health's liveness sweep snapshot.
+// dataset ID from Health's liveness sweep snapshot plus optional re-probe result.
 type DatasetLiveObservation struct {
-	Present    bool
-	Status     string
-	HTTPStatus int
-	Reason     string
-	RawSummary string
+	Present          bool
+	Status           string
+	HTTPStatus       int
+	Reason           string
+	RawSummary       string
+	ReprobeAttempted bool
+	ReprobeClass     string
+	ReprobeStatus    int
+	ReprobeError     string
+	ReprobeRaw       string
 }
 
 // CanaryLiveStatus captures the observed state of one Gatus canary operation.
 type CanaryLiveStatus struct {
-	OperationID      string
-	ObservationState string
-	Availability     string
-	IncidentState    string
-	ObservedAt       string
-	RawJSON          string
+	OperationID         string
+	ObservationState    string
+	Availability        string
+	IncidentState       string
+	PendingCount        int
+	ConsecutiveFailures int
+	ObservedAt          string
+	RawJSON             string
 }
 
 // RetryPolicy records the mechanical retry parameters used during a sweep.
@@ -175,6 +223,14 @@ func (m *SpecSweepMissingCauses) add(cause string) {
 	case MissingCauseSweepNotLoaded:
 		m.SweepNotLoaded++
 	}
+}
+
+// SpecSweepCadenceBreakdown counts how many datasets were judged by declared
+// cadence versus the 365-day default fallback versus no cadence (missing value).
+type SpecSweepCadenceBreakdown struct {
+	Declared     int `json:"declared"`
+	Fallback365d int `json:"fallback_365d"`
+	None         int `json:"none"`
 }
 
 // SpecSweepDefectCounts counts every typed spec defect across the catalog.
@@ -222,33 +278,33 @@ type SpecSweepSourceSummary struct {
 	Failed       bool    `json:"failed"`
 }
 
-// ExceptionQueueByType counts queued non-standard exceptions by type.
+// ExceptionQueueByType counts queued exceptions by action class.
 type ExceptionQueueByType struct {
-	GatewayQueryRejected      int `json:"gateway_query_rejected"`
-	HTTPRetryExhausted        int `json:"http_retry_exhausted"`
-	EndpointUnreachable       int `json:"endpoint_unreachable"`
-	SchemaMismatch            int `json:"schema_mismatch"`
-	CanaryDegraded            int `json:"canary_degraded"`
-	SourceDeleted             int `json:"source_deleted"`
-	SourceCandidateNoMetadata int `json:"source_candidate_no_metadata"`
+	RouteConstraint    int `json:"route_constraint"`
+	HTTPRetryExhausted int `json:"http_retry_exhausted"`
+	NoResponse         int `json:"no_response"`
+	ProbeBlocked       int `json:"probe_blocked"`
+	SchemaMismatch     int `json:"schema_mismatch"`
+	CanaryEscalated    int `json:"canary_escalated"`
+	RegistryHandoff    int `json:"registry_handoff"`
 }
 
 func (b *ExceptionQueueByType) add(t string) {
 	switch t {
-	case ExceptionTypeGatewayQueryRejected:
-		b.GatewayQueryRejected++
+	case ExceptionTypeRouteConstraint:
+		b.RouteConstraint++
 	case ExceptionTypeHTTPRetryExhausted:
 		b.HTTPRetryExhausted++
-	case ExceptionTypeEndpointUnreachable:
-		b.EndpointUnreachable++
+	case ExceptionTypeNoResponse:
+		b.NoResponse++
+	case ExceptionTypeProbeBlocked:
+		b.ProbeBlocked++
 	case ExceptionTypeSchemaMismatch:
 		b.SchemaMismatch++
-	case ExceptionTypeCanaryDegraded:
-		b.CanaryDegraded++
-	case ExceptionTypeSourceDeleted:
-		b.SourceDeleted++
-	case ExceptionTypeSourceCandidateNoMetadata:
-		b.SourceCandidateNoMetadata++
+	case ExceptionTypeCanaryEscalated:
+		b.CanaryEscalated++
+	case ExceptionTypeRegistryHandoff:
+		b.RegistryHandoff++
 	}
 }
 
@@ -259,9 +315,8 @@ type ExceptionQueueSummary struct {
 	ByType ExceptionQueueByType `json:"by_type"`
 }
 
-// ExceptionQueueItem captures one non-standard failure for autonomous handling
-// by product-main (Claude Code session), with cause, input, reproduction
-// command, and redacted last response body.
+// ExceptionQueueItem captures one routed exception with cause, input,
+// reproduction command, and redacted last response body.
 type ExceptionQueueItem struct {
 	ID              string         `json:"id"`
 	ExceptionType   string         `json:"exception_type"`
@@ -276,7 +331,7 @@ type ExceptionQueueItem struct {
 	CreatedAt       string         `json:"created_at"`
 }
 
-// ExceptionQueueDocument is written locally/privately for product-main pickup.
+// ExceptionQueueDocument is written locally/privately for automated triage.
 type ExceptionQueueDocument struct {
 	SchemaVersion string               `json:"schema_version"`
 	GeneratedAt   string               `json:"generated_at"`
@@ -287,12 +342,22 @@ type ExceptionQueueDocument struct {
 	Items         []ExceptionQueueItem `json:"items"`
 }
 
+// SpecSweepReprobeSummary summarizes live re-probe classification counts.
+type SpecSweepReprobeSummary struct {
+	Attempted    int `json:"attempted"`
+	KeyRequired  int `json:"key_required"`
+	NoResponse   int `json:"no_response"`
+	ProbeBlocked int `json:"probe_blocked"`
+}
+
 // SpecSweepCanarySummary summarizes the joined 10-canary observation status.
 type SpecSweepCanarySummary struct {
-	Total        int `json:"total"`
-	Operational  int `json:"operational"`
-	Degraded     int `json:"degraded"`
-	MissingValue int `json:"missing_value"`
+	Total             int `json:"total"`
+	Operational       int `json:"operational"`
+	Degraded          int `json:"degraded"`
+	MissingValue      int `json:"missing_value"`
+	Escalated         int `json:"escalated"`
+	EscalateThreshold int `json:"escalate_threshold"`
 }
 
 // SpecSweepLivenessSummary summarizes the joined live liveness observations.
@@ -305,6 +370,28 @@ type SpecSweepLivenessSummary struct {
 	AuthGated   int `json:"auth_gated"`
 }
 
+// SpecSweepBaselineComparison puts a prior sweep (e.g., 365-day fallback) side
+// by side with the current sweep (e.g., after Registry populates update_cadence).
+type SpecSweepBaselineComparison struct {
+	BaselineGeneratedAt     string `json:"baseline_generated_at"`
+	BaselineHealthy         int    `json:"baseline_healthy"`
+	CurrentHealthy          int    `json:"current_healthy"`
+	HealthyDelta            int    `json:"healthy_delta"`
+	BaselineStalled         int    `json:"baseline_stalled"`
+	CurrentStalled          int    `json:"current_stalled"`
+	StalledDelta            int    `json:"stalled_delta"`
+	BaselineDeclaredCadence int    `json:"baseline_declared_cadence"`
+	CurrentDeclaredCadence  int    `json:"current_declared_cadence"`
+}
+
+// SpecSweepBaselineInput holds the minimal fields read from a prior summary JSON.
+type SpecSweepBaselineInput struct {
+	GeneratedAt   string
+	Healthy       int
+	Stalled       int
+	DeclaredCount int
+}
+
 // DatasetSweepResult is the universal evaluator output for one dataset.
 type DatasetSweepResult struct {
 	DatasetID           string   `json:"dataset_id"`
@@ -314,6 +401,7 @@ type DatasetSweepResult struct {
 	FreshnessVerified   bool     `json:"freshness_verified"`
 	PrimaryReason       string   `json:"primary_reason"`
 	MissingCause        *string  `json:"missing_cause"`
+	ReprobeClass        string   `json:"reprobe_class"`
 	PrimaryDefect       *string  `json:"primary_defect"`
 	DefectCodes         []string `json:"defect_codes"`
 	CadenceSource       string   `json:"cadence_source"`
@@ -325,30 +413,33 @@ type DatasetSweepResult struct {
 // SpecSweepDocument is the redacted public summary returned by
 // `GET /datapan/v1/coverage` and emitted by `cmd/health-spec-sweep`.
 type SpecSweepDocument struct {
-	SchemaVersion         string                   `json:"schema_version"`
-	GeneratedAt           string                   `json:"generated_at"`
-	InventoryGeneratedAt  string                   `json:"inventory_generated_at"`
-	SourceRegistrySHA256  string                   `json:"source_registry_sha256"`
-	TotalDatasets         int                      `json:"total_datasets"`
-	JudgedCount           int                      `json:"judged_count"`
-	JudgedPct             float64                  `json:"judged_pct"`
-	FallbackCadenceDays   int                      `json:"fallback_cadence_days"`
-	RetryPolicy           RetryPolicy              `json:"retry_policy"`
-	VerdictCounts         SpecSweepVerdictCounts   `json:"verdict_counts"`
-	MissingValueCauses    SpecSweepMissingCauses   `json:"missing_value_causes"`
-	DefectCounts          SpecSweepDefectCounts    `json:"defect_counts"`
-	BySource              []SpecSweepSourceSummary `json:"by_source"`
-	FailedSources         []string                 `json:"failed_sources"`
-	ExceptionQueueSummary ExceptionQueueSummary    `json:"exception_queue_summary"`
-	CanarySummary         SpecSweepCanarySummary   `json:"canary_summary"`
-	LivenessSummary       SpecSweepLivenessSummary `json:"liveness_summary"`
-	SweepDurationMS       int64                    `json:"sweep_duration_ms"`
-	HTTPCallCount         int                      `json:"http_call_count"`
-	AutomationStatus      string                   `json:"automation_status"`
+	SchemaVersion         string                       `json:"schema_version"`
+	GeneratedAt           string                       `json:"generated_at"`
+	InventoryGeneratedAt  string                       `json:"inventory_generated_at"`
+	SourceRegistrySHA256  string                       `json:"source_registry_sha256"`
+	TotalDatasets         int                          `json:"total_datasets"`
+	JudgedCount           int                          `json:"judged_count"`
+	JudgedPct             float64                      `json:"judged_pct"`
+	FallbackCadenceDays   int                          `json:"fallback_cadence_days"`
+	RetryPolicy           RetryPolicy                  `json:"retry_policy"`
+	VerdictCounts         SpecSweepVerdictCounts       `json:"verdict_counts"`
+	MissingValueCauses    SpecSweepMissingCauses       `json:"missing_value_causes"`
+	CadenceBreakdown      SpecSweepCadenceBreakdown    `json:"cadence_breakdown"`
+	DefectCounts          SpecSweepDefectCounts        `json:"defect_counts"`
+	BySource              []SpecSweepSourceSummary     `json:"by_source"`
+	FailedSources         []string                     `json:"failed_sources"`
+	ExceptionQueueSummary ExceptionQueueSummary        `json:"exception_queue_summary"`
+	ReprobeSummary        SpecSweepReprobeSummary      `json:"reprobe_summary"`
+	CanarySummary         SpecSweepCanarySummary       `json:"canary_summary"`
+	LivenessSummary       SpecSweepLivenessSummary     `json:"liveness_summary"`
+	BaselineComparison    *SpecSweepBaselineComparison `json:"baseline_comparison"`
+	SweepDurationMS       int64                        `json:"sweep_duration_ms"`
+	HTTPCallCount         int                          `json:"http_call_count"`
+	AutomationStatus      string                       `json:"automation_status"`
 }
 
 // SpecSweepReport bundles the redacted summary, per-dataset verdicts, and the
-// structured exception queue for product-main.
+// structured exception queue.
 type SpecSweepReport struct {
 	Summary        SpecSweepDocument
 	Entries        []DatasetSweepResult
@@ -361,6 +452,41 @@ type CoverageLookupDocument struct {
 	GeneratedAt      string               `json:"generated_at"`
 	SweepGeneratedAt *string              `json:"sweep_generated_at"`
 	Results          []DatasetSweepResult `json:"results"`
+}
+
+// ClassifyReprobeResponse splits a re-probed degraded endpoint into:
+//   - `key_required`: endpoint responded and refused due to missing auth key (NOT a failure)
+//   - `probe_blocked`: WAF/geo/UA block or endpoint responded when prior probe failed
+//   - `no_response`: transport failure, timeout, DNS/TLS error, or 5xx
+func ClassifyReprobeResponse(statusCode int, body string, probeErr error, priorDegraded bool) string {
+	if probeErr != nil {
+		return ReprobeClassNoResponse
+	}
+	lower := strings.ToLower(body)
+	for _, marker := range authKeyMarkers {
+		if strings.Contains(lower, marker) {
+			return ReprobeClassKeyRequired
+		}
+	}
+	if statusCode == http.StatusUnauthorized {
+		return ReprobeClassKeyRequired
+	}
+	for _, marker := range probeBlockMarkers {
+		if strings.Contains(lower, marker) {
+			return ReprobeClassProbeBlocked
+		}
+	}
+	if statusCode == http.StatusForbidden || statusCode == http.StatusNotAcceptable || statusCode == http.StatusTooManyRequests {
+		return ReprobeClassProbeBlocked
+	}
+	if statusCode >= 500 || statusCode == 0 {
+		return ReprobeClassNoResponse
+	}
+	if priorDegraded && statusCode >= 200 && statusCode < 500 {
+		// Upstream answered our re-probe even though the prior default probe degraded.
+		return ReprobeClassProbeBlocked
+	}
+	return ReprobeClassNoResponse
 }
 
 // RedactExceptionRaw truncates and scrubs potential secrets from captured error
@@ -462,7 +588,7 @@ func roundPct2(num, denom int) float64 {
 }
 
 // EvaluateDatasetSpec directly evaluates one dataset into `healthy`, `stalled`,
-// or `missing_value` (with an explicit `missing_cause`).
+// or `missing_value` (with explicit `missing_cause` and `reprobe_class`).
 func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, hasEnrich bool, obs DatasetLiveObservation, now time.Time) DatasetSweepResult {
 	defectSet := map[string]bool{}
 	defects := make([]string, 0, 4)
@@ -471,6 +597,11 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 			defectSet[code] = true
 			defects = append(defects, code)
 		}
+	}
+
+	reprobeClass := ReprobeClassNone
+	if obs.ReprobeAttempted && obs.ReprobeClass != "" {
+		reprobeClass = obs.ReprobeClass
 	}
 
 	statusLower := strings.TrimSpace(strings.ToLower(entry.Status))
@@ -500,14 +631,17 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		addDefect(SpecDefectMissingSchema)
 	}
 
-	if (enrich.AuthKnown && enrich.AuthRequired) || (obs.Present && isAuthGateReason(obs.Reason)) {
+	if (enrich.AuthKnown && enrich.AuthRequired) || (obs.Present && isAuthGateReason(obs.Reason)) || reprobeClass == ReprobeClassKeyRequired {
 		addDefect(SpecDefectMissingKey)
 	}
 
 	if obs.Present {
 		switch obs.Status {
 		case LivenessStatusDegraded:
-			addDefect(SpecDefectEndpointUnreachable)
+			// Only record endpoint_unreachable when not re-classified as key_required or probe_blocked.
+			if reprobeClass != ReprobeClassKeyRequired && reprobeClass != ReprobeClassProbeBlocked {
+				addDefect(SpecDefectEndpointUnreachable)
+			}
 		case LivenessStatusSpecBroken:
 			addDefect(SpecDefectSchemaMismatch)
 		}
@@ -553,9 +687,9 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		missingCause = &c
 		verdict = SpecVerdictMissingValue
 		reason = c
-	case obs.Present && obs.Status == LivenessStatusDegraded:
+	case reprobeClass == ReprobeClassNoResponse || (obs.Present && obs.Status == LivenessStatusDegraded && reprobeClass == ReprobeClassNone):
 		verdict = SpecVerdictStalled
-		reason = SpecDefectEndpointUnreachable
+		reason = ReprobeClassNoResponse
 	case obs.Present && obs.Status == LivenessStatusSpecBroken:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSchemaMismatch
@@ -576,10 +710,22 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		}
 		if now.UTC().Sub(updatedAt) > threshold {
 			verdict = SpecVerdictStalled
-			reason = "stalled_beyond_threshold"
+			if reprobeClass == ReprobeClassKeyRequired {
+				reason = "key_required_stalled_beyond_threshold"
+			} else if reprobeClass == ReprobeClassProbeBlocked {
+				reason = "probe_blocked_stalled_beyond_threshold"
+			} else {
+				reason = "stalled_beyond_threshold"
+			}
 		} else {
 			verdict = SpecVerdictHealthy
-			reason = "fresh_within_threshold"
+			if reprobeClass == ReprobeClassKeyRequired {
+				reason = "key_required_fresh_within_threshold"
+			} else if reprobeClass == ReprobeClassProbeBlocked {
+				reason = "probe_blocked_fresh_within_threshold"
+			} else {
+				reason = "fresh_within_threshold"
+			}
 		}
 	}
 
@@ -595,6 +741,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		FreshnessVerified:   verdict == SpecVerdictHealthy,
 		PrimaryReason:       reason,
 		MissingCause:        missingCause,
+		ReprobeClass:        reprobeClass,
 		PrimaryDefect:       primaryDefect,
 		DefectCodes:         defects,
 		CadenceSource:       cadenceSource,
@@ -614,20 +761,28 @@ func defectPriorityIndex(code string) int {
 }
 
 // RunSpecSweep evaluates every dataset in inventory using the universal
-// evaluator and populates the structured exception queue for product-main.
+// evaluator and populates the triaged exception queue.
 func RunSpecSweep(
 	inventory SpecSweepInventory,
 	enrichment map[string]DatasetSpecEnrichment,
 	liveness map[string]DatasetLiveObservation,
 	canarySummary SpecSweepCanarySummary,
 	canaryDetails []CanaryLiveStatus,
+	canaryEscalateThreshold int,
 	transportExceptions []ExceptionQueueItem,
 	retryPolicy RetryPolicy,
+	baseline *SpecSweepBaselineInput,
 	now time.Time,
 	duration time.Duration,
 	httpCalls int,
 	automationStatus string,
 ) SpecSweepReport {
+	if canaryEscalateThreshold < 1 {
+		canaryEscalateThreshold = DefaultCanaryEscalateThreshold
+	}
+	canarySummary.EscalateThreshold = canaryEscalateThreshold
+	canarySummary.Escalated = 0
+
 	if automationStatus != SpecAutomationScheduled && automationStatus != SpecAutomationManualPending && automationStatus != SpecAutomationUnavailable {
 		automationStatus = SpecAutomationManualPending
 	}
@@ -636,8 +791,10 @@ func RunSpecSweep(
 	results := make([]DatasetSweepResult, 0, len(inventory.Entries))
 	var verdicts SpecSweepVerdictCounts
 	var missingCauses SpecSweepMissingCauses
+	var cadenceBreakdown SpecSweepCadenceBreakdown
 	var allDefects SpecSweepDefectCounts
 	var liveSummary SpecSweepLivenessSummary
+	var reprobeSummary SpecSweepReprobeSummary
 
 	excItems := make([]ExceptionQueueItem, 0, len(transportExceptions)+len(canaryDetails)+128)
 	var excByType ExceptionQueueByType
@@ -656,17 +813,21 @@ func RunSpecSweep(
 	for _, te := range transportExceptions {
 		pushExc(te)
 	}
+	// Canary degradations are upstream observations; escalate ONLY once
+	// consecutive failures reach the threshold.
 	for _, cd := range canaryDetails {
-		if cd.Availability != "operational" {
+		if cd.Availability != "operational" && cd.ConsecutiveFailures >= canaryEscalateThreshold {
+			canarySummary.Escalated++
 			pushExc(ExceptionQueueItem{
 				ID:            "canary:" + cd.OperationID,
-				ExceptionType: ExceptionTypeCanaryDegraded,
+				ExceptionType: ExceptionTypeCanaryEscalated,
 				Target:        cd.OperationID,
-				Cause:         fmt.Sprintf("canary availability=%s incident_state=%s observation_state=%s", cd.Availability, cd.IncidentState, cd.ObservationState),
+				Cause:         fmt.Sprintf("canary degraded consecutive_failures=%d >= threshold=%d", cd.ConsecutiveFailures, canaryEscalateThreshold),
 				Input: map[string]any{
-					"operation_id":      cd.OperationID,
-					"observation_state": cd.ObservationState,
-					"observed_at":       cd.ObservedAt,
+					"operation_id":         cd.OperationID,
+					"observation_state":    cd.ObservationState,
+					"consecutive_failures": cd.ConsecutiveFailures,
+					"observed_at":          cd.ObservedAt,
 				},
 				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/dependencies | jq '.operations[] | select(.operation_id==\"%s\")'", cd.OperationID),
 				LastResponseRaw: cd.RawJSON,
@@ -701,6 +862,17 @@ func RunSpecSweep(
 				liveSummary.AuthGated++
 			}
 		}
+		if obs.ReprobeAttempted {
+			reprobeSummary.Attempted++
+			switch obs.ReprobeClass {
+			case ReprobeClassKeyRequired:
+				reprobeSummary.KeyRequired++
+			case ReprobeClassNoResponse:
+				reprobeSummary.NoResponse++
+			case ReprobeClassProbeBlocked:
+				reprobeSummary.ProbeBlocked++
+			}
+		}
 
 		res := EvaluateDatasetSpec(entry, enrich, hasEnrich, obs, now)
 		results = append(results, res)
@@ -716,58 +888,95 @@ func RunSpecSweep(
 				missingCauses.add(*res.MissingCause)
 			}
 		}
+		switch res.CadenceSource {
+		case CadenceSourceDeclared:
+			cadenceBreakdown.Declared++
+		case CadenceSourceDefaultFallback:
+			cadenceBreakdown.Fallback365d++
+		default:
+			cadenceBreakdown.None++
+		}
 		for _, code := range res.DefectCodes {
 			allDefects.add(code)
 		}
 
-		// Queue non-standard anomalies for product-main.
 		if res.PrimaryReason == SpecDefectSourceDeleted {
 			pushExc(ExceptionQueueItem{
-				ID:            "deleted:" + res.DatasetID,
-				ExceptionType: ExceptionTypeSourceDeleted,
-				Target:        res.DatasetID,
-				Cause:         "registry status is deleted",
-				Input:         map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "last_updated_at": entry.LastUpdatedAt},
-				ReproduceCmd:  fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
+				ID:              "registry:deleted:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeRegistryHandoff,
+				Target:          res.DatasetID,
+				Cause:           "source_deleted (handed off to datapan-registry)",
+				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "last_updated_at": entry.LastUpdatedAt},
+				ReproduceCmd:    fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
 				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
-				RetryAttempts: 0,
+				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           RegistryHandoffOwner,
 			})
 		} else if res.MissingCause != nil && *res.MissingCause == MissingCauseSourceCandidateNoMetadata {
 			pushExc(ExceptionQueueItem{
-				ID:            "candidate:" + res.DatasetID,
-				ExceptionType: ExceptionTypeSourceCandidateNoMetadata,
-				Target:        res.DatasetID,
-				Cause:         "candidate source has zero operations and empty last_updated_at",
-				Input:         map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "status": entry.Status},
-				ReproduceCmd:  fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
+				ID:              "registry:candidate:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeRegistryHandoff,
+				Target:          res.DatasetID,
+				Cause:           "source_candidate_no_metadata (handed off to datapan-registry)",
+				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "status": entry.Status},
+				ReproduceCmd:    fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
 				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
-				RetryAttempts: 0,
+				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           RegistryHandoffOwner,
 			})
-		} else if obs.Present && obs.Status == LivenessStatusDegraded {
+		} else if res.ReprobeClass == ReprobeClassNoResponse {
 			pushExc(ExceptionQueueItem{
-				ID:            "endpoint:" + res.DatasetID,
-				ExceptionType: ExceptionTypeEndpointUnreachable,
-				Target:        res.DatasetID,
-				Cause:         fmt.Sprintf("live endpoint degraded: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
-				Input:         map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
-				ReproduceCmd:  fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
-				LastResponseRaw: obs.RawSummary,
-				RetryAttempts: retryPolicy.MaxRetries,
+				ID:              "no_response:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeNoResponse,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("reprobe no_response: prior_reason=%s reprobe_status=%d reprobe_err=%s", obs.Reason, obs.ReprobeStatus, obs.ReprobeError),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "prior_http_status": obs.HTTPStatus, "prior_reason": obs.Reason, "reprobe_status": obs.ReprobeStatus},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   retryPolicy.MaxRetries,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
+			})
+		} else if res.ReprobeClass == ReprobeClassProbeBlocked {
+			pushExc(ExceptionQueueItem{
+				ID:              "probe_blocked:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeProbeBlocked,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("reprobe probe_blocked: prior_reason=%s reprobe_status=%d", obs.Reason, obs.ReprobeStatus),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "prior_http_status": obs.HTTPStatus, "prior_reason": obs.Reason, "reprobe_status": obs.ReprobeStatus},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
+			})
+		} else if obs.Present && obs.Status == LivenessStatusDegraded && res.ReprobeClass == ReprobeClassNone {
+			pushExc(ExceptionQueueItem{
+				ID:              "no_response:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeNoResponse,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("live endpoint degraded: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.RawSummary,
+				RetryAttempts:   retryPolicy.MaxRetries,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
 			})
 		} else if obs.Present && obs.Status == LivenessStatusSpecBroken {
 			pushExc(ExceptionQueueItem{
-				ID:            "schema:" + res.DatasetID,
-				ExceptionType: ExceptionTypeSchemaMismatch,
-				Target:        res.DatasetID,
-				Cause:         fmt.Sprintf("live endpoint spec_broken: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
-				Input:         map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
-				ReproduceCmd:  fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				ID:              "schema:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeSchemaMismatch,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("live endpoint spec_broken: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
 				LastResponseRaw: obs.RawSummary,
-				RetryAttempts: retryPolicy.MaxRetries,
+				RetryAttempts:   retryPolicy.MaxRetries,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
 			})
 		}
 
@@ -811,6 +1020,21 @@ func RunSpecSweep(
 	})
 	sort.Strings(failedSources)
 
+	var comparison *SpecSweepBaselineComparison
+	if baseline != nil {
+		comparison = &SpecSweepBaselineComparison{
+			BaselineGeneratedAt:     baseline.GeneratedAt,
+			BaselineHealthy:         baseline.Healthy,
+			CurrentHealthy:          verdicts.Healthy,
+			HealthyDelta:            verdicts.Healthy - baseline.Healthy,
+			BaselineStalled:         baseline.Stalled,
+			CurrentStalled:          verdicts.Stalled,
+			StalledDelta:            verdicts.Stalled - baseline.Stalled,
+			BaselineDeclaredCadence: baseline.DeclaredCount,
+			CurrentDeclaredCadence:  cadenceBreakdown.Declared,
+		}
+	}
+
 	total := len(results)
 	judged := verdicts.Healthy + verdicts.Stalled
 	durMS := duration.Milliseconds()
@@ -841,6 +1065,7 @@ func RunSpecSweep(
 			RetryPolicy:          retryPolicy,
 			VerdictCounts:        verdicts,
 			MissingValueCauses:   missingCauses,
+			CadenceBreakdown:     cadenceBreakdown,
 			DefectCounts:         allDefects,
 			BySource:             sources,
 			FailedSources:        failedSources,
@@ -849,11 +1074,13 @@ func RunSpecSweep(
 				Owner:  ExceptionQueueOwner,
 				ByType: excByType,
 			},
-			CanarySummary:    canarySummary,
-			LivenessSummary:  liveSummary,
-			SweepDurationMS:  durMS,
-			HTTPCallCount:    httpCalls,
-			AutomationStatus: automationStatus,
+			ReprobeSummary:     reprobeSummary,
+			CanarySummary:      canarySummary,
+			LivenessSummary:    liveSummary,
+			BaselineComparison: comparison,
+			SweepDurationMS:    durMS,
+			HTTPCallCount:      httpCalls,
+			AutomationStatus:   automationStatus,
 		},
 		Entries:        results,
 		ExceptionQueue: excDoc,
@@ -904,6 +1131,7 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 		RetryPolicy:          RetryPolicy{MaxRetries: 3, RetryIntervalMS: 1000},
 		VerdictCounts:        SpecSweepVerdictCounts{MissingValue: totalRegistered},
 		MissingValueCauses:   SpecSweepMissingCauses{SweepNotLoaded: totalRegistered},
+		CadenceBreakdown:     SpecSweepCadenceBreakdown{None: totalRegistered},
 		DefectCounts:         SpecSweepDefectCounts{NoSpec: totalRegistered},
 		BySource:             []SpecSweepSourceSummary{},
 		FailedSources:        []string{},
@@ -911,11 +1139,13 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 			Total: 0,
 			Owner: ExceptionQueueOwner,
 		},
-		CanarySummary:    SpecSweepCanarySummary{},
-		LivenessSummary:  SpecSweepLivenessSummary{},
-		SweepDurationMS:  0,
-		HTTPCallCount:    0,
-		AutomationStatus: SpecAutomationUnavailable,
+		ReprobeSummary:     SpecSweepReprobeSummary{},
+		CanarySummary:      SpecSweepCanarySummary{EscalateThreshold: DefaultCanaryEscalateThreshold},
+		LivenessSummary:    SpecSweepLivenessSummary{},
+		BaselineComparison: nil,
+		SweepDurationMS:    0,
+		HTTPCallCount:      0,
+		AutomationStatus:   SpecAutomationUnavailable,
 	}
 }
 
@@ -1033,6 +1263,7 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 			FreshnessVerified: false,
 			PrimaryReason:     cause,
 			MissingCause:      &cause,
+			ReprobeClass:      ReprobeClassNone,
 			PrimaryDefect:     &noSpec,
 			DefectCodes:       []string{SpecDefectNoSpec},
 			CadenceSource:     CadenceSourceNone,

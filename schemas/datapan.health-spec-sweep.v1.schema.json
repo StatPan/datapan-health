@@ -16,12 +16,15 @@
     "retry_policy",
     "verdict_counts",
     "missing_value_causes",
+    "cadence_breakdown",
     "defect_counts",
     "by_source",
     "failed_sources",
     "exception_queue_summary",
+    "reprobe_summary",
     "canary_summary",
     "liveness_summary",
+    "baseline_comparison",
     "sweep_duration_ms",
     "http_call_count",
     "automation_status"
@@ -38,6 +41,7 @@
     "retry_policy": { "$ref": "#/$defs/retryPolicy" },
     "verdict_counts": { "$ref": "#/$defs/verdictCounts" },
     "missing_value_causes": { "$ref": "#/$defs/missingValueCauses" },
+    "cadence_breakdown": { "$ref": "#/$defs/cadenceBreakdown" },
     "defect_counts": { "$ref": "#/$defs/defectCounts" },
     "by_source": {
       "type": "array",
@@ -50,8 +54,15 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 64 }
     },
     "exception_queue_summary": { "$ref": "#/$defs/exceptionQueueSummary" },
+    "reprobe_summary": { "$ref": "#/$defs/reprobeSummary" },
     "canary_summary": { "$ref": "#/$defs/canarySummary" },
     "liveness_summary": { "$ref": "#/$defs/livenessSummary" },
+    "baseline_comparison": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/baselineComparison" }
+      ]
+    },
     "sweep_duration_ms": { "type": "integer", "minimum": 0 },
     "http_call_count": { "type": "integer", "minimum": 0 },
     "automation_status": { "enum": ["scheduled", "manual_pending_schedule_wiring", "unavailable"] }
@@ -90,6 +101,16 @@
         "source_candidate_no_metadata": { "type": "integer", "minimum": 0 },
         "missing_updated_at": { "type": "integer", "minimum": 0 },
         "sweep_not_loaded": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cadenceBreakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["declared", "fallback_365d", "none"],
+      "properties": {
+        "declared": { "type": "integer", "minimum": 0 },
+        "fallback_365d": { "type": "integer", "minimum": 0 },
+        "none": { "type": "integer", "minimum": 0 }
       }
     },
     "defectCounts": {
@@ -154,33 +175,46 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "gateway_query_rejected",
+        "route_constraint",
         "http_retry_exhausted",
-        "endpoint_unreachable",
+        "no_response",
+        "probe_blocked",
         "schema_mismatch",
-        "canary_degraded",
-        "source_deleted",
-        "source_candidate_no_metadata"
+        "canary_escalated",
+        "registry_handoff"
       ],
       "properties": {
-        "gateway_query_rejected": { "type": "integer", "minimum": 0 },
+        "route_constraint": { "type": "integer", "minimum": 0 },
         "http_retry_exhausted": { "type": "integer", "minimum": 0 },
-        "endpoint_unreachable": { "type": "integer", "minimum": 0 },
+        "no_response": { "type": "integer", "minimum": 0 },
+        "probe_blocked": { "type": "integer", "minimum": 0 },
         "schema_mismatch": { "type": "integer", "minimum": 0 },
-        "canary_degraded": { "type": "integer", "minimum": 0 },
-        "source_deleted": { "type": "integer", "minimum": 0 },
-        "source_candidate_no_metadata": { "type": "integer", "minimum": 0 }
+        "canary_escalated": { "type": "integer", "minimum": 0 },
+        "registry_handoff": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "reprobeSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempted", "key_required", "no_response", "probe_blocked"],
+      "properties": {
+        "attempted": { "type": "integer", "minimum": 0 },
+        "key_required": { "type": "integer", "minimum": 0 },
+        "no_response": { "type": "integer", "minimum": 0 },
+        "probe_blocked": { "type": "integer", "minimum": 0 }
       }
     },
     "canarySummary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["total", "operational", "degraded", "missing_value"],
+      "required": ["total", "operational", "degraded", "missing_value", "escalated", "escalate_threshold"],
       "properties": {
         "total": { "type": "integer", "minimum": 0 },
         "operational": { "type": "integer", "minimum": 0 },
         "degraded": { "type": "integer", "minimum": 0 },
-        "missing_value": { "type": "integer", "minimum": 0 }
+        "missing_value": { "type": "integer", "minimum": 0 },
+        "escalated": { "type": "integer", "minimum": 0 },
+        "escalate_threshold": { "type": "integer", "minimum": 1 }
       }
     },
     "livenessSummary": {
@@ -194,6 +228,32 @@
         "degraded": { "type": "integer", "minimum": 0 },
         "pending": { "type": "integer", "minimum": 0 },
         "auth_gated": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "baselineComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline_generated_at",
+        "baseline_healthy",
+        "current_healthy",
+        "healthy_delta",
+        "baseline_stalled",
+        "current_stalled",
+        "stalled_delta",
+        "baseline_declared_cadence",
+        "current_declared_cadence"
+      ],
+      "properties": {
+        "baseline_generated_at": { "type": "string", "maxLength": 64 },
+        "baseline_healthy": { "type": "integer", "minimum": 0 },
+        "current_healthy": { "type": "integer", "minimum": 0 },
+        "healthy_delta": { "type": "integer" },
+        "baseline_stalled": { "type": "integer", "minimum": 0 },
+        "current_stalled": { "type": "integer", "minimum": 0 },
+        "stalled_delta": { "type": "integer" },
+        "baseline_declared_cadence": { "type": "integer", "minimum": 0 },
+        "current_declared_cadence": { "type": "integer", "minimum": 0 }
       }
     }
   }
