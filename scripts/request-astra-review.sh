@@ -64,8 +64,17 @@ require_flag_value() {
     echo "error: ${flag} requires a value" >&2
     usage
   fi
-  if [ -z "$next_val" ] || [[ "$next_val" == -* ]]; then
-    echo "error: ${flag} value cannot be empty or start with '-'" >&2
+  if [ -z "$next_val" ] || [[ "$next_val" == -* ]] || [ -z "$(trim_ws "$next_val")" ]; then
+    echo "error: ${flag} value cannot be empty, whitespace-only, or start with '-'" >&2
+    usage
+  fi
+}
+
+require_single_flag() {
+  local flag="$1"
+  local seen="$2"
+  if [ "$seen" -ne 0 ]; then
+    echo "error: duplicate flag: ${flag}" >&2
     usage
   fi
 }
@@ -98,7 +107,7 @@ is_valid_repo() {
 }
 
 is_valid_request_pr() {
-  [[ "$1" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] && [[ "$1" != *".."* ]]
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] && [[ "$1" != *".."* ]]
 }
 
 is_valid_positive_int() {
@@ -133,57 +142,76 @@ cmd_request() {
   local used_acceptance_flag=0
   local used_positional=0
   local used_request_id_flag=0
+  local seen_repo=0
+  local seen_ticket=0
+  local seen_head=0
+  local seen_state_root=0
+  local seen_workdir=0
   local -a positional=()
 
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo)
+        require_single_flag "$1" "$seen_repo"
         require_flag_value "$1" "$#" "${2-}"
         repo="$2"
+        seen_repo=1
         shift 2
         ;;
       --pr)
+        require_single_flag "$1" "$used_pr_flag"
         require_flag_value "$1" "$#" "${2-}"
         pr_or_branch="$2"
         used_pr_flag=1
         shift 2
         ;;
       --ticket)
+        require_single_flag "$1" "$seen_ticket"
         require_flag_value "$1" "$#" "${2-}"
         ticket="$2"
+        seen_ticket=1
         shift 2
         ;;
       --head)
+        require_single_flag "$1" "$seen_head"
         require_flag_value "$1" "$#" "${2-}"
         head_sha="$2"
+        seen_head=1
         shift 2
         ;;
       --scope)
+        require_single_flag "$1" "$used_scope_flag"
         require_flag_value "$1" "$#" "${2-}"
         scope="$2"
         used_scope_flag=1
         shift 2
         ;;
       --acceptance)
+        require_single_flag "$1" "$used_acceptance_flag"
         require_flag_value "$1" "$#" "${2-}"
         acceptance="$2"
         used_acceptance_flag=1
         shift 2
         ;;
       --request-id|--id)
+        require_single_flag "$1" "$used_request_id_flag"
         require_flag_value "$1" "$#" "${2-}"
         request_id="$2"
         used_request_id_flag=1
         shift 2
         ;;
       --state-root)
+        require_single_flag "$1" "$seen_state_root"
         require_flag_value "$1" "$#" "${2-}"
         state_root="$2"
+        seen_state_root=1
         shift 2
         ;;
       --workdir)
+        require_single_flag "$1" "$seen_workdir"
         require_flag_value "$1" "$#" "${2-}"
         workdir="$2"
+        seen_workdir=1
         shift 2
         ;;
       --dry-run)
@@ -216,6 +244,10 @@ cmd_request() {
     fi
     if [ "${#positional[@]}" -ne 3 ]; then
       echo "error: positional form requires exactly 3 arguments: <pr-or-branch> <scope> <acceptance>" >&2
+      usage
+    fi
+    if [[ "${positional[0]}" == -* ]] || [[ "${positional[1]}" == -* ]] || [[ "${positional[2]}" == -* ]]; then
+      echo "error: positional arguments cannot start with '-'" >&2
       usage
     fi
     used_positional=1
@@ -500,45 +532,60 @@ cmd_verify() {
   local used_head_flag=0
   local used_base_sha_flag=0
   local used_base_ref_flag=0
+  local seen_repo=0
+  local seen_pr=0
+  local seen_reviews_file=0
+  local seen_policy_file=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo)
+        require_single_flag "$1" "$seen_repo"
         require_flag_value "$1" "$#" "${2-}"
         repo="$2"
+        seen_repo=1
         shift 2
         ;;
       --pr)
+        require_single_flag "$1" "$seen_pr"
         require_flag_value "$1" "$#" "${2-}"
         pr_num="$2"
+        seen_pr=1
         shift 2
         ;;
       --head)
+        require_single_flag "$1" "$used_head_flag"
         require_flag_value "$1" "$#" "${2-}"
         head_sha="$2"
         used_head_flag=1
         shift 2
         ;;
       --base-sha)
+        require_single_flag "$1" "$used_base_sha_flag"
         require_flag_value "$1" "$#" "${2-}"
         base_sha="$2"
         used_base_sha_flag=1
         shift 2
         ;;
       --base-ref)
+        require_single_flag "$1" "$used_base_ref_flag"
         require_flag_value "$1" "$#" "${2-}"
         base_ref="$2"
         used_base_ref_flag=1
         shift 2
         ;;
       --reviews-file)
+        require_single_flag "$1" "$seen_reviews_file"
         require_flag_value "$1" "$#" "${2-}"
         reviews_file="$2"
+        seen_reviews_file=1
         shift 2
         ;;
       --policy-file)
+        require_single_flag "$1" "$seen_policy_file"
         require_flag_value "$1" "$#" "${2-}"
         policy_file="$2"
+        seen_policy_file=1
         shift 2
         ;;
       -h|--help)
@@ -550,6 +597,13 @@ cmd_verify() {
         ;;
     esac
   done
+
+  if [ -n "$reviews_file" ] || [ -n "$policy_file" ]; then
+    if [ "${REVIEW_GATE_ALLOW_TEST_FIXTURES:-0}" != "1" ]; then
+      echo "error: --reviews-file and --policy-file are test-only fixtures (set REVIEW_GATE_ALLOW_TEST_FIXTURES=1)" >&2
+      exit 2
+    fi
+  fi
 
   if [ -z "$repo" ]; then
     repo="$(detect_repo)"

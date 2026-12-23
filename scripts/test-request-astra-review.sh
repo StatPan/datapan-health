@@ -208,6 +208,11 @@ expect_exit_and_no_send "request branch PR without --ticket" 2 "$SCRIPT" request
 expect_exit_and_no_send "request invalid --repo space" 2 "$SCRIPT" request --repo "bad repo" --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request invalid --pr with verdict word" 2 "$SCRIPT" request --pr "확인됨" --head "$HEAD_A" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request invalid --request-id space" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --head "$HEAD_A" --request-id "bad id" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request -- hyphen pr" 2 "$SCRIPT" request -- -pr s a
+expect_exit_and_no_send "request -- hyphen scope" 2 "$SCRIPT" request -- 191 -s a
+expect_exit_and_no_send "request -- hyphen acceptance" 2 "$SCRIPT" request -- 191 s -a
+expect_exit_and_no_send "request duplicate whitespace --pr then valid --pr" 2 "$SCRIPT" request --repo StatPan/test --pr "   " --pr 191 --head "$HEAD_A" --scope "s" --acceptance "a"
+expect_exit_and_no_send "request duplicate --pr" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --pr 192 --head "$HEAD_A" --scope "s" --acceptance "a"
 
 # =====================================================================
 # 3. request --dry-run, success, missing gira, failure normalization
@@ -303,6 +308,9 @@ expect_exit_stdout "status missing -> UNOBSERVABLE" 1 "^STATE=UNOBSERVABLE run_i
 # =====================================================================
 # 5. verify usage errors -> exit 2
 # =====================================================================
+run_capture "$SCRIPT" verify --help
+[ "$LAST_RC" -eq 2 ] && record_pass "verify --help -> exit 2" || record_fail "verify --help rc=$LAST_RC"
+check_no_verdict_words "verify --help combined stdout+stderr" "$LAST_BOTH"
 run_capture "$SCRIPT" verify --head "$HEAD_A"
 [ "$LAST_RC" -eq 2 ] && record_pass "verify missing --pr -> exit 2" || record_fail "verify missing --pr rc=$LAST_RC"
 run_capture "$SCRIPT" verify --pr abc --head "$HEAD_A"
@@ -311,10 +319,13 @@ run_capture "$SCRIPT" verify --pr 191 --head "short"
 [ "$LAST_RC" -eq 2 ] && record_pass "verify invalid --head -> exit 2" || record_fail "verify invalid --head rc=$LAST_RC"
 run_capture "$SCRIPT" verify --pr 191 --base-sha "short"
 [ "$LAST_RC" -eq 2 ] && record_pass "verify invalid --base-sha -> exit 2" || record_fail "verify invalid --base-sha rc=$LAST_RC"
+run_capture "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/nonexistent.json" --policy-file "$POLICY_FILE"
+[ "$LAST_RC" -eq 2 ] && record_pass "verify fixture flags rejected without REVIEW_GATE_ALLOW_TEST_FIXTURES=1 -> exit 2" || record_fail "verify fixture isolation rc=$LAST_RC err=$LAST_ERR"
 
 # =====================================================================
-# 6. verify receipt semantics (offline fixtures)
+# 6. verify receipt semantics (offline fixtures — isolated via env var)
 # =====================================================================
+export REVIEW_GATE_ALLOW_TEST_FIXTURES=1
 GO_BODY="$(make_receipt_body '{}')"
 write_reviews "$TMP_DIR/r_go.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")"
 expect_exit_stdout "verify valid GO receipt -> exit 0" 0 "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$" \
@@ -436,6 +447,7 @@ expect_exit_stdout "verify handles 150KB+ reviews JSON via temp file -> exit 0" 
 # =====================================================================
 # 7. verify live mode (mock gh: base-commit policy, remote head/base, --slurp)
 # =====================================================================
+unset REVIEW_GATE_ALLOW_TEST_FIXTURES
 POLICY_B64="$(base64 -w0 "$POLICY_FILE")"
 REV_JSON_ESC="$(cat "$TMP_DIR/r_go.json")"
 
