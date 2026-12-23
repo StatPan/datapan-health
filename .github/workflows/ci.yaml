@@ -80,6 +80,16 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Install pinned Gira for offline conformance tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/gira-bin" go install github.com/StatPan/gira/cmd/gira@11f2b426d0fb4aeb7a6b9551ddf5beb8eab6692f
+          printf '%s\n' "$RUNNER_TEMP/gira-bin" >> "$GITHUB_PATH"
       - name: Review gate conformance suite
         run: bash scripts/test-request-astra-review.sh
       - name: Check stale base review policy drift

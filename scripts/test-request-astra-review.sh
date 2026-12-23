@@ -18,7 +18,7 @@ PASS=0
 FAIL=0
 SKIP=0
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+printf 'Review test artifacts: %s\n' "$TMP_DIR" >&2
 ISO_DIR="$TMP_DIR/isolated-clone"
 git clone -q --no-local "$ROOT_DIR" "$ISO_DIR"
 ISO_REAL="$(cd "$ISO_DIR" && pwd -P)"
@@ -59,6 +59,24 @@ cat <<'EOF' > "$DISABLED_POLICY"
   "allowed_recorders": ["StatPan"],
   "allowed_base_branches": ["main"]
 }
+EOF
+
+CASE_DUP_POLICY="$TMP_DIR/policy-case-duplicate.json"
+cat <<'EOF' > "$CASE_DUP_POLICY"
+{
+  "schema_version": "independent-review-gate/v1",
+  "policy": "required_or_recorded_independent",
+  "allowed_recorders": ["StatPan", "statpan"],
+  "allowed_base_branches": ["main"]
+}
+EOF
+
+MALFORMED_CONFIG="$TMP_DIR/base-config-malformed.yaml"
+cat <<'EOF' > "$MALFORMED_CONFIG"
+repo: StatPan/test
+finish_review_policy: required_or_recorded_independent
+recorded_review:
+  allowed_recorders: [StatPan, "unterminated
 EOF
 
 # Shared spy gira/gh binaries and request launch fixtures
@@ -349,7 +367,7 @@ expect_exit_and_no_send "request workdir containing original rejected" 2 "$SCRIP
 expect_exit_and_no_send "request workdir clone subdirectory rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR/scripts" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 touch "$ISO_DIR/dirty-untracked.tmp"
 expect_exit_and_no_send "request dirty clone rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
-rm -f "$ISO_DIR/dirty-untracked.tmp"
+mv "${ISO_DIR:?}/dirty-untracked.tmp" "${TMP_DIR:?}/dirty-untracked.tmp"
 
 # Shallow clones and clones borrowing objects through alternates are rejected.
 SHALLOW_DIR="$TMP_DIR/shallow-clone"
@@ -390,6 +408,32 @@ else
   record_fail "request git status error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request git status error combined stdout+stderr" "$LAST_BOTH"
+
+# Every other clone metadata inspection must also fail closed on command error.
+for meta_flag in --show-toplevel --git-common-dir --is-shallow-repository --git-path; do
+  META_FAIL_BIN="$TMP_DIR/meta-fail-bin-${meta_flag#--}"
+  mkdir -p "$META_FAIL_BIN"
+  cat <<EOF > "$META_FAIL_BIN/git"
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "$meta_flag" ]; then
+    echo "mock git metadata failure ($meta_flag)" >&2
+    exit 42
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+  chmod +x "$META_FAIL_BIN/git"
+  reset_spy
+  run_capture env PATH="$META_FAIL_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] \
+    && printf '%s' "$LAST_ERR" | grep -q "could not inspect"; then
+    record_pass "request git metadata failure ${meta_flag} fails closed before gira"
+  else
+    record_fail "request git metadata failure ${meta_flag} rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+  fi
+  check_no_verdict_words "request git metadata failure ${meta_flag} combined stdout+stderr" "$LAST_BOTH"
+done
 
 expect_exit_and_no_send "request --dry-run original workdir rejected" 2 "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request positional requires explicit --ticket" 2 "$SCRIPT" request 191 "s" "a" --workdir "$ISO_DIR"
@@ -697,12 +741,12 @@ run_capture env REVIEW_GATE_ALLOW_TEST_FIXTURES=1 "$SCRIPT" verify --pr 191 --re
 [ "$LAST_RC" -eq 2 ] && record_pass "verify rejects fixture env bypass -> exit 2" || record_fail "verify fixture env bypass rc=$LAST_RC err=$LAST_ERR"
 
 # =====================================================================
-# 6. verify Gira receipt contract semantics via mocked `gh` PATH only
+# 6. verify thin real-Gira adapter semantics via mocked `gh` PATH only
 # =====================================================================
 GH_MOCK_BIN="$TMP_DIR/gh-mock-bin"
-GH_MOCK_STATE="$TMP_DIR/gh-mock-state"
+GH_MOCK_STATE=""
 GH_MOCK_LOG="$TMP_DIR/gh-mock.log"
-mkdir -p "$GH_MOCK_BIN" "$GH_MOCK_STATE"
+mkdir -p "$GH_MOCK_BIN"
 cat <<'EOF' > "$GH_MOCK_BIN/gh"
 #!/usr/bin/env bash
 set -euo pipefail
@@ -778,6 +822,7 @@ EOF
 chmod +x "$GH_MOCK_BIN/gh"
 
 gh_mock_state() {
+  GH_MOCK_STATE="$(mktemp -d "${TMP_DIR:?}/gh-mock-state.XXXXXXXX")"
   local reviews_file="$1"
   local policy_file="${2:-$POLICY_FILE}"
   local base_tip="${3:-$BASE_A}"
@@ -785,14 +830,18 @@ gh_mock_state() {
   local base_sha="${5:-$BASE_A}"
   local base_ref="${6:-main}"
   local config_mode="${7:-present}"
+  local config_file="${8:-}"
   cp "$reviews_file" "$GH_MOCK_STATE/reviews.json"
   printf '%s\n' "$base_tip" > "$GH_MOCK_STATE/base_tip.txt"
   printf '{"number":191,"title":"t","body":"Closes #190","state":"open","html_url":"https://github.com/StatPan/test/pull/191","user":{"login":"StatPan"},"draft":false,"merged_at":null,"merge_commit_sha":"","mergeable_state":"clean","head":{"ref":"issue-190","sha":"%s"},"base":{"ref":"%s","sha":"%s"}}\n' "$head_sha" "$base_ref" "$base_sha" > "$GH_MOCK_STATE/pr.json"
   cat > "$GH_MOCK_STATE/timeline.json" <<'EOF'
 [{"event":"cross-referenced","source":{"issue":{"number":191,"pull_request":{"url":"https://api.github.com/repos/StatPan/test/pulls/191","html_url":"https://github.com/StatPan/test/pull/191"}}}}]
 EOF
-  sed 's#^repo: .*#repo: StatPan/test#' "$ROOT_DIR/.gira/config.yaml" > "$GH_MOCK_STATE/base_config.yaml"
-  rm -f "$GH_MOCK_STATE/policy_missing" "$GH_MOCK_STATE/policy_response.json" "$GH_MOCK_STATE/config_missing" "$GH_MOCK_STATE/config_response.json"
+  if [ -n "$config_file" ]; then
+    cp "$config_file" "$GH_MOCK_STATE/base_config.yaml"
+  else
+    sed 's#^repo: .*#repo: StatPan/test#' "$ROOT_DIR/.gira/config.yaml" > "$GH_MOCK_STATE/base_config.yaml"
+  fi
   if [ "$config_mode" = "__MISSING__" ]; then
     : > "$GH_MOCK_STATE/config_missing"
   else
@@ -819,6 +868,46 @@ run_verify_mock() {
   run_capture env PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" "$SCRIPT" verify --repo StatPan/test --pr 191 "$@"
 }
 
+# Real Gira executes against mocked gh; this wrapper only mutates the emitted
+# JSON so adapter binding and review_evidence-only checks can be exercised.
+REAL_GIRA_BIN="$(command -v gira)"
+GIRA_MUTATE_SCRIPT="$TMP_DIR/mutate-gira-result.py"
+cat <<'PY' > "$GIRA_MUTATE_SCRIPT"
+import json, sys
+field, value_json = sys.argv[1:3]
+data = json.load(sys.stdin)
+value = json.loads(value_json)
+parts = field.split(".")
+node = data
+for part in parts[:-1]:
+    if not isinstance(node, dict) or part not in node:
+        raise SystemExit(1)
+    node = node[part]
+if not isinstance(node, dict):
+    raise SystemExit(1)
+node[parts[-1]] = value
+json.dump(data, sys.stdout)
+PY
+GIRA_MUTATE_BIN="$TMP_DIR/gira-mutate-bin"
+mkdir -p "$GIRA_MUTATE_BIN"
+cat <<'EOF' > "$GIRA_MUTATE_BIN/gira"
+#!/usr/bin/env bash
+set -euo pipefail
+out="$("${REAL_GIRA_BIN:?}" "$@")"
+printf '%s' "$out" | python3 "${GIRA_MUTATE_SCRIPT:?}" "${GIRA_MUTATE_FIELD:?}" "${GIRA_MUTATE_VALUE:?}"
+EOF
+chmod +x "$GIRA_MUTATE_BIN/gira"
+run_verify_mutated() {
+  local field="$1"
+  local value_json="$2"
+  shift 2
+  run_capture env PATH="$GIRA_MUTATE_BIN:$GH_MOCK_BIN:$PATH" \
+    GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" \
+    REAL_GIRA_BIN="$REAL_GIRA_BIN" GIRA_MUTATE_SCRIPT="$GIRA_MUTATE_SCRIPT" \
+    GIRA_MUTATE_FIELD="$field" GIRA_MUTATE_VALUE="$value_json" \
+    "$SCRIPT" verify --repo StatPan/test --pr 191 "$@"
+}
+
 GO_BODY="$(make_receipt_body '{}')"
 write_reviews "$TMP_DIR/r_go.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" StatPan "$TS_1" "$GO_BODY")"
 gh_mock_state "$TMP_DIR/r_go.json"
@@ -829,6 +918,87 @@ else
   record_fail "verify valid GO receipt failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "verify valid GO combined stdout+stderr" "$LAST_BOTH"
+
+# Caller base/head/ref flags must exactly match PR metadata before Gira runs.
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_B" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=base_sha_mismatch" ]; then
+  record_pass "verify caller --base-sha mismatch -> base_sha_mismatch"
+else
+  record_fail "verify caller base_sha mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref feature
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=base_ref_mismatch" ]; then
+  record_pass "verify caller --base-ref mismatch -> base_ref_mismatch"
+else
+  record_fail "verify caller base_ref mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+
+# The adapter fails closed when real Gira's ticket/repo/PR/head/base binding
+# does not match the requested PR; it also consumes only review_evidence.
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated repo '"StatPan/other"' --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+  record_pass "verify rejects Gira repo binding mismatch"
+else
+  record_fail "verify Gira repo binding mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated issue '191' --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+  record_pass "verify rejects Gira ticket binding mismatch"
+else
+  record_fail "verify Gira ticket binding mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated pr_number '192' --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+  record_pass "verify rejects Gira PR binding mismatch"
+else
+  record_fail "verify Gira PR binding mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated review_evidence.head_sha "\"${HEAD_B}\"" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+  record_pass "verify rejects Gira review_evidence head binding mismatch"
+else
+  record_fail "verify Gira evidence head binding mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated review_evidence.base_sha "\"${BASE_B}\"" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+  record_pass "verify rejects Gira review_evidence base binding mismatch"
+else
+  record_fail "verify Gira evidence base binding mismatch rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+# Native approval and policy exemptions are not independent receipts.
+for mutation in 'status:"not_required"' 'status:"approved"' 'status:"unexpected"' \
+    'status:" independent_recorded "' 'status:""' 'status:null' 'review_id:true' \
+    'review_id:null' 'recorder:null' 'reviewer_id:""' 'base_tip_sha:null' "base_tip_sha:\"$BASE_B\""; do
+  gh_mock_state "$TMP_DIR/r_go.json"
+  run_verify_mutated "review_evidence.${mutation%%:*}" "${mutation#*:}" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_evidence_unavailable" ]; then
+    record_pass "verify rejects invalid independent evidence $mutation"
+  else
+    record_fail "verify mutation $mutation rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+  fi
+done
+
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated readiness "{\"ready\":false,\"pull_request\":{\"number\":999,\"head_sha\":\"${HEAD_B}\",\"base_sha\":\"${BASE_B}\"}}" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$"; then
+  record_pass "verify reads review_evidence only and ignores readiness"
+else
+  record_fail "verify readiness mutation rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+gh_mock_state "$TMP_DIR/r_go.json"
+run_verify_mutated review_policy '{"value":"none"}' --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$"; then
+  record_pass "verify delegates policy adjudication to Gira review_evidence"
+else
+  record_fail "verify policy mutation rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
 
 # Missing base config -> exact Gira reason review_policy_not_configured
 gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "$HEAD_A" "$BASE_A" main "__MISSING__"
@@ -864,6 +1034,16 @@ printf '{"schema_version":"independent-review-gate/v1","policy":"required_or_rec
 gh_mock_state "$TMP_DIR/r_go.json" "$DUP_POLICY_FILE"
 run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
 [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify duplicate policy keys -> review_policy_invalid" || record_fail "verify duplicate policy rc=$LAST_RC out=$LAST_OUT"
+
+# Malformed base YAML config rejected exactly as actual Gira does
+gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "$HEAD_A" "$BASE_A" main present "$MALFORMED_CONFIG"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify malformed base YAML -> review_policy_invalid" || record_fail "verify malformed base YAML rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+
+# Case-insensitive duplicate allowed_recorders rejected exactly as actual Gira does
+gh_mock_state "$TMP_DIR/r_go.json" "$CASE_DUP_POLICY"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=review_policy_invalid" ] && record_pass "verify case-insensitive duplicate recorder -> review_policy_invalid" || record_fail "verify case-insensitive duplicate recorder rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
 
 # Stale base tip -> exact Gira reason review_policy_stale_base
 gh_mock_state "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_B"
@@ -1038,6 +1218,16 @@ done
 run_capture env PATH="$NO_GH_BIN" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A"
 [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=gh_missing" ] && record_pass "verify missing gh -> gh_missing exit 1" || record_fail "verify missing gh rc=$LAST_RC out=$LAST_OUT"
 
+# Missing gira fails closed before policy validation
+NO_GIRA_BIN="$TMP_DIR/no-gira-bin"
+mkdir -p "$NO_GIRA_BIN"
+for cmd in bash python3 git tr mktemp rm; do
+  ln -sf "$(command -v "$cmd")" "$NO_GIRA_BIN/$cmd"
+done
+ln -sf "$GH_MOCK_BIN/gh" "$NO_GIRA_BIN/gh"
+run_capture env PATH="$NO_GIRA_BIN" "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A"
+[ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = "STATE=UNOBSERVABLE reason=gira_missing" ] && record_pass "verify missing gira -> gira_missing exit 1" || record_fail "verify missing gira rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+
 # Internal temp files are removed on success and failure paths
 CLEAN_TMP="$TMP_DIR/script-tmp"
 mkdir -p "$CLEAN_TMP"
@@ -1159,7 +1349,8 @@ PY
     local base_tip="$5"
     local config_mode="$6"
     local want_rc="$7"
-    gh_mock_state "$reviews_file" "$policy_file" "$base_tip" "$HEAD_A" "$BASE_A" main "$config_mode"
+    local config_file="${8:-}"
+    gh_mock_state "$reviews_file" "$policy_file" "$base_tip" "$HEAD_A" "$BASE_A" main "$config_mode" "$config_file"
     set +e
     ENGINE_OUT="$(cd "$GIRA_CONF_REPO" && env PATH="$GH_MOCK_BIN:$PATH" GH_MOCK_STATE="$GH_MOCK_STATE" GH_MOCK_LOG="$GH_MOCK_LOG" gira ticket finish 190 --repo StatPan/test --dry-run --json 2>"$TMP_DIR/gira-engine.err")"
     ENGINE_RC=$?
@@ -1181,6 +1372,8 @@ PY
   run_gira_conformance "review_required_but_absent" "review_required_but_absent" "$TMP_DIR/r_none.json" "$POLICY_FILE" "$BASE_A" "present" 1
   run_gira_conformance "review_policy_stale_base" "review_policy_stale_base" "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_B" "present" 1
   run_gira_conformance "review_policy_invalid" "review_policy_invalid" "$TMP_DIR/r_go.json" "$EMPTY_REC_POLICY" "$BASE_A" "present" 1
+  run_gira_conformance "malformed_base_yaml" "review_policy_invalid" "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "present" 1 "$MALFORMED_CONFIG"
+  run_gira_conformance "case_insensitive_duplicate_recorder" "review_policy_invalid" "$TMP_DIR/r_go.json" "$CASE_DUP_POLICY" "$BASE_A" "present" 1
   run_gira_conformance "review_policy_not_configured" "review_policy_not_configured" "$TMP_DIR/r_go.json" "$POLICY_FILE" "$BASE_A" "__MISSING__" 1
 
   # Valid recorded GO receipt is accepted by both engine and Health verifier.
@@ -1218,12 +1411,18 @@ if grep -q 'gira ticket finish' "$ROOT_DIR/AGENTS.md" && grep -q -- '--expect-he
   && grep -q 'precheck' "$ROOT_DIR/AGENTS.md" \
   && grep -q '최종 머지 게이트가 아니다' "$ROOT_DIR/AGENTS.md" \
   && grep -q '권위 있는 머지 판정' "$ROOT_DIR/AGENTS.md" \
+  && grep -q 'review_evidence' "$ROOT_DIR/AGENTS.md" \
+  && grep -q '#197' "$ROOT_DIR/AGENTS.md" \
+  && grep -q 'byte-identical' "$ROOT_DIR/AGENTS.md" \
   && grep -q 'run_id' "$ROOT_DIR/AGENTS.md" \
   && grep -q 'work_dir' "$ROOT_DIR/AGENTS.md" \
-  && ! grep -q 'scripts/request-astra-review.sh merge' "$ROOT_DIR/AGENTS.md"; then
-  record_pass "AGENTS distinguishes verify precheck from authoritative gira ticket finish --expect-head with --dry-run preflight and no script merge"
+  && ! grep -q 'scripts/request-astra-review.sh merge' "$ROOT_DIR/AGENTS.md" \
+  && ! grep -q 'MARKER = ' "$SCRIPT" \
+  && ! grep -q 'REQUIRED_KEYS' "$SCRIPT" \
+  && ! grep -q 'fetch_base_config' "$SCRIPT"; then
+  record_pass "AGENTS distinguishes thin verify precheck from authoritative Gira and #197 CI verifier"
 else
-  record_fail "AGENTS finish workflow documentation missing required gira finish preflight/precheck contract"
+  record_fail "AGENTS finish workflow documentation missing required thin-adapter or Gira-finish contract"
 fi
 
 # =====================================================================

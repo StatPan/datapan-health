@@ -34,23 +34,19 @@ done
 #       completed -> STATE=RESULT_RECEIVED (explicitly NOT approval)
 #       running   -> STATE=IN_REVIEW
 #       missing/failed -> STATE=UNOBSERVABLE (exit 1)
-#   - verify: validate GitHub PR reviews (COMMENTED) containing `<!-- gira:independent-review/v1 -->`
-#     against immutable base-commit policy `config/independent-review-gate.v1.json` and remote PR
-#     head/base. Gira `docs/finish-review-policy.md` is the sole receipt contract; Health adds no
-#     mandatory nonstandard receipt fields and reads remote `gh api` state directly (no fixture or
-#     file bypass). Receipt JSON strictly uses only the Gira v1 fields, requires inspectable https
-#     evidence_refs and non-empty limitations, and keeps per-criterion observation QA evidence as a
-#     separate repository QA requirement linked from evidence_refs.
+#   - verify: thin local adapter to authoritative actual `gira ticket finish <ticket>
+#     --dry-run --json` (ticket resolved from the PR closing issue reference). Runs from an
+#     isolated empty directory, fails closed on exact ticket/repo/PR/head/base binding against
+#     the remote PR and caller flags, and maps only Gira's `.review_evidence` status/blocker.
+#     It does not inspect other result sections, does not parse policy or receipts, and is not
+#     a second validator. Gira `docs/finish-review-policy.md` is the sole receipt contract;
+#     CI receipt verification belongs to the Data-owned byte-identical Python verifier to be
+#     imported later under #197. No fixture or file bypass; remote `gh` observations only.
 #     Failure reasons preserve Gira's exact names: review_required_but_absent,
-#     review_policy_stale_base, review_policy_invalid, and
-#     review_policy_not_configured; blocker findings map to recorded_review_blocked.
-#     Second line of defense alongside gira's engine-level base-tip check: rejects any PR where
-#     `pr.base.sha != live git/ref/heads/<base_ref>` unconditionally (`review_policy_stale_base`).
-#     Independence model:
-#       - Separation is tracked by agent/process execution unit (`reviewer.id`/`run_ref` distinct
-#         from `implementer.id`/`run_ref`), NOT by separate GitHub accounts.
-#       - `allowed_recorders` is a hygiene check, not proof of independence.
-#     exit 0 = STATE=APPROVED ...
+#     review_policy_stale_base, review_policy_invalid, review_policy_not_configured,
+#     recorded_review_invalid, recorded_review_stale, and related blockers; blocker findings
+#     map to recorded_review_blocked / review_changes_requested (exit 3).
+#     exit 0 = STATE=APPROVED ... (review_evidence accepted by Gira)
 #     exit 1 = STATE=UNOBSERVABLE reason=...
 #     exit 2 = usage error
 #     exit 3 = STATE=CHANGES_REQUIRED reason=...
@@ -60,16 +56,22 @@ done
 #   with `--apply`.
 
 TMP_FILES=()
+TMP_DIRS=()
 TMP_LAST=""
+TMP_LAST_DIR=""
 cleanup() {
-  local f
+  local f d
   for f in "${TMP_FILES[@]-}"; do
     if [ -n "$f" ]; then
-      rm -f -- "$f"
+      rm -f -- "${f:?}"
+    fi
+  done
+  for d in "${TMP_DIRS[@]-}"; do
+    if [ -n "$d" ]; then
+      rmdir -- "${d:?}"
     fi
   done
 }
-trap cleanup EXIT
 
 make_tmp() {
   local f
@@ -77,6 +79,14 @@ make_tmp() {
   TMP_FILES+=("$f")
   TMP_LAST="$f"
 }
+
+make_tmp_dir() {
+  local d
+  d="$(mktemp -d)"
+  TMP_DIRS+=("$d")
+  TMP_LAST_DIR="$d"
+}
+trap cleanup EXIT
 
 usage() {
   cat <<'EOF' >&2
@@ -130,8 +140,15 @@ trim_ws() {
 }
 
 detect_repo() {
-  local url
-  url="$(git remote get-url origin 2>/dev/null || true)"
+  local url url_rc
+  set +e
+  url="$(git remote get-url origin 2>/dev/null)"
+  url_rc=$?
+  set -e
+  if [ "$url_rc" -ne 0 ]; then
+    echo "error: could not inspect Git origin remote metadata" >&2
+    return 1
+  fi
   if [ -z "$url" ]; then
     printf 'StatPan/datapan-health'
     return 0
@@ -181,20 +198,24 @@ resolve_physical_dir() {
 ISOLATED_WORKDIR=""
 validate_isolated_workdir() {
   local raw="$1"
-  local work_real orig_top orig_real orig_common work_common
+  local work_real orig_real orig_common work_common
   if ! work_real="$(resolve_physical_dir "$raw")"; then
     echo "error: --workdir must be an existing directory" >&2
     usage
   fi
-  orig_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  if [ -n "$orig_top" ]; then
-    orig_real="$(resolve_physical_dir "$orig_top" || true)"
-  else
-    orig_real="$(pwd -P)"
+
+  local orig_top_raw orig_top_rc
+  set +e
+  orig_top_raw="$(git rev-parse --show-toplevel 2>/dev/null)"
+  orig_top_rc=$?
+  set -e
+  if [ "$orig_top_rc" -ne 0 ] || [ -z "$orig_top_raw" ]; then
+    echo "error: could not inspect original worktree Git metadata (git rev-parse --show-toplevel failed)" >&2
+    exit 1
   fi
-  if [ -z "$orig_real" ]; then
-    echo "error: could not resolve the original worktree" >&2
-    usage
+  if ! orig_real="$(resolve_physical_dir "$orig_top_raw")"; then
+    echo "error: could not resolve the original worktree Git metadata" >&2
+    exit 1
   fi
   if [ "$work_real" = "$orig_real" ]; then
     echo "error: --workdir must be an isolated copy outside the original worktree" >&2
@@ -216,27 +237,53 @@ validate_isolated_workdir() {
     echo "error: --workdir must be a full git clone root, not an export or subdirectory" >&2
     usage
   fi
-  local work_top
-  work_top="$(git -C "$work_real" rev-parse --show-toplevel 2>/dev/null || true)"
-  if [ -z "$work_top" ]; then
-    echo "error: --workdir must be a git clone root" >&2
-    usage
+
+  local work_top work_top_raw work_top_rc
+  set +e
+  work_top_raw="$(git -C "$work_real" rev-parse --show-toplevel 2>/dev/null)"
+  work_top_rc=$?
+  set -e
+  if [ "$work_top_rc" -ne 0 ] || [ -z "$work_top_raw" ]; then
+    echo "error: could not inspect clone root Git metadata (git rev-parse --show-toplevel failed)" >&2
+    exit 1
   fi
-  work_top="$(resolve_physical_dir "$work_top" || printf '%s' "$work_top")"
+  if ! work_top="$(resolve_physical_dir "$work_top_raw")"; then
+    echo "error: could not resolve clone root Git metadata" >&2
+    exit 1
+  fi
   if [ "$work_top" != "$work_real" ]; then
     echo "error: --workdir must be the git clone root, not a subdirectory" >&2
     usage
   fi
-  orig_common="$(git -C "$orig_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  work_common="$(git -C "$work_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  if [ -n "$orig_common" ] && [ -n "$work_common" ]; then
-    orig_common="$(resolve_physical_dir "$orig_common" || printf '%s' "$orig_common")"
-    work_common="$(resolve_physical_dir "$work_common" || printf '%s' "$work_common")"
-    if [ "$orig_common" = "$work_common" ]; then
-      echo "error: --workdir must be a full clone, not a linked worktree sharing the original Git metadata" >&2
-      usage
-    fi
+
+  local orig_common_raw work_common_raw orig_common_rc work_common_rc
+  set +e
+  orig_common_raw="$(git -C "$orig_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  orig_common_rc=$?
+  work_common_raw="$(git -C "$work_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  work_common_rc=$?
+  set -e
+  if [ "$orig_common_rc" -ne 0 ] || [ -z "$orig_common_raw" ]; then
+    echo "error: could not inspect original worktree Git common metadata (git rev-parse --git-common-dir failed)" >&2
+    exit 1
   fi
+  if [ "$work_common_rc" -ne 0 ] || [ -z "$work_common_raw" ]; then
+    echo "error: could not inspect clone Git common metadata (git rev-parse --git-common-dir failed)" >&2
+    exit 1
+  fi
+  if ! orig_common="$(resolve_physical_dir "$orig_common_raw")"; then
+    echo "error: could not resolve original worktree Git common metadata" >&2
+    exit 1
+  fi
+  if ! work_common="$(resolve_physical_dir "$work_common_raw")"; then
+    echo "error: could not resolve clone Git common metadata" >&2
+    exit 1
+  fi
+  if [ "$orig_common" = "$work_common" ]; then
+    echo "error: --workdir must be a full clone, not a linked worktree sharing the original Git metadata" >&2
+    usage
+  fi
+
   local status_out status_rc
   set +e
   status_out="$(git -C "$work_real" status --porcelain --untracked-files=all 2>/dev/null)"
@@ -417,10 +464,28 @@ cmd_request() {
     repo="$(detect_repo)"
   fi
   if [ "$used_pr_flag" -eq 0 ] && [ "$used_positional" -eq 0 ]; then
-    pr_or_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    local branch_raw branch_rc
+    set +e
+    branch_raw="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+    branch_rc=$?
+    set -e
+    if [ "$branch_rc" -ne 0 ] || [ -z "$branch_raw" ]; then
+      echo "error: could not inspect current git branch metadata" >&2
+      exit 1
+    fi
+    pr_or_branch="$branch_raw"
   fi
   if [ -z "$head_sha" ] && [ "$dry_run" -eq 1 ]; then
-    head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+    local head_raw head_rc
+    set +e
+    head_raw="$(git rev-parse HEAD 2>/dev/null)"
+    head_rc=$?
+    set -e
+    if [ "$head_rc" -ne 0 ] || [ -z "$head_raw" ]; then
+      echo "error: could not inspect current git HEAD metadata" >&2
+      exit 1
+    fi
+    head_sha="$head_raw"
   fi
 
   local scope_clean acceptance_clean
@@ -758,85 +823,49 @@ PY
   exit "$rc"
 }
 
-fetch_base_config() {
-  local repo="$1"
-  local base_sha="$2"
-  local out_file="$3"
-  local config_path
-  for config_path in .gira/config.yaml .gira/config.toml; do
-    make_tmp
-    local api_tmp="$TMP_LAST"
-    make_tmp
-    local err_tmp="$TMP_LAST"
-    if gh api "repos/${repo}/contents/${config_path}" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>"$err_tmp"; then
-      if python3 - "$repo" "$config_path" "$api_tmp" "$out_file" <<'PY'
-import base64, json, sys
-repo, expected_path, api_path, out_path = sys.argv[1:5]
+resolve_review_ticket() {
+  local pr_tmp="$1"
+  local repo="$2"
+  local pr_num="$3"
+  python3 - "$pr_tmp" "$repo" "$pr_num" <<'PY'
+import json, re, sys
+
+pr_path, repo, pr_num_raw = sys.argv[1:4]
+pr_num = int(pr_num_raw)
 try:
-    with open(api_path, "r", encoding="utf-8") as f:
-        meta = json.load(f)
+    with open(pr_path, "r", encoding="utf-8") as f:
+        pr = json.load(f)
 except Exception:
     sys.exit(1)
-if not isinstance(meta, dict):
+if not isinstance(pr, dict):
     sys.exit(1)
-if meta.get("type") != "file" or meta.get("path") != expected_path or meta.get("encoding") != "base64":
-    sys.exit(1)
-content_b64 = meta.get("content")
-if not isinstance(content_b64, str) or not content_b64.strip():
-    sys.exit(1)
-try:
-    raw = base64.b64decode("".join(content_b64.split())).decode("utf-8")
-except Exception:
-    sys.exit(1)
-with open(out_path, "w", encoding="utf-8") as f:
-    f.write(raw)
-PY
-      then
-        return 0
-      fi
-      return 1
-    fi
-    if ! grep -Eiq 'http 404|404 not found|status: 404' "$err_tmp"; then
-      return 1
-    fi
-  done
-  return 2
-}
 
-fetch_base_policy() {
-  local repo="$1"
-  local base_sha="$2"
-  local out_file="$3"
-  local policy_path="config/independent-review-gate.v1.json"
-  make_tmp
-  local api_tmp="$TMP_LAST"
+def allowed_issue(number):
+    return number > 0 and number != pr_num
 
-  # Read strictly from immutable base_sha; PR candidate and local checkout are never trusted.
-  if ! gh api "repos/${repo}/contents/${policy_path}" --method GET -f "ref=${base_sha}" >"$api_tmp" 2>/dev/null; then
-    return 1
-  fi
-  python3 - "$repo" "$policy_path" "$api_tmp" "$out_file" <<'PY'
-import base64, json, sys
+body = pr.get("body") if type(pr.get("body")) is str else ""
+closing = re.compile(
+    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*"
+    r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?(?:#|\s+)([1-9][0-9]*)\b"
+)
+for match in closing.finditer(body):
+    ref_repo = match.group(1)
+    if ref_repo and ref_repo.lower() != repo.lower():
+        continue
+    number = int(match.group(2))
+    if allowed_issue(number):
+        print(number)
+        sys.exit(0)
 
-repo, expected_path, api_path, out_path = sys.argv[1:5]
-with open(api_path, "r", encoding="utf-8") as f:
-    meta = json.load(f)
-if not isinstance(meta, dict):
-    sys.exit(1)
-if meta.get("type") != "file" or meta.get("path") != expected_path or meta.get("encoding") != "base64":
-    sys.exit(1)
-content_b64 = meta.get("content")
-if not isinstance(content_b64, str) or not content_b64.strip():
-    sys.exit(1)
-raw = base64.b64decode("".join(content_b64.split())).decode("utf-8")
-cfg = json.loads(raw)
-if not isinstance(cfg, dict):
-    sys.exit(1)
-bound = cfg.get("repo") or cfg.get("repository")
-if isinstance(bound, str) and bound.strip() and bound.strip().lower() != repo.lower():
-    sys.exit(1)
-with open(out_path, "w", encoding="utf-8") as f:
-    f.write(raw)
+head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+head_ref = head.get("ref") if type(head.get("ref")) is str else ""
+branch_match = re.fullmatch(r"issue-([1-9][0-9]*)(?:-[A-Za-z0-9._-]+)?", head_ref.strip(), re.I)
+if branch_match:
+    number = int(branch_match.group(1))
+    if allowed_issue(number):
+        print(number)
+        sys.exit(0)
+sys.exit(1)
 PY
 }
 
@@ -935,17 +964,14 @@ cmd_verify() {
     caller_base_ref="$base_ref"
   fi
 
-  make_tmp
-  local reviews_tmp="$TMP_LAST"
-  make_tmp
-  local policy_tmp="$TMP_LAST"
-  make_tmp
-  local config_tmp="$TMP_LAST"
-
   local target_head="" target_base_sha="" target_base_ref=""
 
   if ! command -v gh >/dev/null 2>&1; then
     echo "STATE=UNOBSERVABLE reason=gh_missing"
+    exit 1
+  fi
+  if ! command -v gira >/dev/null 2>&1; then
+    echo "STATE=UNOBSERVABLE reason=gira_missing"
     exit 1
   fi
 
@@ -995,466 +1021,140 @@ PY
     exit 1
   fi
 
-  # Layer A stale-base guard: reject stale PR base SHAs before evaluating policy.
-  local live_base_tip=""
-  if ! live_base_tip="$(gh api "repos/${repo}/git/ref/heads/${target_base_ref}" --jq '.object.sha' 2>/dev/null)"; then
-    echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
-    exit 1
-  fi
-  live_base_tip="$(printf '%s' "$live_base_tip" | tr -d '\r\n ' | tr '[:upper:]' '[:lower:]')"
-  if ! is_hex40 "$live_base_tip"; then
-    echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
-    exit 1
-  fi
-  if [ "$live_base_tip" != "$target_base_sha" ]; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_stale_base"
-    exit 1
-  fi
-
-  set +e
-  fetch_base_config "$repo" "$target_base_sha" "$config_tmp"
-  config_fetch_rc=$?
-  set -e
-  if [ "$config_fetch_rc" -eq 2 ]; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
-    exit 1
-  elif [ "$config_fetch_rc" -ne 0 ]; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
-    exit 1
-  fi
-  set +e
-  python3 - "$repo" "$config_tmp" <<'PY'
-import re, sys
-repo, path = sys.argv[1:3]
+  local gira_ticket=""
+  if ! gira_ticket="$(resolve_review_ticket "$pr_tmp" "$repo" "$pr_num")" || [ -z "$gira_ticket" ]; then
+    make_tmp
+    local closing_tmp="$TMP_LAST"
+    if gh pr view "$pr_num" --repo "$repo" --json closingIssuesReferences >"$closing_tmp" 2>/dev/null; then
+      if ! gira_ticket="$(python3 - "$closing_tmp" "$pr_num" <<'PY'
+import json, sys
+path, pr_num_raw = sys.argv[1:3]
+pr_num = int(pr_num_raw)
 try:
-    raw = open(path, "r", encoding="utf-8").read()
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
 except Exception:
     sys.exit(1)
-repo_match = re.search(r"(?m)^\s*repo\s*[:=]\s*[\"']?([^\"'\s#]+)", raw)
-if repo_match and repo_match.group(1).strip().lower() != repo.lower():
+refs = data.get("closingIssuesReferences") if isinstance(data, dict) else None
+if not isinstance(refs, list):
     sys.exit(1)
-policy_match = re.search(r"(?m)^\s*finish_review_policy\s*[:=]\s*[\"']?([^\"'\s#]*)", raw)
-if not policy_match or not policy_match.group(1).strip():
-    sys.exit(2)
-if policy_match.group(1).strip().lower() != "required_or_recorded_independent":
-    sys.exit(1)
+for ref in refs:
+    if not isinstance(ref, dict):
+        sys.exit(1)
+    number = ref.get("number")
+    if type(number) is not int or number <= 0 or number == pr_num:
+        continue
+    print(number)
+    sys.exit(0)
+sys.exit(1)
 PY
-  config_parse_rc=$?
-  set -e
-  if [ "$config_parse_rc" -eq 2 ]; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
-    exit 1
-  elif [ "$config_parse_rc" -ne 0 ]; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
-    exit 1
+)"; then
+        gira_ticket=""
+      fi
+    fi
   fi
-  if ! fetch_base_policy "$repo" "$target_base_sha" "$policy_tmp"; then
-    echo "STATE=UNOBSERVABLE reason=review_policy_invalid"
+  if ! is_valid_positive_int "$gira_ticket"; then
+    echo "STATE=UNOBSERVABLE reason=review_evidence_unavailable"
     exit 1
   fi
 
-  if ! gh api --paginate --slurp "repos/${repo}/pulls/${pr_num}/reviews" >"$reviews_tmp" 2>/dev/null; then
+  # Local verify is a thin adapter to the authoritative real Gira dry-run.
+  # Run from an empty directory so local checkout config can never influence it.
+  make_tmp
+  local gira_out_tmp="$TMP_LAST"
+  make_tmp_dir
+  local gira_cwd="$TMP_LAST_DIR"
+  local gira_rc=0
+  set +e
+  (cd "$gira_cwd" && gira ticket finish "$gira_ticket" --repo "$repo" --expect-head "$target_head" --dry-run --json >"$gira_out_tmp" 2>/dev/null)
+  gira_rc=$?
+  set -e
+  if [ "$gira_rc" -ne 0 ]; then
     echo "STATE=UNOBSERVABLE reason=review_evidence_unavailable"
     exit 1
   fi
 
   local result rc
   set +e
-  result="$(python3 - "$repo" "$pr_num" "$target_head" "$target_base_sha" "$target_base_ref" "$policy_tmp" "$reviews_tmp" <<'PY'
-import datetime, json, re, sys, urllib.parse
+  result="$(python3 - "$repo" "$pr_num" "$gira_ticket" "$target_head" "$target_base_sha" "$gira_out_tmp" <<'PY'
+import json, re, sys
 
-MARKER = "<!-- gira:independent-review/v1 -->"
-SCHEMA_VERSION = "gira-independent-review/v1"
+repo, pr_num_raw, ticket_raw, target_head, target_base_sha, result_path = sys.argv[1:7]
+pr_num = int(pr_num_raw)
+ticket = int(ticket_raw)
+target_head = target_head.strip().lower()
+target_base_sha = target_base_sha.strip().lower()
 HEX40 = re.compile(r"^[0-9a-fA-F]{40}$")
-GH_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$")
+SAFE_VALUE = re.compile(r"^[A-Za-z0-9._:@/-]+$")
+SAFE_BLOCKER = re.compile(r"^[a-z][a-z0-9_]*$")
+CHANGES_REQUIRED_BLOCKERS = {"recorded_review_blocked", "review_changes_requested"}
+# Health requires recorded independent evidence, even if finish permits another route.
 
-REQUIRED_KEYS = {
-    "schema_version",
-    "repository",
-    "pull_request",
-    "head_sha",
-    "base_ref",
-    "base_sha",
-    "verdict",
-    "reviewer",
-    "implementer",
-    "recorder",
-    "independent",
-    "evidence_refs",
-    "findings",
-    "limitations",
-}
-OPTIONAL_KEYS = {"supersedes_review_ids"}
-ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
-IDENTITY_KEYS = {"id", "kind", "run_ref"}
-FINDING_REQUIRED_KEYS = {"id", "severity", "status", "summary"}
-FINDING_ALLOWED_KEYS = FINDING_REQUIRED_KEYS | {"evidence_refs"}
-ACCEPTANCE_REQUIRED_KEYS = {"criterion", "command_or_input", "observed_output", "met", "environment"}
-ACCEPTANCE_ALLOWED_KEYS = ACCEPTANCE_REQUIRED_KEYS | {"substitute_scope"}
-FALSIFICATION_KEYS = {"expected_if_wrong", "observed"}
-
-repo, pr_num_str, target_head, target_base_sha, target_base_ref, policy_path, reviews_path = sys.argv[1:8]
-pr_num = int(pr_num_str)
-target_head = target_head.lower()
-target_base_sha = target_base_sha.lower()
 
 def fail(state, reason, code):
     print(f"STATE={state} reason={reason}")
     sys.exit(code)
 
-def is_hex40(val):
-    return type(val) is str and bool(HEX40.fullmatch(val))
 
-def parse_rfc3339(val):
-    if type(val) is not str:
-        return None
-    s = val.strip()
-    if not s:
-        return None
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        dt = datetime.datetime.fromisoformat(s)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return None
-    return dt.astimezone(datetime.timezone.utc)
-
-def valid_evidence_refs(refs):
-    if type(refs) is not list or len(refs) == 0:
-        return False
-    for ref in refs:
-        if type(ref) is not str or not ref.strip():
-            return False
-        parsed = urllib.parse.urlparse(ref.strip())
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
-            return False
-    return True
-
-def non_empty_strings(vals):
-    if type(vals) is not list or len(vals) == 0:
-        return False
-    return all(type(v) is str and bool(v.strip()) for v in vals)
-
-def reject_duplicate_pairs(pairs):
-    obj = {}
-    seen = set()
-    for key, value in pairs:
-        if type(key) is not str:
-            raise ValueError("non-string JSON key")
-        if any(ord(ch) > 127 for ch in key):
-            raise ValueError("non-ASCII JSON key")
-        folded = key.lower()
-        if folded in seen:
-            raise ValueError("duplicate JSON key")
-        seen.add(folded)
-        obj[key] = value
-    return obj
-
-def load_json_strict(text):
-    stripped = text.strip()
-    if not stripped:
-        raise ValueError("empty JSON")
-    decoder = json.JSONDecoder(object_pairs_hook=reject_duplicate_pairs)
-    obj, end = decoder.raw_decode(stripped)
-    if stripped[end:].strip() != "":
-        raise ValueError("trailing JSON")
-    return obj
-
-# Load and validate policy (JSON from config/independent-review-gate.v1.json)
 try:
-    with open(policy_path, "r", encoding="utf-8") as f:
-        policy_cfg = load_json_strict(f.read())
-except Exception:
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-
-if not isinstance(policy_cfg, dict):
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-
-bound_repo = policy_cfg.get("repo") or policy_cfg.get("repository")
-if isinstance(bound_repo, str) and bound_repo.strip() and bound_repo.strip().lower() != repo.lower():
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-
-schema_v = policy_cfg.get("schema_version")
-policy_val = policy_cfg.get("policy")
-if type(schema_v) is not str or schema_v.strip() != "independent-review-gate/v1":
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-if type(policy_val) is not str or policy_val.strip().lower() != "required_or_recorded_independent":
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-
-rec_cfg = policy_cfg.get("recorded_review") if isinstance(policy_cfg.get("recorded_review"), dict) else policy_cfg
-allowed_recorders_raw = rec_cfg.get("allowed_recorders")
-allowed_branches_raw = rec_cfg.get("allowed_base_branches")
-if not non_empty_strings(allowed_recorders_raw) or not non_empty_strings(allowed_branches_raw):
-    fail("UNOBSERVABLE", "review_policy_invalid", 1)
-
-allowed_recorders = set()
-for r in allowed_recorders_raw:
-    login = r.strip()
-    if not GH_LOGIN.fullmatch(login):
-        fail("UNOBSERVABLE", "review_policy_invalid", 1)
-    allowed_recorders.add(login.lower())
-
-allowed_branches = {b.strip() for b in allowed_branches_raw}
-if target_base_ref.strip() not in allowed_branches:
-    fail("UNOBSERVABLE", "review_required_but_absent", 1)
-
-# Load and flatten paginated PR reviews
-try:
-    with open(reviews_path, "r", encoding="utf-8") as f:
-        raw_reviews = json.loads(f.read())
+    with open(result_path, "r", encoding="utf-8") as f:
+        gira = json.load(f)
 except Exception:
     fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
 
-reviews = []
-if type(raw_reviews) is list:
-    if len(raw_reviews) > 0 and all(type(elem) is list for elem in raw_reviews):
-        for page in raw_reviews:
-            reviews.extend(page)
-    else:
-        reviews = raw_reviews
-else:
+if not isinstance(gira, dict) or gira.get("dry_run") is not True:
     fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
 
-# Validate IDs & submitted_at on relevant reviews and sort stably
-ordered = []
-seen_ids = set()
-for idx, rev in enumerate(reviews):
-    if not isinstance(rev, dict):
+gira_repo = gira.get("repo")
+if type(gira_repo) is not str or gira_repo.strip().lower() != repo.strip().lower():
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+if type(gira.get("issue")) is not int or gira.get("issue") != ticket:
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+if type(gira.get("pr_number")) is not int or gira.get("pr_number") != pr_num:
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+
+evidence = gira.get("review_evidence")
+if not isinstance(evidence, dict):
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+
+head = evidence.get("head_sha")
+if type(head) is not str or not HEX40.fullmatch(head.strip()):
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+if head.strip().lower() != target_head:
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+
+base = evidence.get("base_sha")
+if type(base) is not str or not HEX40.fullmatch(base.strip()):
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+if base.strip().lower() != target_base_sha:
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+
+blocker_raw = evidence.get("blocker")
+blocker = "" if blocker_raw is None else blocker_raw
+if type(blocker) is not str or (blocker and not SAFE_BLOCKER.fullmatch(blocker)):
+    fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
+
+status = evidence.get("status")
+
+if blocker:
+    if blocker in CHANGES_REQUIRED_BLOCKERS:
+        fail("CHANGES_REQUIRED", blocker, 3)
+    fail("UNOBSERVABLE", blocker, 1)
+
+if status == "independent_recorded" and evidence.get("base_tip_sha") == target_base_sha:
+    review_id = evidence.get("review_id")
+    recorder = evidence.get("recorder")
+    reviewer_id = evidence.get("reviewer_id")
+    if type(review_id) is not int or review_id <= 0:
         fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
-    state = (rev.get("state") or "").strip().upper() if type(rev.get("state")) is str else ""
-    body = rev.get("body") if type(rev.get("body")) is str else ""
-    relevant = state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") or body.strip().startswith(MARKER)
-    if not relevant:
-        ordered.append((False, None, 0, idx, rev))
-        continue
-    rev_id = rev.get("id")
-    if type(rev_id) is not int or rev_id <= 0 or rev_id in seen_ids:
+    if type(recorder) is not str or not recorder.strip() or not SAFE_VALUE.fullmatch(recorder.strip()):
         fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
-    seen_ids.add(rev_id)
-    submitted_at = parse_rfc3339(rev.get("submitted_at"))
-    if submitted_at is None:
+    if type(reviewer_id) is not str or not reviewer_id.strip() or not SAFE_VALUE.fullmatch(reviewer_id.strip()):
         fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
-    ordered.append((True, submitted_at, rev_id, idx, rev))
-
-ordered.sort(key=lambda t: (0 if t[0] else 1, t[1] or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), t[2], t[3]))
-sorted_reviews = [t[4] for t in ordered]
-
-# Check active CHANGES_REQUESTED reviews (latest state per lowercase login)
-latest_state_by_login = {}
-for rev in sorted_reviews:
-    state = (rev.get("state") or "").strip().upper() if type(rev.get("state")) is str else ""
-    if state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-        continue
-    user = rev.get("user")
-    login = user.get("login", "").strip().lower() if isinstance(user, dict) and type(user.get("login")) is str else ""
-    if not login:
-        if state == "CHANGES_REQUESTED":
-            fail("CHANGES_REQUIRED", "review_changes_requested", 3)
-        continue
-    latest_state_by_login[login] = state
-
-for st in latest_state_by_login.values():
-    if st == "CHANGES_REQUESTED":
-        fail("CHANGES_REQUIRED", "review_changes_requested", 3)
-
-def decode_receipt(body):
-    trimmed = body.strip()
-    if not trimmed.startswith(MARKER):
-        return None, False, None
-    raw_json = trimmed[len(MARKER):].strip()
-    if not raw_json:
-        return None, True, "empty_receipt"
-    try:
-        obj = load_json_strict(raw_json)
-    except Exception:
-        return None, True, "invalid_json"
-    if type(obj) is not dict:
-        return None, True, "not_object"
-    keys = set(obj.keys())
-    if not REQUIRED_KEYS.issubset(keys) or not keys.issubset(ALLOWED_KEYS):
-        return None, True, "invalid_keys"
-    return obj, True, None
-
-def validate_identity(ident):
-    if type(ident) is not dict or set(ident.keys()) != IDENTITY_KEYS:
-        return False
-    if type(ident["id"]) is not str or not ident["id"].strip():
-        return False
-    if ident["kind"] not in ("human", "ai"):
-        return False
-    if type(ident["run_ref"]) is not str or not ident["run_ref"].strip():
-        return False
-    return True
-
-def validate_receipt_history(receipt, recorder_login):
-    if receipt["schema_version"] != SCHEMA_VERSION:
-        return "unsupported_schema"
-    if type(receipt["repository"]) is not str or receipt["repository"].strip().lower() != repo.lower():
-        return "repo_mismatch"
-    if type(receipt["pull_request"]) is not int or receipt["pull_request"] != pr_num:
-        return "pr_mismatch"
-    if not is_hex40(receipt["head_sha"].strip() if type(receipt["head_sha"]) is str else None):
-        return "invalid_head_sha"
-    if not is_hex40(receipt["base_sha"].strip() if type(receipt["base_sha"]) is str else None):
-        return "invalid_base_sha"
-    if type(receipt["base_ref"]) is not str or not receipt["base_ref"].strip():
-        return "invalid_base_ref"
-    if type(receipt["recorder"]) is not str or receipt["recorder"].strip().lower() != recorder_login.lower():
-        return "recorder_mismatch"
-    if recorder_login.lower() not in allowed_recorders:
-        return "recorder_untrusted"
-    if type(receipt["independent"]) is not bool or receipt["independent"] is not True:
-        return "not_independent"
-    if not validate_identity(receipt["reviewer"]) or not validate_identity(receipt["implementer"]):
-        return "invalid_identity"
-    if receipt["reviewer"]["id"].strip().lower() == receipt["implementer"]["id"].strip().lower():
-        return "same_actor_id"
-    if receipt["reviewer"]["run_ref"].strip().lower() == receipt["implementer"]["run_ref"].strip().lower():
-        return "same_run_ref"
-    if receipt["verdict"] not in ("GO", "BLOCKED"):
-        return "invalid_verdict"
-    if not valid_evidence_refs(receipt["evidence_refs"]):
-        return "invalid_evidence_refs"
-    if not non_empty_strings(receipt["limitations"]):
-        return "invalid_limitations"
-    findings = receipt["findings"]
-    if type(findings) is not list:
-        return "invalid_findings"
-    seen_fids = set()
-    has_open_blocking = False
-    for f in findings:
-        if type(f) is not dict:
-            return "invalid_finding"
-        fkeys = set(f.keys())
-        if not FINDING_REQUIRED_KEYS.issubset(fkeys) or not fkeys.issubset(FINDING_ALLOWED_KEYS):
-            return "invalid_finding_keys"
-        if type(f["id"]) is not str or not f["id"].strip():
-            return "invalid_finding_id"
-        fid = f["id"].strip()
-        if fid in seen_fids:
-            return "duplicate_finding_id"
-        seen_fids.add(fid)
-        if type(f["summary"]) is not str or not f["summary"].strip():
-            return "invalid_finding_summary"
-        if f["severity"] not in ("blocking", "non_blocking"):
-            return "invalid_finding_severity"
-        if f["status"] not in ("open", "resolved"):
-            return "invalid_finding_status"
-        if f["status"] == "resolved":
-            if not valid_evidence_refs(f.get("evidence_refs")):
-                return "resolved_missing_evidence"
-        if f["severity"] == "blocking" and f["status"] == "open":
-            has_open_blocking = True
-    if receipt["verdict"] == "GO" and has_open_blocking:
-        return "go_with_open_blocking"
-    if receipt["verdict"] == "BLOCKED" and not has_open_blocking:
-        return "blocked_without_open_finding"
-    if "supersedes_review_ids" in receipt and receipt["supersedes_review_ids"] is not None:
-        sup = receipt["supersedes_review_ids"]
-        if type(sup) is not list:
-            return "invalid_supersedes"
-        seen_sup = set()
-        for sid in sup:
-            if type(sid) is not int or sid <= 0 or sid in seen_sup:
-                return "invalid_supersedes_id"
-            seen_sup.add(sid)
-    return None
-
-unresolved_malformed = {}
-unresolved_findings = set()
-latest = None
-stale = False
-
-for rev in sorted_reviews:
-    body = rev.get("body") if type(rev.get("body")) is str else ""
-    receipt, marked, decode_err = decode_receipt(body)
-    if not marked:
-        continue
-    user = rev.get("user")
-    login = user.get("login", "").strip() if isinstance(user, dict) and type(user.get("login")) is str else ""
-    login_key = login.lower()
-    if login_key not in allowed_recorders:
-        continue
-    rev_id = rev.get("id")
-    if type(rev_id) is not int or rev_id <= 0:
-        unresolved_malformed[0] = login_key
-        latest = ("UNOBSERVABLE", "recorded_review_invalid", None)
-        continue
-    state = (rev.get("state") or "").strip().upper() if type(rev.get("state")) is str else ""
-    commit_id = (rev.get("commit_id") or "").strip().lower() if type(rev.get("commit_id")) is str else ""
-    hist_err = validate_receipt_history(receipt, login) if decode_err is None else decode_err
-    if state != "COMMENTED" or hist_err is not None or commit_id != receipt["head_sha"].strip().lower():
-        unresolved_malformed[rev_id] = login_key
-        latest = ("UNOBSERVABLE", "recorded_review_invalid", None)
-        continue
-
-    current = (
-        receipt["head_sha"].strip().lower() == target_head
-        and receipt["base_sha"].strip().lower() == target_base_sha
-        and receipt["base_ref"].strip() == target_base_ref.strip()
-    )
-    if not current:
-        stale = True
-
-    staged_malformed = dict(unresolved_malformed)
-    staged_findings = set(unresolved_findings)
-
-    sup_ids = receipt.get("supersedes_review_ids") or []
-    invalid_op = False
-    for sid in sup_ids:
-        owner = staged_malformed.get(sid)
-        if owner is None or owner != login_key:
-            invalid_op = True
-            break
-    if invalid_op:
-        unresolved_malformed[rev_id] = login_key
-        latest = ("UNOBSERVABLE", "recorded_review_invalid", None)
-        continue
-    for sid in sup_ids:
-        staged_malformed.pop(sid, None)
-
-    reviewer_id_key = receipt["reviewer"]["id"].strip().lower()
-    for f in receipt["findings"]:
-        if f["severity"] != "blocking":
-            continue
-        fkey = (login_key, reviewer_id_key, f["id"].strip())
-        if f["status"] == "open":
-            staged_findings.add(fkey)
-        elif f["status"] == "resolved":
-            if fkey not in staged_findings:
-                unresolved_malformed[rev_id] = login_key
-                latest = ("UNOBSERVABLE", "recorded_review_invalid", None)
-                invalid_op = True
-                break
-            staged_findings.remove(fkey)
-    if invalid_op:
-        continue
-
-    unresolved_malformed = staged_malformed
-    unresolved_findings = staged_findings
-
-    if receipt["verdict"] == "BLOCKED":
-        if current:
-            latest = ("CHANGES_REQUIRED", "recorded_review_blocked", None)
-        continue
-    if current:
-        latest = ("APPROVED", None, (rev_id, login, receipt["reviewer"]["id"].strip()))
-
-if unresolved_malformed:
-    fail("UNOBSERVABLE", "recorded_review_invalid", 1)
-if unresolved_findings:
-    fail("CHANGES_REQUIRED", "recorded_review_blocked", 3)
-if latest is not None and latest[0] == "CHANGES_REQUIRED":
-    fail("CHANGES_REQUIRED", latest[1], 3)
-if latest is not None and latest[0] == "APPROVED":
-    rev_id, login, rid = latest[2]
-    print(f"STATE=APPROVED review_id={rev_id} recorder={login} reviewer_id={rid} head={target_head} base={target_base_sha}")
+    print(f"STATE=APPROVED review_id={review_id} recorder={recorder.strip()} reviewer_id={reviewer_id.strip()} head={target_head} base={target_base_sha}")
     sys.exit(0)
-if stale:
-    fail("UNOBSERVABLE", "recorded_review_stale", 1)
-fail("UNOBSERVABLE", "review_required_but_absent", 1)
+
+fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
 PY
 )"
   rc=$?
@@ -1462,7 +1162,6 @@ PY
   printf '%s\n' "$result"
   exit "$rc"
 }
-
 if [ $# -lt 1 ]; then
   usage
 fi
