@@ -73,8 +73,14 @@ func loadRegistryEnrichment(path string) (map[string]health.DatasetSpecEnrichmen
 	return out, nil
 }
 
-func loadTargetURLs(path string) map[string]string {
-	urls := map[string]string{}
+type targetMeta struct {
+	URL          string
+	Host         string
+	Organization string
+}
+
+func loadTargetURLs(path string) map[string]targetMeta {
+	urls := map[string]targetMeta{}
 	if strings.TrimSpace(path) == "" {
 		return urls
 	}
@@ -84,8 +90,10 @@ func loadTargetURLs(path string) map[string]string {
 	}
 	var doc struct {
 		Targets []struct {
-			DatasetID   string `json:"dataset_id"`
-			EndpointURL string `json:"endpoint_url"`
+			DatasetID    string `json:"dataset_id"`
+			EndpointURL  string `json:"endpoint_url"`
+			Host         string `json:"host"`
+			Organization string `json:"organization"`
 		} `json:"targets"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -93,10 +101,15 @@ func loadTargetURLs(path string) map[string]string {
 	}
 	for _, t := range doc.Targets {
 		id := strings.TrimSpace(t.DatasetID)
-		u := strings.TrimSpace(t.EndpointURL)
+		u := t.EndpointURL
 		if id != "" && u != "" {
-			urls[id] = u
-			urls["data_go_kr:"+id] = u
+			meta := targetMeta{
+				URL:          u,
+				Host:         strings.TrimSpace(strings.ToLower(t.Host)),
+				Organization: strings.TrimSpace(t.Organization),
+			}
+			urls[id] = meta
+			urls["data_go_kr:"+id] = meta
 		}
 	}
 	return urls
@@ -303,7 +316,7 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 	return out, nil
 }
 
-func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetURLs map[string]string, concurrency int, timeout time.Duration, httpCalls *atomic.Int64) {
+func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetURLs map[string]targetMeta, concurrency int, timeout time.Duration, httpCalls *atomic.Int64) {
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -331,27 +344,45 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 	var wg sync.WaitGroup
 
 	for _, fullID := range ids {
-		targetURL := targetURLs[fullID]
-		if targetURL == "" {
-			rawID := strings.TrimPrefix(fullID, "data_go_kr:")
-			targetURL = targetURLs[rawID]
+		meta, ok := targetURLs[fullID]
+		if !ok {
+			meta, ok = targetURLs[strings.TrimPrefix(fullID, "data_go_kr:")]
 		}
-		if targetURL == "" {
+		if !ok || meta.URL == "" {
 			continue
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(id, endpoint string) {
+		go func(id string, m targetMeta) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+			// Pre-check URL syntax, whitespace, scheme, host, and port BEFORE calling.
+			if reason, valid := health.ValidateEndpointURL(m.URL); !valid {
+				mu.Lock()
+				obs := liveness[id]
+				obs.Host = m.Host
+				obs.Organization = m.Organization
+				obs.ReprobeAttempted = true
+				obs.ReprobeClass = health.ReprobeClassURLDefect
+				obs.ReprobeError = reason
+				obs.ReprobeRaw = reason
+				liveness[id] = obs
+				liveness[strings.TrimPrefix(id, "data_go_kr:")] = obs
+				mu.Unlock()
+				return
+			}
+
+			req, err := http.NewRequest(http.MethodGet, m.URL, nil)
 			if err != nil {
 				mu.Lock()
 				obs := liveness[id]
+				obs.Host = m.Host
+				obs.Organization = m.Organization
 				obs.ReprobeAttempted = true
-				obs.ReprobeClass = health.ReprobeClassNoResponse
+				obs.ReprobeClass = health.ReprobeClassURLDefect
 				obs.ReprobeError = err.Error()
+				obs.ReprobeRaw = err.Error()
 				liveness[id] = obs
 				liveness[strings.TrimPrefix(id, "data_go_kr:")] = obs
 				mu.Unlock()
@@ -370,7 +401,7 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 				resp.Body.Close()
 				bodyStr = string(b)
 			}
-			cls := health.ClassifyReprobeResponse(statusCode, bodyStr, doErr, true)
+			cls := health.ClassifyReprobeResponse(statusCode, bodyStr, doErr)
 			errMsg := ""
 			if doErr != nil {
 				errMsg = doErr.Error()
@@ -382,6 +413,8 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 
 			mu.Lock()
 			obs := liveness[id]
+			obs.Host = m.Host
+			obs.Organization = m.Organization
 			obs.ReprobeAttempted = true
 			obs.ReprobeClass = cls
 			obs.ReprobeStatus = statusCode
@@ -390,7 +423,7 @@ func reprobeDegraded(liveness map[string]health.DatasetLiveObservation, targetUR
 			liveness[id] = obs
 			liveness[strings.TrimPrefix(id, "data_go_kr:")] = obs
 			mu.Unlock()
-		}(fullID, targetURL)
+		}(fullID, meta)
 	}
 	wg.Wait()
 }

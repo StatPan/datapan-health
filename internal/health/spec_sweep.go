@@ -31,15 +31,27 @@ const (
 	SpecVerdictStalled      = "stalled"
 	SpecVerdictMissingValue = "missing_value"
 
+	StalledBasisDeclaredCadence   = "declared_cadence"
+	StalledBasisFallback365d      = "fallback_365d"
+	StalledBasisConnectionFailure = "connection_failure"
+	StalledBasisSourceDeleted     = "source_deleted"
+	StalledBasisSchemaMismatch    = "schema_mismatch"
+
 	MissingCauseNoOperationSpec           = "no_operation_spec"
 	MissingCauseSourceCandidateNoMetadata = "source_candidate_no_metadata"
 	MissingCauseMissingUpdatedAt          = "missing_updated_at"
 	MissingCauseSweepNotLoaded            = "sweep_not_loaded"
 
-	ReprobeClassNone        = "none"
-	ReprobeClassKeyRequired = "key_required"
-	ReprobeClassNoResponse  = "no_response"
-	ReprobeClassProbeBlocked = "probe_blocked"
+	ReprobeClassNone                 = "none"
+	ReprobeClassKeyRequired          = "key_required"
+	ReprobeClassRequestBuildDefect   = "request_build_defect"
+	ReprobeClassBusinessError        = "business_error"
+	ReprobeClassEndpointHTMLRedirect = "endpoint_html_redirect"
+	ReprobeClassSchemaMismatch       = "schema_mismatch"
+	ReprobeClassProbeBlocked         = "probe_blocked"
+	ReprobeClassURLDefect            = "url_defect"
+	ReprobeClassDNSError             = "dns_error"
+	ReprobeClassNoResponse           = "no_response"
 
 	CadenceSourceDeclared        = "declared"
 	CadenceSourceDefaultFallback = "default_fallback_365d"
@@ -57,21 +69,28 @@ const (
 	SpecDefectEndpointUnreachable = "endpoint_unreachable"
 	SpecDefectSchemaMismatch      = "schema_mismatch"
 
-	ExceptionTypeRouteConstraint    = "route_constraint"
-	ExceptionTypeHTTPRetryExhausted = "http_retry_exhausted"
-	ExceptionTypeNoResponse         = "no_response"
-	ExceptionTypeProbeBlocked       = "probe_blocked"
-	ExceptionTypeSchemaMismatch     = "schema_mismatch"
-	ExceptionTypeCanaryEscalated    = "canary_escalated"
-	ExceptionTypeRegistryHandoff    = "registry_handoff"
+	ExceptionTypeRouteConstraint       = "route_constraint"
+	ExceptionTypeHTTPRetryExhausted    = "http_retry_exhausted"
+	ExceptionTypeProviderNoResponse    = "provider_no_response"
+	ExceptionTypeProviderDNSError      = "provider_dns_error"
+	ExceptionTypeProviderBusinessError = "provider_business_error"
+	ExceptionTypeRequestBuildDefect    = "request_build_defect"
+	ExceptionTypeEndpointHTMLRedirect  = "endpoint_html_redirect"
+	ExceptionTypeSchemaMismatch        = "schema_mismatch"
+	ExceptionTypeProbeBlocked          = "probe_blocked"
+	ExceptionTypeURLDefect             = "url_defect"
+	ExceptionTypeCanaryEscalated       = "canary_escalated"
+	ExceptionTypeRegistryHandoff       = "registry_handoff"
 
-	ExceptionQueueOwner = "product-main"
+	ExceptionQueueOwner  = "product-main"
 	RegistryHandoffOwner = "datapan-registry"
 	PlatformHandoffOwner = "platform-main"
 
 	SpecAutomationScheduled     = "scheduled"
 	SpecAutomationManualPending = "manual_pending_schedule_wiring"
 	SpecAutomationUnavailable   = "unavailable"
+
+	ActualAvailabilityNotComputable = "not_computable"
 
 	maxCoverageLookupIDs        = 100
 	maxSpecSweepStateFileBytes  = 4 * 1024 * 1024
@@ -83,6 +102,8 @@ const (
 var (
 	coverageDatasetIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	secretRedactPattern      = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|servicekey=[^&\s"']+|api[_-]?key=[^&\s"']+|token=[^&\s"']+)`)
+	xmlResultCodePattern     = regexp.MustCompile(`(?i)<resultcode>\s*([^<\s]+)\s*</resultcode>`)
+	jsonResultCodePattern    = regexp.MustCompile(`(?i)"resultcode"\s*:\s*"?([^",\s}]+)"?`)
 	defectPriorityOrder      = []string{
 		SpecDefectSourceDeleted,
 		SpecDefectNoSpec,
@@ -95,13 +116,12 @@ var (
 	}
 
 	authKeyMarkers = []string{
-		"service_key",
-		"servicekey",
 		"service_key_is_not_registered",
 		"no_openapi_service_key",
 		"unregistered_key",
-		"limited_number_of_service_requests",
-		"invalid_request_parameter",
+		"servicekey is not registered",
+		"service_key",
+		"servicekey",
 		"authkey",
 		"apikey",
 		"missing api key",
@@ -113,25 +133,47 @@ var (
 		"키가 등록",
 	}
 
+	requestParamErrorMarkers = []string{
+		"invalid request parameter",
+		"invalid_request_parameter",
+		"missing required parameter",
+		"required parameter",
+		"필수 파라미터",
+		"필수 요청",
+		"요청 파라미터 오류",
+		"잘못된 요청 파라미터",
+		"<resultcode>10</resultcode>",
+		`"resultcode":"10"`,
+		`"resultcode": "10"`,
+	}
+
 	probeBlockMarkers = []string{
 		"cloudflare",
+		"cf-ray",
 		"access denied",
-		"forbidden",
-		"blocked",
 		"captcha",
 		"waf",
 		"bot detection",
 		"방화벽",
-		"차단",
 		"접근이 거부",
 		"비정상적인 접근",
+		"차단되었습니다",
+	}
+
+	businessErrorMarkers = []string{
+		"common error",
+		"<returnreasoncode>",
+		"<errmsg>",
+		`"resultmsg":"error"`,
+		"service access denied error",
+		"application error",
+		"database error",
 	}
 
 	ErrCoverageQueryInvalid = errors.New("invalid coverage lookup query")
 )
 
-// SpecSweepInventory represents the Registry coverage inventory input
-// (`datapan.health-coverage-inventory.v1`).
+// SpecSweepInventory represents the Registry coverage inventory input.
 type SpecSweepInventory struct {
 	SchemaVersion        string             `json:"schema_version"`
 	GeneratedAt          string             `json:"generated_at"`
@@ -139,11 +181,11 @@ type SpecSweepInventory struct {
 	Entries              []DatasetSpecInput `json:"entries"`
 }
 
-// DatasetSpecInput contains the spec fields for a single dataset evaluated by
-// the universal spec-driven evaluator.
+// DatasetSpecInput contains the spec fields for a single dataset.
 type DatasetSpecInput struct {
 	ID              string `json:"id"`
 	Source          string `json:"source"`
+	Organization    string `json:"organization"`
 	UpdateCadence   string `json:"update_cadence"`
 	Status          string `json:"status"`
 	OperationsCount int    `json:"operations_count"`
@@ -152,7 +194,7 @@ type DatasetSpecInput struct {
 }
 
 // DatasetSpecEnrichment holds optional spec completeness facts extracted from
-// the raw source catalog (`data-go-kr.registry.json`).
+// the raw source catalog.
 type DatasetSpecEnrichment struct {
 	HasEndpointURL    bool
 	HasResponseSchema bool
@@ -164,12 +206,14 @@ type DatasetSpecEnrichment struct {
 }
 
 // DatasetLiveObservation holds live reachability/gate observations joined by
-// dataset ID from Health's liveness sweep snapshot plus optional re-probe result.
+// dataset ID plus optional re-probe result and provider metadata.
 type DatasetLiveObservation struct {
 	Present          bool
 	Status           string
 	HTTPStatus       int
 	Reason           string
+	Host             string
+	Organization     string
 	RawSummary       string
 	ReprobeAttempted bool
 	ReprobeClass     string
@@ -196,6 +240,21 @@ type RetryPolicy struct {
 	RetryIntervalMS int64 `json:"retry_interval_ms"`
 }
 
+// SpecSweepMetrics separates evaluation rate, healthy/stalled/missing rates,
+// live re-probe scope, and actual availability (marked not_computable when
+// end-to-end authenticated probes are absent).
+type SpecSweepMetrics struct {
+	JudgedRatePct            float64  `json:"judged_rate_pct"`
+	HealthyRatePct           float64  `json:"healthy_rate_pct"`
+	StalledRatePct           float64  `json:"stalled_rate_pct"`
+	MissingValueRatePct      float64  `json:"missing_value_rate_pct"`
+	LiveReprobeScopeCount    int      `json:"live_reprobe_scope_count"`
+	LiveReprobeScopePct      float64  `json:"live_reprobe_scope_pct"`
+	ActualAvailabilityPct    *float64 `json:"actual_availability_pct"`
+	ActualAvailabilityStatus string   `json:"actual_availability_status"`
+	ActualAvailabilityReason string   `json:"actual_availability_reason"`
+}
+
 // SpecSweepVerdictCounts aggregates mutually exclusive direct verdicts.
 type SpecSweepVerdictCounts struct {
 	Healthy      int `json:"healthy"`
@@ -203,8 +262,32 @@ type SpecSweepVerdictCounts struct {
 	MissingValue int `json:"missing_value"`
 }
 
-// SpecSweepMissingCauses breaks down why datasets lacked sufficient values
-// for a direct healthy/stalled verdict.
+// SpecSweepStalledBasis breaks down every stalled dataset by its exact basis
+// so declared cadence, 365-day fallback, and connection failures never mix.
+type SpecSweepStalledBasis struct {
+	DeclaredCadence   int `json:"declared_cadence"`
+	Fallback365d      int `json:"fallback_365d"`
+	ConnectionFailure int `json:"connection_failure"`
+	SourceDeleted     int `json:"source_deleted"`
+	SchemaMismatch    int `json:"schema_mismatch"`
+}
+
+func (b *SpecSweepStalledBasis) add(basis string) {
+	switch basis {
+	case StalledBasisDeclaredCadence:
+		b.DeclaredCadence++
+	case StalledBasisFallback365d:
+		b.Fallback365d++
+	case StalledBasisConnectionFailure:
+		b.ConnectionFailure++
+	case StalledBasisSourceDeleted:
+		b.SourceDeleted++
+	case StalledBasisSchemaMismatch:
+		b.SchemaMismatch++
+	}
+}
+
+// SpecSweepMissingCauses breaks down why datasets lacked sufficient values.
 type SpecSweepMissingCauses struct {
 	NoOperationSpec           int `json:"no_operation_spec"`
 	SourceCandidateNoMetadata int `json:"source_candidate_no_metadata"`
@@ -225,8 +308,7 @@ func (m *SpecSweepMissingCauses) add(cause string) {
 	}
 }
 
-// SpecSweepCadenceBreakdown counts how many datasets were judged by declared
-// cadence versus the 365-day default fallback versus no cadence (missing value).
+// SpecSweepCadenceBreakdown counts declared vs 365-day fallback vs none.
 type SpecSweepCadenceBreakdown struct {
 	Declared     int `json:"declared"`
 	Fallback365d int `json:"fallback_365d"`
@@ -278,15 +360,30 @@ type SpecSweepSourceSummary struct {
 	Failed       bool    `json:"failed"`
 }
 
+// ProviderIncident groups upstream failures sharing the same host & error type
+// so one server outage produces one incident rather than N duplicate tickets.
+type ProviderIncident struct {
+	Host             string   `json:"host"`
+	Organization     string   `json:"organization"`
+	ErrorType        string   `json:"error_type"`
+	AffectedCount    int      `json:"affected_count"`
+	SampleDatasetIDs []string `json:"sample_dataset_ids"`
+}
+
 // ExceptionQueueByType counts queued exceptions by action class.
 type ExceptionQueueByType struct {
-	RouteConstraint    int `json:"route_constraint"`
-	HTTPRetryExhausted int `json:"http_retry_exhausted"`
-	NoResponse         int `json:"no_response"`
-	ProbeBlocked       int `json:"probe_blocked"`
-	SchemaMismatch     int `json:"schema_mismatch"`
-	CanaryEscalated    int `json:"canary_escalated"`
-	RegistryHandoff    int `json:"registry_handoff"`
+	RouteConstraint       int `json:"route_constraint"`
+	HTTPRetryExhausted    int `json:"http_retry_exhausted"`
+	ProviderNoResponse    int `json:"provider_no_response"`
+	ProviderDNSError      int `json:"provider_dns_error"`
+	ProviderBusinessError int `json:"provider_business_error"`
+	RequestBuildDefect    int `json:"request_build_defect"`
+	EndpointHTMLRedirect  int `json:"endpoint_html_redirect"`
+	SchemaMismatch        int `json:"schema_mismatch"`
+	ProbeBlocked          int `json:"probe_blocked"`
+	URLDefect             int `json:"url_defect"`
+	CanaryEscalated       int `json:"canary_escalated"`
+	RegistryHandoff       int `json:"registry_handoff"`
 }
 
 func (b *ExceptionQueueByType) add(t string) {
@@ -295,12 +392,22 @@ func (b *ExceptionQueueByType) add(t string) {
 		b.RouteConstraint++
 	case ExceptionTypeHTTPRetryExhausted:
 		b.HTTPRetryExhausted++
-	case ExceptionTypeNoResponse:
-		b.NoResponse++
-	case ExceptionTypeProbeBlocked:
-		b.ProbeBlocked++
+	case ExceptionTypeProviderNoResponse:
+		b.ProviderNoResponse++
+	case ExceptionTypeProviderDNSError:
+		b.ProviderDNSError++
+	case ExceptionTypeProviderBusinessError:
+		b.ProviderBusinessError++
+	case ExceptionTypeRequestBuildDefect:
+		b.RequestBuildDefect++
+	case ExceptionTypeEndpointHTMLRedirect:
+		b.EndpointHTMLRedirect++
 	case ExceptionTypeSchemaMismatch:
 		b.SchemaMismatch++
+	case ExceptionTypeProbeBlocked:
+		b.ProbeBlocked++
+	case ExceptionTypeURLDefect:
+		b.URLDefect++
 	case ExceptionTypeCanaryEscalated:
 		b.CanaryEscalated++
 	case ExceptionTypeRegistryHandoff:
@@ -342,12 +449,18 @@ type ExceptionQueueDocument struct {
 	Items         []ExceptionQueueItem `json:"items"`
 }
 
-// SpecSweepReprobeSummary summarizes live re-probe classification counts.
+// SpecSweepReprobeSummary summarizes live body-first re-probe classification counts.
 type SpecSweepReprobeSummary struct {
-	Attempted    int `json:"attempted"`
-	KeyRequired  int `json:"key_required"`
-	NoResponse   int `json:"no_response"`
-	ProbeBlocked int `json:"probe_blocked"`
+	Attempted            int `json:"attempted"`
+	KeyRequired          int `json:"key_required"`
+	RequestBuildDefect   int `json:"request_build_defect"`
+	BusinessError        int `json:"business_error"`
+	EndpointHTMLRedirect int `json:"endpoint_html_redirect"`
+	SchemaMismatch       int `json:"schema_mismatch"`
+	ProbeBlocked         int `json:"probe_blocked"`
+	URLDefect            int `json:"url_defect"`
+	DNSError             int `json:"dns_error"`
+	NoResponse           int `json:"no_response"`
 }
 
 // SpecSweepCanarySummary summarizes the joined 10-canary observation status.
@@ -370,8 +483,7 @@ type SpecSweepLivenessSummary struct {
 	AuthGated   int `json:"auth_gated"`
 }
 
-// SpecSweepBaselineComparison puts a prior sweep (e.g., 365-day fallback) side
-// by side with the current sweep (e.g., after Registry populates update_cadence).
+// SpecSweepBaselineComparison puts a prior sweep side by side with the current sweep.
 type SpecSweepBaselineComparison struct {
 	BaselineGeneratedAt     string `json:"baseline_generated_at"`
 	BaselineHealthy         int    `json:"baseline_healthy"`
@@ -400,6 +512,7 @@ type DatasetSweepResult struct {
 	LabelKO             string   `json:"label_ko"`
 	FreshnessVerified   bool     `json:"freshness_verified"`
 	PrimaryReason       string   `json:"primary_reason"`
+	StalledBasis        *string  `json:"stalled_basis"`
 	MissingCause        *string  `json:"missing_cause"`
 	ReprobeClass        string   `json:"reprobe_class"`
 	PrimaryDefect       *string  `json:"primary_defect"`
@@ -420,14 +533,17 @@ type SpecSweepDocument struct {
 	TotalDatasets         int                          `json:"total_datasets"`
 	JudgedCount           int                          `json:"judged_count"`
 	JudgedPct             float64                      `json:"judged_pct"`
+	Metrics               SpecSweepMetrics             `json:"metrics"`
 	FallbackCadenceDays   int                          `json:"fallback_cadence_days"`
 	RetryPolicy           RetryPolicy                  `json:"retry_policy"`
 	VerdictCounts         SpecSweepVerdictCounts       `json:"verdict_counts"`
+	StalledBasis          SpecSweepStalledBasis        `json:"stalled_basis"`
 	MissingValueCauses    SpecSweepMissingCauses       `json:"missing_value_causes"`
 	CadenceBreakdown      SpecSweepCadenceBreakdown    `json:"cadence_breakdown"`
 	DefectCounts          SpecSweepDefectCounts        `json:"defect_counts"`
 	BySource              []SpecSweepSourceSummary     `json:"by_source"`
 	FailedSources         []string                     `json:"failed_sources"`
+	ProviderIncidents     []ProviderIncident           `json:"provider_incidents"`
 	ExceptionQueueSummary ExceptionQueueSummary        `json:"exception_queue_summary"`
 	ReprobeSummary        SpecSweepReprobeSummary      `json:"reprobe_summary"`
 	CanarySummary         SpecSweepCanarySummary       `json:"canary_summary"`
@@ -454,15 +570,81 @@ type CoverageLookupDocument struct {
 	Results          []DatasetSweepResult `json:"results"`
 }
 
-// ClassifyReprobeResponse splits a re-probed degraded endpoint into:
-//   - `key_required`: endpoint responded and refused due to missing auth key (NOT a failure)
-//   - `probe_blocked`: WAF/geo/UA block or endpoint responded when prior probe failed
-//   - `no_response`: transport failure, timeout, DNS/TLS error, or 5xx
-func ClassifyReprobeResponse(statusCode int, body string, probeErr error, priorDegraded bool) string {
+// ValidateEndpointURL checks syntax, whitespace, protocol, host, and port
+// BEFORE blaming an upstream provider for a network failure.
+func ValidateEndpointURL(rawURL string) (string, bool) {
+	if rawURL == "" {
+		return "empty_url", false
+	}
+	if strings.TrimSpace(rawURL) != rawURL || strings.ContainsAny(rawURL, " \t\r\n") {
+		return "whitespace_in_url", false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "malformed_url", false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "unsupported_scheme:" + parsed.Scheme, false
+	}
+	if parsed.Hostname() == "" {
+		return "missing_host", false
+	}
+	if port := parsed.Port(); port != "" {
+		p, pErr := strconv.Atoi(port)
+		if pErr != nil || p < 1 || p > 65535 {
+			return "invalid_port:" + port, false
+		}
+	}
+	return "", true
+}
+
+func isDNSErrorString(errText string) bool {
+	lower := strings.ToLower(errText)
+	return strings.Contains(lower, "no such host") ||
+		strings.Contains(lower, "server misbehaving") ||
+		strings.Contains(lower, "dial tcp: lookup ") ||
+		strings.Contains(lower, "dns")
+}
+
+func hasNonZeroResultCode(lowerBody string) bool {
+	for _, re := range []*regexp.Regexp{xmlResultCodePattern, jsonResultCodePattern} {
+		if m := re.FindStringSubmatch(lowerBody); len(m) == 2 {
+			code := strings.TrimSpace(m[1])
+			switch code {
+			case "0", "00", "000", "0000", "info-000", "ok", "success":
+				continue
+			case "10":
+				// Handled as request_build_defect before business_error.
+				continue
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ClassifyReprobeResponse inspects the response BODY FIRST before HTTP status:
+//   - Transport DNS failure -> dns_error; other transport error -> no_response
+//   - Auth-key missing in body or 401 -> key_required (NOT a failure)
+//   - Required parameter error in body -> request_build_defect
+//   - Explicit WAF/access-denied/captcha evidence or 403/406/429 -> probe_blocked
+//   - General HTTP 400 -> request_build_defect
+//   - HTTP 404/410 -> schema_mismatch
+//   - HTTP 200 with business error code (e.g. code 99) -> business_error
+//   - HTTP 200 with general HTML webpage -> endpoint_html_redirect
+//   - HTTP 5xx or 0 -> no_response
+//   - Clean HTTP 2xx/3xx API response -> none
+func ClassifyReprobeResponse(statusCode int, body string, probeErr error) string {
 	if probeErr != nil {
+		if isDNSErrorString(probeErr.Error()) {
+			return ReprobeClassDNSError
+		}
 		return ReprobeClassNoResponse
 	}
 	lower := strings.ToLower(body)
+
+	// 1. Auth-key missing (body-first, then 401).
 	for _, marker := range authKeyMarkers {
 		if strings.Contains(lower, marker) {
 			return ReprobeClassKeyRequired
@@ -471,6 +653,15 @@ func ClassifyReprobeResponse(statusCode int, body string, probeErr error, priorD
 	if statusCode == http.StatusUnauthorized {
 		return ReprobeClassKeyRequired
 	}
+
+	// 2. Required parameter error (our request builder defect, NOT probe block).
+	for _, marker := range requestParamErrorMarkers {
+		if strings.Contains(lower, marker) {
+			return ReprobeClassRequestBuildDefect
+		}
+	}
+
+	// 3. Explicit WAF / bot / access-denied block evidence ONLY.
 	for _, marker := range probeBlockMarkers {
 		if strings.Contains(lower, marker) {
 			return ReprobeClassProbeBlocked
@@ -479,14 +670,39 @@ func ClassifyReprobeResponse(statusCode int, body string, probeErr error, priorD
 	if statusCode == http.StatusForbidden || statusCode == http.StatusNotAcceptable || statusCode == http.StatusTooManyRequests {
 		return ReprobeClassProbeBlocked
 	}
+
+	// 4. General HTTP 400 without WAF evidence -> request_build_defect.
+	if statusCode == http.StatusBadRequest {
+		return ReprobeClassRequestBuildDefect
+	}
+
+	// 5. Missing endpoint path (404/410) -> schema_mismatch.
+	if statusCode == http.StatusNotFound || statusCode == http.StatusGone {
+		return ReprobeClassSchemaMismatch
+	}
+
+	// 6. Server error / zero status -> no_response.
 	if statusCode >= 500 || statusCode == 0 {
 		return ReprobeClassNoResponse
 	}
-	if priorDegraded && statusCode >= 200 && statusCode < 500 {
-		// Upstream answered our re-probe even though the prior default probe degraded.
-		return ReprobeClassProbeBlocked
+
+	// 7. HTTP 200 + API business error code (e.g. code 99 / Common Error).
+	if statusCode == http.StatusOK {
+		if hasNonZeroResultCode(lower) {
+			return ReprobeClassBusinessError
+		}
+		for _, marker := range businessErrorMarkers {
+			if strings.Contains(lower, marker) {
+				return ReprobeClassBusinessError
+			}
+		}
+		// 8. HTTP 200 + general HTML webpage -> endpoint/redirect verification needed.
+		if strings.Contains(lower, "<!doctype html") || strings.Contains(lower, "<html") {
+			return ReprobeClassEndpointHTMLRedirect
+		}
 	}
-	return ReprobeClassNoResponse
+
+	return ReprobeClassNone
 }
 
 // RedactExceptionRaw truncates and scrubs potential secrets from captured error
@@ -500,8 +716,7 @@ func RedactExceptionRaw(raw string) string {
 }
 
 // ParseUpdateCadence normalizes source update cadence strings into a concrete
-// duration. Values without a concrete period return false so the evaluator
-// records `missing_cadence` and applies the explicit 365-day fallback threshold.
+// duration.
 func ParseUpdateCadence(raw string) (time.Duration, bool) {
 	v := strings.TrimSpace(strings.ToLower(raw))
 	if v == "" {
@@ -587,8 +802,8 @@ func roundPct2(num, denom int) float64 {
 	return math.Round(val*100) / 100
 }
 
-// EvaluateDatasetSpec directly evaluates one dataset into `healthy`, `stalled`,
-// or `missing_value` (with explicit `missing_cause` and `reprobe_class`).
+// EvaluateDatasetSpec directly evaluates one dataset into `healthy`, `stalled`
+// (with exact `stalled_basis`), or `missing_value` (with `missing_cause`).
 func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, hasEnrich bool, obs DatasetLiveObservation, now time.Time) DatasetSweepResult {
 	defectSet := map[string]bool{}
 	defects := make([]string, 0, 4)
@@ -635,16 +850,14 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		addDefect(SpecDefectMissingKey)
 	}
 
-	if obs.Present {
-		switch obs.Status {
-		case LivenessStatusDegraded:
-			// Only record endpoint_unreachable when not re-classified as key_required or probe_blocked.
-			if reprobeClass != ReprobeClassKeyRequired && reprobeClass != ReprobeClassProbeBlocked {
-				addDefect(SpecDefectEndpointUnreachable)
-			}
-		case LivenessStatusSpecBroken:
-			addDefect(SpecDefectSchemaMismatch)
-		}
+	isConnectionFail := reprobeClass == ReprobeClassNoResponse || reprobeClass == ReprobeClassDNSError || reprobeClass == ReprobeClassURLDefect
+	isSchemaMismatch := reprobeClass == ReprobeClassSchemaMismatch || (obs.Present && obs.Status == LivenessStatusSpecBroken)
+
+	if isConnectionFail || (obs.Present && obs.Status == LivenessStatusDegraded && !obs.ReprobeAttempted) {
+		addDefect(SpecDefectEndpointUnreachable)
+	}
+	if isSchemaMismatch {
+		addDefect(SpecDefectSchemaMismatch)
 	}
 
 	var primaryDefect *string
@@ -665,13 +878,20 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 	var cadenceHours *float64
 	var stallHours *float64
 	var missingCause *string
+	var stalledBasis *string
 	verdict := SpecVerdictMissingValue
 	reason := ""
+
+	setBasis := func(b string) {
+		v := b
+		stalledBasis = &v
+	}
 
 	switch {
 	case defectSet[SpecDefectSourceDeleted]:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSourceDeleted
+		setBasis(StalledBasisSourceDeleted)
 	case opCount <= 0 && !updatedOK:
 		c := MissingCauseSourceCandidateNoMetadata
 		missingCause = &c
@@ -687,16 +907,24 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		missingCause = &c
 		verdict = SpecVerdictMissingValue
 		reason = c
-	case reprobeClass == ReprobeClassNoResponse || (obs.Present && obs.Status == LivenessStatusDegraded && reprobeClass == ReprobeClassNone):
+	case isConnectionFail || (obs.Present && obs.Status == LivenessStatusDegraded && !obs.ReprobeAttempted):
 		verdict = SpecVerdictStalled
-		reason = ReprobeClassNoResponse
-	case obs.Present && obs.Status == LivenessStatusSpecBroken:
+		if reprobeClass != ReprobeClassNone {
+			reason = reprobeClass
+		} else {
+			reason = ReprobeClassNoResponse
+		}
+		setBasis(StalledBasisConnectionFailure)
+	case isSchemaMismatch:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSchemaMismatch
+		setBasis(StalledBasisSchemaMismatch)
 	default:
 		var threshold time.Duration
+		var basis string
 		if cadenceOK {
 			cadenceSource = CadenceSourceDeclared
+			basis = StalledBasisDeclaredCadence
 			ch := math.Round(cadence.Hours()*100) / 100
 			th := math.Round((cadence*2).Hours()*100) / 100
 			cadenceHours = &ch
@@ -704,25 +932,23 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 			threshold = 2 * cadence
 		} else {
 			cadenceSource = CadenceSourceDefaultFallback
+			basis = StalledBasisFallback365d
 			th := float64(DefaultFallbackCadenceDays * 24)
 			stallHours = &th
 			threshold = time.Duration(DefaultFallbackCadenceDays) * 24 * time.Hour
 		}
 		if now.UTC().Sub(updatedAt) > threshold {
 			verdict = SpecVerdictStalled
-			if reprobeClass == ReprobeClassKeyRequired {
-				reason = "key_required_stalled_beyond_threshold"
-			} else if reprobeClass == ReprobeClassProbeBlocked {
-				reason = "probe_blocked_stalled_beyond_threshold"
+			setBasis(basis)
+			if reprobeClass != ReprobeClassNone {
+				reason = reprobeClass + "_stalled_beyond_threshold"
 			} else {
 				reason = "stalled_beyond_threshold"
 			}
 		} else {
 			verdict = SpecVerdictHealthy
-			if reprobeClass == ReprobeClassKeyRequired {
-				reason = "key_required_fresh_within_threshold"
-			} else if reprobeClass == ReprobeClassProbeBlocked {
-				reason = "probe_blocked_fresh_within_threshold"
+			if reprobeClass != ReprobeClassNone {
+				reason = reprobeClass + "_fresh_within_threshold"
 			} else {
 				reason = "fresh_within_threshold"
 			}
@@ -740,6 +966,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		LabelKO:             verdictLabelKO(verdict),
 		FreshnessVerified:   verdict == SpecVerdictHealthy,
 		PrimaryReason:       reason,
+		StalledBasis:        stalledBasis,
 		MissingCause:        missingCause,
 		ReprobeClass:        reprobeClass,
 		PrimaryDefect:       primaryDefect,
@@ -760,8 +987,24 @@ func defectPriorityIndex(code string) int {
 	return len(defectPriorityOrder)
 }
 
-// RunSpecSweep evaluates every dataset in inventory using the universal
-// evaluator and populates the triaged exception queue.
+type providerGroupKey struct {
+	host      string
+	errorType string
+}
+
+type providerGroupAgg struct {
+	host         string
+	organization string
+	errorType    string
+	count        int
+	datasetIDs   []string
+	lastCause    string
+	lastRaw      string
+	retryCount   int
+}
+
+// RunSpecSweep evaluates every dataset, groups upstream provider failures by
+// host, separates metrics honestly, and splits stalled verdicts by basis.
 func RunSpecSweep(
 	inventory SpecSweepInventory,
 	enrichment map[string]DatasetSpecEnrichment,
@@ -790,13 +1033,14 @@ func RunSpecSweep(
 
 	results := make([]DatasetSweepResult, 0, len(inventory.Entries))
 	var verdicts SpecSweepVerdictCounts
+	var stalledBasis SpecSweepStalledBasis
 	var missingCauses SpecSweepMissingCauses
 	var cadenceBreakdown SpecSweepCadenceBreakdown
 	var allDefects SpecSweepDefectCounts
 	var liveSummary SpecSweepLivenessSummary
 	var reprobeSummary SpecSweepReprobeSummary
 
-	excItems := make([]ExceptionQueueItem, 0, len(transportExceptions)+len(canaryDetails)+128)
+	excItems := make([]ExceptionQueueItem, 0, len(transportExceptions)+len(canaryDetails)+64)
 	var excByType ExceptionQueueByType
 	pushExc := func(item ExceptionQueueItem) {
 		if item.Owner == "" {
@@ -813,8 +1057,6 @@ func RunSpecSweep(
 	for _, te := range transportExceptions {
 		pushExc(te)
 	}
-	// Canary degradations are upstream observations; escalate ONLY once
-	// consecutive failures reach the threshold.
 	for _, cd := range canaryDetails {
 		if cd.Availability != "operational" && cd.ConsecutiveFailures >= canaryEscalateThreshold {
 			canarySummary.Escalated++
@@ -836,6 +1078,38 @@ func RunSpecSweep(
 				Owner:           ExceptionQueueOwner,
 				CreatedAt:       nowStr,
 			})
+		}
+	}
+
+	providerGroups := map[providerGroupKey]*providerGroupAgg{}
+	recordProvider := func(host, org, errType, datasetID, cause, raw string, retries int) {
+		h := strings.TrimSpace(strings.ToLower(host))
+		if h == "" {
+			h = "unknown-host"
+		}
+		k := providerGroupKey{host: h, errorType: errType}
+		g, ok := providerGroups[k]
+		if !ok {
+			g = &providerGroupAgg{
+				host:         h,
+				organization: strings.TrimSpace(org),
+				errorType:    errType,
+				retryCount:   retries,
+			}
+			providerGroups[k] = g
+		}
+		if g.organization == "" && strings.TrimSpace(org) != "" {
+			g.organization = strings.TrimSpace(org)
+		}
+		g.count++
+		if len(g.datasetIDs) < 20 {
+			g.datasetIDs = append(g.datasetIDs, datasetID)
+		}
+		if g.lastCause == "" {
+			g.lastCause = cause
+		}
+		if g.lastRaw == "" {
+			g.lastRaw = raw
 		}
 	}
 
@@ -867,10 +1141,22 @@ func RunSpecSweep(
 			switch obs.ReprobeClass {
 			case ReprobeClassKeyRequired:
 				reprobeSummary.KeyRequired++
-			case ReprobeClassNoResponse:
-				reprobeSummary.NoResponse++
+			case ReprobeClassRequestBuildDefect:
+				reprobeSummary.RequestBuildDefect++
+			case ReprobeClassBusinessError:
+				reprobeSummary.BusinessError++
+			case ReprobeClassEndpointHTMLRedirect:
+				reprobeSummary.EndpointHTMLRedirect++
+			case ReprobeClassSchemaMismatch:
+				reprobeSummary.SchemaMismatch++
 			case ReprobeClassProbeBlocked:
 				reprobeSummary.ProbeBlocked++
+			case ReprobeClassURLDefect:
+				reprobeSummary.URLDefect++
+			case ReprobeClassDNSError:
+				reprobeSummary.DNSError++
+			case ReprobeClassNoResponse:
+				reprobeSummary.NoResponse++
 			}
 		}
 
@@ -882,6 +1168,9 @@ func RunSpecSweep(
 			verdicts.Healthy++
 		case SpecVerdictStalled:
 			verdicts.Stalled++
+			if res.StalledBasis != nil {
+				stalledBasis.add(*res.StalledBasis)
+			}
 		default:
 			verdicts.MissingValue++
 			if res.MissingCause != nil {
@@ -900,7 +1189,13 @@ func RunSpecSweep(
 			allDefects.add(code)
 		}
 
-		if res.PrimaryReason == SpecDefectSourceDeleted {
+		org := obs.Organization
+		if org == "" {
+			org = entry.Organization
+		}
+
+		switch {
+		case res.PrimaryReason == SpecDefectSourceDeleted:
 			pushExc(ExceptionQueueItem{
 				ID:              "registry:deleted:" + res.DatasetID,
 				ExceptionType:   ExceptionTypeRegistryHandoff,
@@ -913,7 +1208,7 @@ func RunSpecSweep(
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           RegistryHandoffOwner,
 			})
-		} else if res.MissingCause != nil && *res.MissingCause == MissingCauseSourceCandidateNoMetadata {
+		case res.MissingCause != nil && *res.MissingCause == MissingCauseSourceCandidateNoMetadata:
 			pushExc(ExceptionQueueItem{
 				ID:              "registry:candidate:" + res.DatasetID,
 				ExceptionType:   ExceptionTypeRegistryHandoff,
@@ -926,57 +1221,82 @@ func RunSpecSweep(
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           RegistryHandoffOwner,
 			})
-		} else if res.ReprobeClass == ReprobeClassNoResponse {
+		case res.ReprobeClass == ReprobeClassNoResponse:
+			recordProvider(obs.Host, org, ExceptionTypeProviderNoResponse, res.DatasetID,
+				fmt.Sprintf("provider no_response: prior_reason=%s reprobe_status=%d reprobe_err=%s", obs.Reason, obs.ReprobeStatus, obs.ReprobeError),
+				obs.ReprobeRaw, retryPolicy.MaxRetries)
+		case res.ReprobeClass == ReprobeClassDNSError:
+			recordProvider(obs.Host, org, ExceptionTypeProviderDNSError, res.DatasetID,
+				fmt.Sprintf("provider dns_error: %s", obs.ReprobeError),
+				obs.ReprobeRaw, 0)
+		case res.ReprobeClass == ReprobeClassBusinessError:
+			recordProvider(obs.Host, org, ExceptionTypeProviderBusinessError, res.DatasetID,
+				fmt.Sprintf("provider business_error on HTTP %d", obs.ReprobeStatus),
+				obs.ReprobeRaw, 0)
+		case res.ReprobeClass == ReprobeClassRequestBuildDefect:
 			pushExc(ExceptionQueueItem{
-				ID:              "no_response:" + res.DatasetID,
-				ExceptionType:   ExceptionTypeNoResponse,
+				ID:              "req_defect:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeRequestBuildDefect,
 				Target:          res.DatasetID,
-				Cause:           fmt.Sprintf("reprobe no_response: prior_reason=%s reprobe_status=%d reprobe_err=%s", obs.Reason, obs.ReprobeStatus, obs.ReprobeError),
-				Input:           map[string]any{"dataset_id": res.DatasetID, "prior_http_status": obs.HTTPStatus, "prior_reason": obs.Reason, "reprobe_status": obs.ReprobeStatus},
-				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
-				LastResponseRaw: obs.ReprobeRaw,
-				RetryAttempts:   retryPolicy.MaxRetries,
-				RetryIntervalMS: retryPolicy.RetryIntervalMS,
-				Owner:           ExceptionQueueOwner,
-			})
-		} else if res.ReprobeClass == ReprobeClassProbeBlocked {
-			pushExc(ExceptionQueueItem{
-				ID:              "probe_blocked:" + res.DatasetID,
-				ExceptionType:   ExceptionTypeProbeBlocked,
-				Target:          res.DatasetID,
-				Cause:           fmt.Sprintf("reprobe probe_blocked: prior_reason=%s reprobe_status=%d", obs.Reason, obs.ReprobeStatus),
-				Input:           map[string]any{"dataset_id": res.DatasetID, "prior_http_status": obs.HTTPStatus, "prior_reason": obs.Reason, "reprobe_status": obs.ReprobeStatus},
+				Cause:           fmt.Sprintf("request parameter/400 defect: reprobe_status=%d", obs.ReprobeStatus),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host, "reprobe_status": obs.ReprobeStatus},
 				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
 				LastResponseRaw: obs.ReprobeRaw,
 				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           ExceptionQueueOwner,
 			})
-		} else if obs.Present && obs.Status == LivenessStatusDegraded && res.ReprobeClass == ReprobeClassNone {
+		case res.ReprobeClass == ReprobeClassEndpointHTMLRedirect:
 			pushExc(ExceptionQueueItem{
-				ID:              "no_response:" + res.DatasetID,
-				ExceptionType:   ExceptionTypeNoResponse,
+				ID:              "html_redirect:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeEndpointHTMLRedirect,
 				Target:          res.DatasetID,
-				Cause:           fmt.Sprintf("live endpoint degraded: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
-				Input:           map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				Cause:           "endpoint returned HTTP 200 HTML webpage instead of API payload",
+				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host, "reprobe_status": obs.ReprobeStatus},
 				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
-				LastResponseRaw: obs.RawSummary,
-				RetryAttempts:   retryPolicy.MaxRetries,
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           ExceptionQueueOwner,
 			})
-		} else if obs.Present && obs.Status == LivenessStatusSpecBroken {
+		case res.ReprobeClass == ReprobeClassSchemaMismatch:
 			pushExc(ExceptionQueueItem{
 				ID:              "schema:" + res.DatasetID,
 				ExceptionType:   ExceptionTypeSchemaMismatch,
 				Target:          res.DatasetID,
-				Cause:           fmt.Sprintf("live endpoint spec_broken: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
-				Input:           map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				Cause:           fmt.Sprintf("missing endpoint path: reprobe_status=%d", obs.ReprobeStatus),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host, "reprobe_status": obs.ReprobeStatus},
 				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
-				LastResponseRaw: obs.RawSummary,
-				RetryAttempts:   retryPolicy.MaxRetries,
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   0,
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           ExceptionQueueOwner,
+			})
+		case res.ReprobeClass == ReprobeClassProbeBlocked:
+			pushExc(ExceptionQueueItem{
+				ID:              "probe_blocked:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeProbeBlocked,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("explicit WAF/access-denied block: reprobe_status=%d", obs.ReprobeStatus),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host, "reprobe_status": obs.ReprobeStatus},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
+			})
+		case res.ReprobeClass == ReprobeClassURLDefect:
+			pushExc(ExceptionQueueItem{
+				ID:              "url_defect:" + res.DatasetID,
+				ExceptionType:   ExceptionTypeURLDefect,
+				Target:          res.DatasetID,
+				Cause:           fmt.Sprintf("invalid endpoint URL before request: %s", obs.ReprobeError),
+				Input:           map[string]any{"dataset_id": res.DatasetID, "host": obs.Host},
+				ReproduceCmd:    fmt.Sprintf("jq '.targets[] | select(.dataset_id==\"%s\")' config/liveness-targets.v1.json", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.ReprobeRaw,
+				RetryAttempts:   0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           RegistryHandoffOwner,
 			})
 		}
 
@@ -1000,6 +1320,47 @@ func RunSpecSweep(
 		default:
 			ss.MissingValue++
 		}
+	}
+
+	// Emit grouped provider incidents sorted by affected count descending.
+	providerIncidents := make([]ProviderIncident, 0, len(providerGroups))
+	for _, g := range providerGroups {
+		providerIncidents = append(providerIncidents, ProviderIncident{
+			Host:             g.host,
+			Organization:     g.organization,
+			ErrorType:        g.errorType,
+			AffectedCount:    g.count,
+			SampleDatasetIDs: g.datasetIDs,
+		})
+	}
+	sort.Slice(providerIncidents, func(i, j int) bool {
+		if providerIncidents[i].AffectedCount != providerIncidents[j].AffectedCount {
+			return providerIncidents[i].AffectedCount > providerIncidents[j].AffectedCount
+		}
+		if providerIncidents[i].Host != providerIncidents[j].Host {
+			return providerIncidents[i].Host < providerIncidents[j].Host
+		}
+		return providerIncidents[i].ErrorType < providerIncidents[j].ErrorType
+	})
+	for _, inc := range providerIncidents {
+		g := providerGroups[providerGroupKey{host: inc.Host, errorType: inc.ErrorType}]
+		pushExc(ExceptionQueueItem{
+			ID:            fmt.Sprintf("%s:%s", inc.ErrorType, inc.Host),
+			ExceptionType: inc.ErrorType,
+			Target:        inc.Host,
+			Cause:         fmt.Sprintf("%s (%s): %d datasets affected — %s", inc.Host, inc.Organization, inc.AffectedCount, g.lastCause),
+			Input: map[string]any{
+				"host":               inc.Host,
+				"organization":       inc.Organization,
+				"affected_count":     inc.AffectedCount,
+				"sample_dataset_ids": inc.SampleDatasetIDs,
+			},
+			ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(inc.SampleDatasetIDs[0], "data_go_kr:")),
+			LastResponseRaw: g.lastRaw,
+			RetryAttempts:   g.retryCount,
+			RetryIntervalMS: retryPolicy.RetryIntervalMS,
+			Owner:           ExceptionQueueOwner,
+		})
 	}
 
 	sources := make([]SpecSweepSourceSummary, 0, len(sourceMap))
@@ -1042,6 +1403,18 @@ func RunSpecSweep(
 		durMS = 0
 	}
 
+	metrics := SpecSweepMetrics{
+		JudgedRatePct:            roundPct2(judged, total),
+		HealthyRatePct:           roundPct2(verdicts.Healthy, total),
+		StalledRatePct:           roundPct2(verdicts.Stalled, total),
+		MissingValueRatePct:      roundPct2(verdicts.MissingValue, total),
+		LiveReprobeScopeCount:    reprobeSummary.Attempted,
+		LiveReprobeScopePct:      roundPct2(reprobeSummary.Attempted, total),
+		ActualAvailabilityPct:    nil,
+		ActualAvailabilityStatus: ActualAvailabilityNotComputable,
+		ActualAvailabilityReason: "authenticated end-to-end payload probes are not wired across full catalog",
+	}
+
 	excDoc := ExceptionQueueDocument{
 		SchemaVersion: ExceptionQueueSchemaVersion,
 		GeneratedAt:   nowStr,
@@ -1061,14 +1434,17 @@ func RunSpecSweep(
 			TotalDatasets:        total,
 			JudgedCount:          judged,
 			JudgedPct:            roundPct2(judged, total),
+			Metrics:              metrics,
 			FallbackCadenceDays:  DefaultFallbackCadenceDays,
 			RetryPolicy:          retryPolicy,
 			VerdictCounts:        verdicts,
+			StalledBasis:         stalledBasis,
 			MissingValueCauses:   missingCauses,
 			CadenceBreakdown:     cadenceBreakdown,
 			DefectCounts:         allDefects,
 			BySource:             sources,
 			FailedSources:        failedSources,
+			ProviderIncidents:    providerIncidents,
 			ExceptionQueueSummary: ExceptionQueueSummary{
 				Total:  len(excItems),
 				Owner:  ExceptionQueueOwner,
@@ -1127,14 +1503,22 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 		TotalDatasets:        totalRegistered,
 		JudgedCount:          0,
 		JudgedPct:            0,
-		FallbackCadenceDays:  DefaultFallbackCadenceDays,
-		RetryPolicy:          RetryPolicy{MaxRetries: 3, RetryIntervalMS: 1000},
-		VerdictCounts:        SpecSweepVerdictCounts{MissingValue: totalRegistered},
-		MissingValueCauses:   SpecSweepMissingCauses{SweepNotLoaded: totalRegistered},
-		CadenceBreakdown:     SpecSweepCadenceBreakdown{None: totalRegistered},
-		DefectCounts:         SpecSweepDefectCounts{NoSpec: totalRegistered},
-		BySource:             []SpecSweepSourceSummary{},
-		FailedSources:        []string{},
+		Metrics: SpecSweepMetrics{
+			MissingValueRatePct:      roundPct2(totalRegistered, totalRegistered),
+			ActualAvailabilityPct:    nil,
+			ActualAvailabilityStatus: ActualAvailabilityNotComputable,
+			ActualAvailabilityReason: "sweep report not loaded",
+		},
+		FallbackCadenceDays: DefaultFallbackCadenceDays,
+		RetryPolicy:         RetryPolicy{MaxRetries: 3, RetryIntervalMS: 1000},
+		VerdictCounts:       SpecSweepVerdictCounts{MissingValue: totalRegistered},
+		StalledBasis:        SpecSweepStalledBasis{},
+		MissingValueCauses:  SpecSweepMissingCauses{SweepNotLoaded: totalRegistered},
+		CadenceBreakdown:    SpecSweepCadenceBreakdown{None: totalRegistered},
+		DefectCounts:        SpecSweepDefectCounts{NoSpec: totalRegistered},
+		BySource:            []SpecSweepSourceSummary{},
+		FailedSources:       []string{},
+		ProviderIncidents:   []ProviderIncident{},
 		ExceptionQueueSummary: ExceptionQueueSummary{
 			Total: 0,
 			Owner: ExceptionQueueOwner,

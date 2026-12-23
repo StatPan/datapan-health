@@ -32,6 +32,7 @@
         "label_ko",
         "freshness_verified",
         "primary_reason",
+        "stalled_basis",
         "missing_cause",
         "reprobe_class",
         "primary_defect",
@@ -48,6 +49,17 @@
         "label_ko": { "enum": ["정상", "정체", "값 없음"] },
         "freshness_verified": { "type": "boolean" },
         "primary_reason": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stalled_basis": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "declared_cadence",
+            "fallback_365d",
+            "connection_failure",
+            "source_deleted",
+            "schema_mismatch"
+          ]
+        },
         "missing_cause": {
           "type": ["string", "null"],
           "enum": [
@@ -58,7 +70,20 @@
             "sweep_not_loaded"
           ]
         },
-        "reprobe_class": { "enum": ["none", "key_required", "no_response", "probe_blocked"] },
+        "reprobe_class": {
+          "enum": [
+            "none",
+            "key_required",
+            "request_build_defect",
+            "business_error",
+            "endpoint_html_redirect",
+            "schema_mismatch",
+            "probe_blocked",
+            "url_defect",
+            "dns_error",
+            "no_response"
+          ]
+        },
         "primary_defect": {
           "type": ["string", "null"],
           "enum": [
