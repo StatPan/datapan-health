@@ -687,6 +687,22 @@ PY
       exit 1
     fi
 
+    # Layer A stale-base guard: reject stale PR base SHAs before evaluating policy.
+    local live_base_tip=""
+    if ! live_base_tip="$(gh api "repos/${repo}/git/ref/heads/${target_base_ref}" --jq '.object.sha' 2>/dev/null)"; then
+      echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
+      exit 1
+    fi
+    live_base_tip="$(printf '%s' "$live_base_tip" | tr -d '\r\n ' | tr '[:upper:]' '[:lower:]')"
+    if ! is_hex40 "$live_base_tip"; then
+      echo "STATE=UNOBSERVABLE reason=live_base_tip_unavailable"
+      exit 1
+    fi
+    if [ "$live_base_tip" != "$target_base_sha" ]; then
+      echo "STATE=UNOBSERVABLE reason=base_sha_stale"
+      exit 1
+    fi
+
     if ! fetch_base_policy "$repo" "$target_base_sha" "$policy_tmp"; then
       echo "STATE=UNOBSERVABLE reason=review_policy_not_configured"
       exit 1

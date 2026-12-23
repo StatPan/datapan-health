@@ -49,6 +49,7 @@ GOVERNANCE_SCRIPT_EXACT = {
     "scripts/check-go-build-info-test.sh",
     "scripts/request-astra-review.sh",
     "scripts/test-request-astra-review.sh",
+    "scripts/check-stale-base-policy.sh",
 }
 
 GOVERNANCE_SCRIPT_PREFIXES = (

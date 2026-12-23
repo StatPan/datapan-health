@@ -546,6 +546,10 @@ if [[ "\$*" == *"/pulls/191"* ]]; then
   echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
   exit 0
 fi
+if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
+  echo "${BASE_A}"
+  exit 0
+fi
 if [[ "\$*" == *"/contents/config/independent-review-gate.v1.json"* && "\$*" == *"ref=${BASE_A}"* ]]; then
   echo '{"type":"file","path":"config/independent-review-gate.v1.json","encoding":"base64","content":"${POLICY_B64}"}'
   exit 0
@@ -569,6 +573,10 @@ if [[ "\$1" == "pr" && "\$2" == "merge" ]]; then
   echo "\$*" >> "$MERGE_LOG"
   exit 0
 fi
+if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
+  echo "${BASE_A}"
+  exit 0
+fi
 if [[ "\$*" == *"/pulls/191"* && "\$*" != *"/reviews"* ]]; then
   echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
   exit 0
@@ -578,6 +586,38 @@ EOF
 chmod +x "$GH_NOPOL_BIN/gh"
 expect_exit_stdout "verify live missing base-commit policy fails closed -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_not_configured$" \
   env PATH="$GH_NOPOL_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191
+
+# Stale base SHA vs live base branch tip fails closed
+GH_STALE_BASE_BIN="$TMP_DIR/gh-stale-base"
+mkdir -p "$GH_STALE_BASE_BIN"
+cat <<EOF > "$GH_STALE_BASE_BIN/gh"
+#!/usr/bin/env bash
+if [[ "\$1" == "pr" && "\$2" == "merge" ]]; then
+  echo "\$*" >> "$MERGE_LOG"
+  exit 0
+fi
+if [[ "\$*" == *"/git/ref/heads/main"* ]]; then
+  echo "${BASE_B}"
+  exit 0
+fi
+if [[ "\$*" == *"/pulls/191"* && "\$*" != *"/reviews"* ]]; then
+  echo '{"head":{"sha":"${HEAD_A}"},"base":{"sha":"${BASE_A}","ref":"main"}}'
+  exit 0
+fi
+if [[ "\$*" == *"/pulls/191/reviews"* ]]; then
+  echo '[${REV_JSON_ESC}]'
+  exit 0
+fi
+if [[ "\$*" == *"/contents/config/independent-review-gate.v1.json"* ]]; then
+  echo '{"type":"file","path":"config/independent-review-gate.v1.json","encoding":"base64","content":"${POLICY_B64}"}'
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$GH_STALE_BASE_BIN/gh"
+
+expect_exit_stdout "verify live stale base_sha vs live base tip -> exit 1" 1 "^STATE=UNOBSERVABLE reason=base_sha_stale$" \
+  env PATH="$GH_STALE_BASE_BIN:$PATH" "$SCRIPT" verify --repo StatPan/test --pr 191
 
 # =====================================================================
 # 8. merge subcommand: pins --match-head-commit on GO, blocks on failure
@@ -597,6 +637,53 @@ if [ "$LAST_RC" -eq 1 ] && [ ! -s "$MERGE_LOG" ]; then
 else
   record_fail "merge should have blocked rc=$LAST_RC log=$(cat "$MERGE_LOG")"
 fi
+
+: > "$MERGE_LOG"
+run_capture env PATH="$GH_STALE_BASE_BIN:$PATH" "$SCRIPT" merge --repo StatPan/test --pr 191
+if [ "$LAST_RC" -eq 1 ] && [ ! -s "$MERGE_LOG" ]; then
+  record_pass "merge does NOT invoke gh pr merge when base_sha is stale"
+else
+  record_fail "merge should have blocked on stale base rc=$LAST_RC log=$(cat "$MERGE_LOG")"
+fi
+
+# =====================================================================
+# 9. check-stale-base-policy.sh (portable CI guard)
+# =====================================================================
+STALE_GUARD="$(cd "$(dirname "$0")" && pwd)/check-stale-base-policy.sh"
+TEST_REPO="$TMP_DIR/stale-repo"
+mkdir -p "$TEST_REPO/.gira" "$TEST_REPO/config"
+git -C "$TEST_REPO" init -q -b main
+git -C "$TEST_REPO" config user.email "test@example.com"
+git -C "$TEST_REPO" config user.name "Test"
+echo "initial" > "$TEST_REPO/README.md"
+echo "finish_review_policy: none" > "$TEST_REPO/.gira/config.yaml"
+git -C "$TEST_REPO" add README.md .gira/config.yaml
+git -C "$TEST_REPO" commit -qm "base"
+C_BASE="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+echo "docs update" >> "$TEST_REPO/README.md"
+git -C "$TEST_REPO" add README.md
+git -C "$TEST_REPO" commit -qm "non-policy change"
+C_NONPOL="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+echo '{"schema_version":"independent-review-gate/v1"}' > "$TEST_REPO/config/independent-review-gate.v1.json"
+git -C "$TEST_REPO" add config/independent-review-gate.v1.json
+git -C "$TEST_REPO" commit -qm "add gate file"
+C_GATE="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+echo "finish_review_policy: required_or_recorded_independent" > "$TEST_REPO/.gira/config.yaml"
+git -C "$TEST_REPO" add .gira/config.yaml
+git -C "$TEST_REPO" commit -qm "enable policy"
+C_POL="$(git -C "$TEST_REPO" rev-parse HEAD)"
+
+expect_exit_stdout "stale-base guard same commit -> exit 0" 0 "^BASE_POLICY_CURRENT$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_BASE" --live-base-sha "$C_BASE"
+expect_exit_stdout "stale-base guard non-policy commit -> exit 0" 0 "^BASE_POLICY_CURRENT$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_BASE" --live-base-sha "$C_NONPOL"
+expect_exit_stdout "stale-base guard gate file added -> exit 1" 1 "^STALE_BASE_POLICY_DRIFT changed=config/independent-review-gate.v1.json$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_BASE" --live-base-sha "$C_GATE"
+expect_exit_stdout "stale-base guard config.yaml changed -> exit 1" 1 "^STALE_BASE_POLICY_DRIFT changed=\.gira/config\.yaml$" \
+  bash "$STALE_GUARD" --repo-dir "$TEST_REPO" --base-sha "$C_GATE" --live-base-sha "$C_POL"
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
