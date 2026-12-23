@@ -68,6 +68,14 @@ class CISelectScopeTest(unittest.TestCase):
         self.assertFalse(res["run_docker"])
         self.assertFalse(res["run_go_unit"])
 
+    def test_review_gate_scripts_classified_as_governance(self) -> None:
+        for path in ("scripts/request-astra-review.sh", "scripts/test-request-astra-review.sh"):
+            res = MOD.classify([path])
+            self.assertFalse(res["run_full"], f"expected scoped CI for {path}")
+            self.assertTrue(res["run_governance"])
+            self.assertFalse(res["run_docker"])
+            self.assertFalse(res["run_go_unit"])
+
     def test_governance_root_doc_runs_lightweight_governance_only(self) -> None:
         res = MOD.classify(["SECURITY.md"])
         self.assertTrue(res["docs_only"])

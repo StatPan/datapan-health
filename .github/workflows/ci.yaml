@@ -74,6 +74,13 @@ jobs:
       - run: make runtime-publication-contract
       - run: sh scripts/check-go-build-info-test.sh
 
+  review-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Review gate conformance suite
+        run: bash scripts/test-request-astra-review.sh
+
   go-tests:
     needs: changes
     if: needs.changes.outputs.run_go_unit == 'true' || needs.changes.outputs.run_archive_smoke == 'true' || needs.changes.outputs.run_visual == 'true'
@@ -153,7 +160,7 @@ jobs:
   # leave the `go` status check stuck in pending.
   go:
     if: always()
-    needs: [changes, governance, go-tests, docker-smoke, diagnostics]
+    needs: [changes, review-gate, governance, go-tests, docker-smoke, diagnostics]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate selective CI gate
@@ -162,6 +169,7 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RUN_FULL: ${{ needs.changes.outputs.run_full }}
           RES_CHANGES: ${{ needs.changes.result }}
+          RES_REVIEW_GATE: ${{ needs.review-gate.result }}
           RES_GOVERNANCE: ${{ needs.governance.result }}
           RES_GO_TESTS: ${{ needs.go-tests.result }}
           RES_DOCKER: ${{ needs.docker-smoke.result }}
@@ -172,6 +180,7 @@ jobs:
             echo "### Selective CI Gate (\`go\`)"
             echo "- reason: \`${REASON:-unknown}\` (docs_only=\`${DOCS_ONLY:-unknown}\`, run_full=\`${RUN_FULL:-unknown}\`)"
             echo "- changes: \`${RES_CHANGES}\`"
+            echo "- review-gate: \`${RES_REVIEW_GATE}\`"
             echo "- governance: \`${RES_GOVERNANCE}\`"
             echo "- go-tests: \`${RES_GO_TESTS}\`"
             echo "- docker-smoke: \`${RES_DOCKER}\`"
@@ -180,6 +189,10 @@ jobs:
 
           if [ "$RES_CHANGES" != "success" ]; then
             echo "changes job failed: $RES_CHANGES" >&2
+            exit 1
+          fi
+          if [ "$RES_REVIEW_GATE" != "success" ]; then
+            echo "review-gate job failed: $RES_REVIEW_GATE" >&2
             exit 1
           fi
           for pair in \

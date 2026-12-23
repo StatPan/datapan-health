@@ -47,6 +47,8 @@ GOVERNANCE_SCRIPT_EXACT = {
     "scripts/check-runtime-publication-workflow.sh",
     "scripts/check-go-build-info.sh",
     "scripts/check-go-build-info-test.sh",
+    "scripts/request-astra-review.sh",
+    "scripts/test-request-astra-review.sh",
 }
 
 GOVERNANCE_SCRIPT_PREFIXES = (
