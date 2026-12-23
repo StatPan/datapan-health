@@ -1060,6 +1060,15 @@ func parseDatasetUpdatedAt(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// Date-only updates are parsed as end-of-day UTC. Accept today's date,
+// but never apply timestamp clock skew to a later calendar day.
+func updatedAtWithinFutureBound(raw string, parsed, now time.Time) bool {
+	if len(strings.TrimSpace(raw)) == len(time.DateOnly) {
+		return parsed.Before(now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour))
+	}
+	return !parsed.After(now.UTC().Add(5 * time.Minute))
+}
+
 func isAuthGateReason(reason string) bool {
 	switch strings.ToUpper(strings.TrimSpace(reason)) {
 	case "AUTH_GATE_OK", "HTTP_401_AUTH", "HTTP_403_AUTH":
@@ -1152,6 +1161,9 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 	}
 
 	updatedAt, updatedOK := parseDatasetUpdatedAt(entry.LastUpdatedAt)
+	if updatedOK && !updatedAtWithinFutureBound(entry.LastUpdatedAt, updatedAt, now) {
+		updatedOK = false
+	}
 	if !updatedOK {
 		addDefect(SpecDefectMissingUpdatedAt)
 	}
@@ -1632,7 +1644,8 @@ func RunSpecSweepWithInputs(
 			org = entry.Organization
 		}
 		safeUpdatedAt := "invalid"
-		if _, ok := parseDatasetUpdatedAt(entry.LastUpdatedAt); ok {
+		if parsedUpdatedAt, ok := parseDatasetUpdatedAt(entry.LastUpdatedAt); ok &&
+			updatedAtWithinFutureBound(entry.LastUpdatedAt, parsedUpdatedAt, now) {
 			safeUpdatedAt = strings.TrimSpace(entry.LastUpdatedAt)
 		}
 
@@ -2122,11 +2135,7 @@ func sanitizeServedTimestamp(raw string, now time.Time) string {
 	if !ok {
 		return ""
 	}
-	if len(trimmed) == len("2006-01-02") {
-		if parsed.After(now.UTC().Add(48 * time.Hour)) {
-			return ""
-		}
-	} else if parsed.After(now.UTC().Add(5 * time.Minute)) {
+	if !updatedAtWithinFutureBound(trimmed, parsed, now) {
 		return ""
 	}
 	return trimmed
@@ -2541,13 +2550,7 @@ func validLookupUpdatedAt(raw string, now time.Time) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if len(trimmed) == len("2006-01-02") {
-		// A date-only update is stored as end-of-day, so allow at most one day
-		// ahead of the evaluation clock; clearly future evidence is untrusted.
-		if parsed.After(now.UTC().Add(48 * time.Hour)) {
-			return "", false
-		}
-	} else if parsed.After(now.UTC().Add(5 * time.Minute)) {
+	if !updatedAtWithinFutureBound(trimmed, parsed, now) {
 		return "", false
 	}
 	return trimmed, true

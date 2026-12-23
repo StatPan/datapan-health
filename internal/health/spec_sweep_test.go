@@ -1826,3 +1826,234 @@ func TestSummaryAndLookupMarkStaleLivenessInputAndCache(t *testing.T) {
 		t.Fatalf("cached entry did not expire past its cadence threshold: %+v", got)
 	}
 }
+
+func assertLookupMatchesSweepEntry(t *testing.T, want, got DatasetSweepResult) {
+	t.Helper()
+	strPtr := func(v *string) string {
+		if v == nil {
+			return "<nil>"
+		}
+		return *v
+	}
+	delta := func() string {
+		return "sweep=" + want.DatasetID + " lookup=" + got.DatasetID +
+			" verdict=" + want.Verdict + "/" + got.Verdict +
+			" confirmed=" + boolText(want.Confirmed) + "/" + boolText(got.Confirmed) +
+			" provisional=" + boolText(want.Provisional) + "/" + boolText(got.Provisional) +
+			" fresh=" + boolText(want.FreshnessVerified) + "/" + boolText(got.FreshnessVerified) +
+			" evidence=" + want.EvidenceState + "/" + got.EvidenceState +
+			" reason=" + want.PrimaryReason + "/" + got.PrimaryReason +
+			" cause=" + strPtr(want.MissingCause) + "/" + strPtr(got.MissingCause) +
+			" basis=" + strPtr(want.StalledBasis) + "/" + strPtr(got.StalledBasis) +
+			" updated=" + strPtr(want.LastUpdatedAt) + "/" + strPtr(got.LastUpdatedAt)
+	}
+	if got.Verdict != want.Verdict || got.Confirmed != want.Confirmed ||
+		got.Provisional != want.Provisional || got.FreshnessVerified != want.FreshnessVerified ||
+		got.EvidenceState != want.EvidenceState || got.PrimaryReason != want.PrimaryReason ||
+		got.CadenceSource != want.CadenceSource ||
+		strPtr(got.MissingCause) != strPtr(want.MissingCause) ||
+		strPtr(got.StalledBasis) != strPtr(want.StalledBasis) ||
+		strPtr(got.LastUpdatedAt) != strPtr(want.LastUpdatedAt) {
+		t.Fatalf("lookup evidence disagrees with sweep entry: %s", delta())
+	}
+}
+
+func boolText(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func TestFutureInventoryDatesCannotInflateConfirmedCoverage(t *testing.T) {
+	now := time.Now().UTC()
+	future := now.Add(14 * 24 * time.Hour).Format(time.RFC3339)
+	stamp := now.Format(time.RFC3339)
+	inv := SpecSweepInventory{
+		SchemaVersion:        "datapan.health-coverage-inventory.v1",
+		GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Entries: []DatasetSpecInput{
+			{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: future},
+			{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: future},
+			{ID: "data_go_kr:3", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: future},
+		},
+	}
+	liveness := map[string]DatasetLiveObservation{
+		"data_go_kr:1": {Present: true, Status: LivenessStatusOperational},
+		"data_go_kr:2": {Present: true, Status: LivenessStatusOperational},
+		"data_go_kr:3": {Present: true, Status: LivenessStatusOperational},
+	}
+	inputs := SpecSweepInputs{
+		LivenessRequested: true, LivenessComplete: true, LivenessPages: 3,
+		LivenessGeneratedAtFirst: stamp, LivenessGeneratedAtLast: stamp,
+		DependenciesRequested: true, DependenciesComplete: true,
+	}
+	report := RunSpecSweepWithInputs(inv, nil, liveness, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled, inputs)
+	s := report.Summary
+	if s.Metrics.ConfirmedHealthyCount != 0 || s.Metrics.ConfirmedJudgedCount != 0 ||
+		s.Metrics.ProvisionalHealthyCount != 0 || s.VerdictCounts.Healthy != 0 ||
+		s.VerdictCounts.MissingValue != 3 || s.MissingValueCauses.MissingUpdatedAt != 3 {
+		t.Fatalf("14-day future inventory dates inflated confirmed coverage: metrics=%+v verdicts=%+v causes=%+v", s.Metrics, s.VerdictCounts, s.MissingValueCauses)
+	}
+	for _, entry := range report.Entries {
+		if entry.Verdict != SpecVerdictMissingValue || entry.Confirmed || entry.Provisional || entry.FreshnessVerified ||
+			entry.MissingCause == nil || *entry.MissingCause != MissingCauseMissingUpdatedAt || entry.LastUpdatedAt != nil {
+			t.Fatalf("future-dated entry was trusted as coverage: %+v", entry)
+		}
+	}
+	summaryBytes, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemas.ValidateHealthSpecSweepV1(summaryBytes); err != nil {
+		t.Fatalf("future-dated summary schema invalid: %v", err)
+	}
+	if gate := EvaluateSpecSweepGate(s, DefaultSpecSweepGatePolicy()); gate.Passed ||
+		!strings.Contains(strings.Join(gate.FailedChecks, ";"), "confirmed_judged_ratio=0/3") {
+		t.Fatalf("future-dated coverage passed gate: %+v", gate)
+	}
+
+	summaryPath, entriesPath := writeSpecSweepFixtureFiles(t, t.TempDir(), s, report.Entries)
+	rec := serveCoverageHandler(t, summaryPath, entriesPath, "/datapan/v1/coverage")
+	if rec.Code != http.StatusOK || schemas.ValidateHealthSpecSweepV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("summary route failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var served SpecSweepDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &served); err != nil {
+		t.Fatal(err)
+	}
+	if served.Metrics.ConfirmedHealthyCount != 0 || served.Metrics.ConfirmedJudgedCount != 0 ||
+		EvaluateSpecSweepGate(served, DefaultSpecSweepGatePolicy()).Passed {
+		t.Fatalf("served summary trusted future dates: %+v", served.Metrics)
+	}
+
+	lookupRec := serveCoverageHandler(t, summaryPath, entriesPath,
+		"/datapan/v1/coverage/lookup?dataset_ids=data_go_kr:1,data_go_kr:2,data_go_kr:3")
+	if lookupRec.Code != http.StatusOK || schemas.ValidateHealthCoverageLookupV1(lookupRec.Body.Bytes()) != nil {
+		t.Fatalf("lookup route failed: HTTP=%d body=%s", lookupRec.Code, lookupRec.Body.String())
+	}
+	var lookup CoverageLookupDocument
+	if err := json.Unmarshal(lookupRec.Body.Bytes(), &lookup); err != nil {
+		t.Fatal(err)
+	}
+	if len(lookup.Results) != len(report.Entries) {
+		t.Fatalf("lookup row count=%d want %d", len(lookup.Results), len(report.Entries))
+	}
+	byID := map[string]DatasetSweepResult{}
+	for _, item := range lookup.Results {
+		byID[item.DatasetID] = item
+	}
+	for _, want := range report.Entries {
+		got, ok := byID[want.DatasetID]
+		if !ok {
+			t.Fatalf("lookup missing %s", want.DatasetID)
+		}
+		assertLookupMatchesSweepEntry(t, want, got)
+	}
+
+	// A positive current control proves the rejection is specific to future dates.
+	currentInv := inv
+	currentInv.Entries = nil
+	for i := 1; i <= 3; i++ {
+		currentInv.Entries = append(currentInv.Entries, DatasetSpecInput{
+			ID: "data_go_kr:current-" + string(rune('0'+i)), Source: "data_go_kr",
+			UpdateCadence: "daily", Status: "active", OperationsCount: 1,
+			LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
+		})
+	}
+	currentLive := map[string]DatasetLiveObservation{}
+	for _, entry := range currentInv.Entries {
+		currentLive[entry.ID] = DatasetLiveObservation{Present: true, Status: LivenessStatusOperational}
+	}
+	currentReport := RunSpecSweepWithInputs(currentInv, nil, currentLive, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 3, SpecAutomationScheduled, inputs)
+	if gate := EvaluateSpecSweepGate(currentReport.Summary, DefaultSpecSweepGatePolicy()); !gate.Passed ||
+		currentReport.Summary.Metrics.ConfirmedHealthyCount != 3 {
+		t.Fatalf("current-timestamp positive control failed: gate=%+v metrics=%+v", gate, currentReport.Summary.Metrics)
+	}
+}
+
+func TestDateOnlyUpdateAtUTCMidnight(t *testing.T) {
+	const raw = "2027-01-01"
+	parsed, ok := parseDatasetUpdatedAt(raw)
+	midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !ok || updatedAtWithinFutureBound(raw, parsed, midnight.Add(-time.Nanosecond)) ||
+		!updatedAtWithinFutureBound(raw, parsed, midnight) {
+		t.Fatal("date-only evidence must become admissible at UTC midnight")
+	}
+}
+
+func TestFutureUpdatedAtBoundariesMatchLookup(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	missing := MissingCauseMissingUpdatedAt
+	cases := []struct {
+		name            string
+		raw             string
+		wantVerdict     string
+		wantConfirmed   bool
+		wantFresh       bool
+		wantProvisional bool
+		wantCause       *string
+		wantTimestamp   bool
+	}{
+		{"recent past", now.Add(-time.Hour).Format(time.RFC3339), SpecVerdictHealthy, true, true, false, nil, true},
+		{"future skew inclusive bound", now.Add(5 * time.Minute).Format(time.RFC3339), SpecVerdictHealthy, true, true, false, nil, true},
+		{"future skew beyond bound", now.Add(5*time.Minute + time.Second).Format(time.RFC3339), SpecVerdictMissingValue, false, false, false, &missing, false},
+		{"date-only today", now.Format(time.DateOnly), SpecVerdictHealthy, true, true, false, nil, true},
+		{"date-only tomorrow", now.Add(24 * time.Hour).Format(time.DateOnly), SpecVerdictMissingValue, false, false, false, &missing, false},
+		{"date-only day after tomorrow", now.Add(48 * time.Hour).Format(time.DateOnly), SpecVerdictMissingValue, false, false, false, &missing, false},
+		{"far future", now.Add(14 * 24 * time.Hour).Format(time.RFC3339), SpecVerdictMissingValue, false, false, false, &missing, false},
+		{"stale past beyond cadence", now.Add(-49 * time.Hour).Format(time.RFC3339), SpecVerdictStalled, true, false, false, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := DatasetSpecInput{
+				ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "daily", Status: "active",
+				OperationsCount: 1, LastUpdatedAt: tc.raw,
+			}
+			inv := SpecSweepInventory{
+				SchemaVersion:        "datapan.health-coverage-inventory.v1",
+				GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+				SourceRegistrySHA256: strings.Repeat("a", 64),
+				Entries:              []DatasetSpecInput{entry},
+			}
+			liveness := map[string]DatasetLiveObservation{
+				entry.ID: {Present: true, Status: LivenessStatusOperational},
+			}
+			inputs := SpecSweepInputs{
+				LivenessRequested: true, LivenessComplete: true, LivenessPages: 1,
+				LivenessGeneratedAtFirst: now.Format(time.RFC3339), LivenessGeneratedAtLast: now.Format(time.RFC3339),
+				DependenciesRequested: true, DependenciesComplete: true,
+			}
+			report := RunSpecSweepWithInputs(inv, nil, liveness, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+				RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled, inputs)
+			got := report.Entries[0]
+			if got.Verdict != tc.wantVerdict || got.Confirmed != tc.wantConfirmed ||
+				got.FreshnessVerified != tc.wantFresh || got.Provisional != tc.wantProvisional {
+				t.Fatalf("unexpected verdict state for %q: %+v", tc.raw, got)
+			}
+			if tc.wantCause == nil {
+				if got.MissingCause != nil {
+					t.Fatalf("unexpected missing cause for %q: %+v", tc.raw, got)
+				}
+			} else if got.MissingCause == nil || *got.MissingCause != *tc.wantCause {
+				t.Fatalf("missing cause for %q = %v want %q", tc.raw, got.MissingCause, *tc.wantCause)
+			}
+			if tc.wantTimestamp {
+				if got.LastUpdatedAt == nil || *got.LastUpdatedAt != strings.TrimSpace(tc.raw) {
+					t.Fatalf("credible timestamp for %q was discarded: %+v", tc.raw, got)
+				}
+			} else if got.LastUpdatedAt != nil {
+				t.Fatalf("untrusted future timestamp for %q was retained: %+v", tc.raw, got)
+			}
+			summaryPath, entriesPath := writeSpecSweepFixtureFiles(t, t.TempDir(), report.Summary, report.Entries)
+			lookup, err := NewFileSpecSweepSource(summaryPath, entriesPath).Lookup(context.Background(), []string{entry.ID}, now)
+			if err != nil || len(lookup.Results) != 1 {
+				t.Fatalf("boundary lookup failed: err=%v results=%+v", err, lookup.Results)
+			}
+			assertLookupMatchesSweepEntry(t, got, lookup.Results[0])
+		})
+	}
+}

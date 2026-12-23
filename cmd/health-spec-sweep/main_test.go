@@ -22,23 +22,47 @@ func freshTimestamp(age time.Duration) string {
 }
 
 func livenessPage(generatedAt string, offset, total int, hasMore bool, next any, ids ...string) string {
-	return livenessPageWithLastCheckedAt(generatedAt, "", offset, total, hasMore, next, ids...)
+	return livenessPageWithLastCheckedAt(generatedAt, generatedAt, offset, total, hasMore, next, ids...)
 }
 
 func livenessPageWithLastCheckedAt(generatedAt, lastCheckedAt string, offset, total int, hasMore bool, next any, ids ...string) string {
 	entries := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
-		entry := map[string]any{
-			"dataset_id":  id,
-			"status":      "operational",
-			"http_status": 200,
-			"reason":      "",
-		}
-		if lastCheckedAt != "" {
-			entry["last_checked_at"] = lastCheckedAt
-		}
+		entry := livenessEntry(id)
+		entry["last_checked_at"] = lastCheckedAt
 		entries = append(entries, entry)
 	}
+	return livenessPageJSON(generatedAt, offset, total, hasMore, next, entries)
+}
+
+func livenessPageWithoutLastCheckedAt(generatedAt string, offset, total int, hasMore bool, next any, ids ...string) string {
+	entries := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		entries = append(entries, livenessEntry(id))
+	}
+	return livenessPageJSON(generatedAt, offset, total, hasMore, next, entries)
+}
+
+func livenessPageWithRawLastCheckedAt(generatedAt string, lastCheckedAt any, offset, total int, hasMore bool, next any, ids ...string) string {
+	entries := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		entry := livenessEntry(id)
+		entry["last_checked_at"] = lastCheckedAt
+		entries = append(entries, entry)
+	}
+	return livenessPageJSON(generatedAt, offset, total, hasMore, next, entries)
+}
+
+func livenessEntry(id string) map[string]any {
+	return map[string]any{
+		"dataset_id":  id,
+		"status":      "operational",
+		"http_status": 200,
+		"reason":      "",
+	}
+}
+
+func livenessPageJSON(generatedAt string, offset, total int, hasMore bool, next any, entries []map[string]any) string {
 	payload := map[string]any{
 		"generated_at": generatedAt,
 		"pagination": map[string]any{
@@ -212,18 +236,20 @@ func TestFetchLivenessRejectsMalformedAndInconsistentPages(t *testing.T) {
 		{
 			name: "final count mismatch",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(livenessPage("t", 0, 2, false, nil, "data_go_kr:1")))
+				generatedAt := freshTimestamp(time.Minute)
+				_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 2, false, nil, "data_go_kr:1")))
 			},
 			wantReason: health.InputReasonIncompletePage,
 		},
 		{
 			name: "duplicate dataset across pages",
 			handler: func(w http.ResponseWriter, r *http.Request) {
+				generatedAt := freshTimestamp(time.Minute)
 				if r.URL.Query().Get("offset") == "0" {
-					_, _ = w.Write([]byte(livenessPage("t", 0, 2, true, 1, "data_go_kr:1")))
+					_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 2, true, 1, "data_go_kr:1")))
 					return
 				}
-				_, _ = w.Write([]byte(livenessPage("t", 1, 2, false, nil, "data_go_kr:1")))
+				_, _ = w.Write([]byte(livenessPage(generatedAt, 1, 2, false, nil, "data_go_kr:1")))
 			},
 			wantReason: health.InputReasonParseFailed,
 		},
@@ -433,7 +459,7 @@ func TestFetchLivenessRequiresGeneratedAtOnEveryPage(t *testing.T) {
 		case "0":
 			_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 3, true, 1, "data_go_kr:1")))
 		case "1":
-			_, _ = w.Write([]byte(livenessPage("", 1, 3, true, 2, "data_go_kr:2")))
+			_, _ = w.Write([]byte(livenessPageWithLastCheckedAt("", generatedAt, 1, 3, true, 2, "data_go_kr:2")))
 		case "2":
 			_, _ = w.Write([]byte(livenessPage(generatedAt, 2, 3, false, nil, "data_go_kr:3")))
 		default:
@@ -519,20 +545,24 @@ func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
 	}
 }
 
-func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string {
+func writeDatasetInventory(t *testing.T, dir string, now time.Time, ids ...string) string {
 	t.Helper()
 	path := filepath.Join(dir, "inventory.json")
-	inventory := map[string]any{
-		"schema_version": "datapan.health-coverage-inventory.v1",
-		"generated_at":   now.Format(time.RFC3339),
-		"entries": []map[string]any{{
-			"id":               "data_go_kr:1",
+	entries := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		entries = append(entries, map[string]any{
+			"id":               id,
 			"source":           "data_go_kr",
 			"update_cadence":   "hourly",
 			"status":           "active",
 			"operations_count": 1,
 			"last_updated_at":  now.Add(-time.Hour).Format(time.RFC3339),
-		}},
+		})
+	}
+	inventory := map[string]any{
+		"schema_version": "datapan.health-coverage-inventory.v1",
+		"generated_at":   now.Format(time.RFC3339),
+		"entries":        entries,
 	}
 	raw, err := json.Marshal(inventory)
 	if err != nil {
@@ -544,13 +574,18 @@ func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string
 	return path
 }
 
+func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string {
+	t.Helper()
+	return writeDatasetInventory(t, dir, now, "data_go_kr:1")
+}
+
 func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) {
 	dependencyBody := validDependencyDocument()
 	generatedAt := freshTimestamp(time.Minute)
 	var failLiveness atomic.Bool
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failLiveness.Load() {
-			_, _ = w.Write([]byte(livenessPage("", 0, 1, false, nil, "data_go_kr:1")))
+			_, _ = w.Write([]byte(livenessPageWithLastCheckedAt("", generatedAt, 0, 1, false, nil, "data_go_kr:1")))
 			return
 		}
 		_, _ = w.Write([]byte(livenessPage(generatedAt, 0, 1, false, nil, "data_go_kr:1")))
@@ -677,7 +712,7 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 
 func TestFetchLivenessRejectsNonTimestampGeneratedAt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(livenessPage("invalid-timestamp", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPageWithLastCheckedAt("invalid-timestamp", freshTimestamp(time.Minute), 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer server.Close()
 	var calls atomic.Int64
@@ -812,7 +847,7 @@ func TestNonfiniteGatePolicyStillWritesGateDiagnostic(t *testing.T) {
 
 func TestFetchLivenessRejectsFutureGeneratedAt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(livenessPage("2099-01-01T00:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+		_, _ = w.Write([]byte(livenessPageWithLastCheckedAt("2099-01-01T00:00:00Z", freshTimestamp(time.Minute), 0, 1, false, nil, "data_go_kr:1")))
 	}))
 	defer server.Close()
 	var calls atomic.Int64
@@ -1185,6 +1220,125 @@ func TestFetchLivenessRejectsStaleGenerationAndObservedTimes(t *testing.T) {
 	}
 }
 
+func TestFetchLivenessRequiresValidObservationTimeAndChronology(t *testing.T) {
+	now := time.Now().UTC()
+	pageGeneratedAt := now.Add(-130 * time.Minute)
+	postGenerationAt := pageGeneratedAt.Add(119 * time.Minute)
+	beforeGenerationAt := pageGeneratedAt.Add(-time.Minute)
+	edgePageGeneratedAt := now.Add(-2 * time.Minute)
+	edgePostGenerationAt := edgePageGeneratedAt.Add(time.Nanosecond)
+
+	invalidCases := []struct {
+		name        string
+		body        string
+		wantErrPart string
+	}{
+		{
+			name:        "missing last_checked_at",
+			body:        livenessPageWithoutLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "missing last_checked_at",
+		},
+		{
+			name:        "null last_checked_at",
+			body:        livenessPageWithRawLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), nil, 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "missing last_checked_at",
+		},
+		{
+			name:        "blank last_checked_at",
+			body:        livenessPageWithRawLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), "", 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "blank last_checked_at",
+		},
+		{
+			name:        "whitespace only last_checked_at",
+			body:        livenessPageWithRawLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), "   ", 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "blank last_checked_at",
+		},
+		{
+			name:        "malformed last_checked_at",
+			body:        livenessPageWithLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), "not-a-timestamp", 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "malformed last_checked_at",
+		},
+		{
+			name:        "non-string last_checked_at",
+			body:        livenessPageWithRawLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), 1700000000, 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "malformed liveness entry",
+		},
+		{
+			name:        "observation 119 minutes after page generation",
+			body:        livenessPageWithLastCheckedAt(pageGeneratedAt.Format(time.RFC3339Nano), postGenerationAt.Format(time.RFC3339Nano), 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "after page generated_at",
+		},
+		{
+			name:        "observation one nanosecond after page generation",
+			body:        livenessPageWithLastCheckedAt(edgePageGeneratedAt.Format(time.RFC3339Nano), edgePostGenerationAt.Format(time.RFC3339Nano), 0, 1, false, nil, "data_go_kr:1"),
+			wantErrPart: "after page generated_at",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil {
+				t.Fatalf("invalid liveness observation accepted/failed wrong: %+v", res)
+			}
+			if !strings.Contains(res.Err.Error(), tc.wantErrPart) {
+				t.Fatalf("error=%q does not contain %q", res.Err.Error(), tc.wantErrPart)
+			}
+			if len(res.Observations) != 0 {
+				t.Fatalf("invalid liveness observation retained entries: %+v", res.Observations)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name        string
+		generatedAt string
+		lastChecked string
+	}{
+		{
+			name:        "observation equal to page generation",
+			generatedAt: pageGeneratedAt.Format(time.RFC3339Nano),
+			lastChecked: pageGeneratedAt.Format(time.RFC3339Nano),
+		},
+		{
+			name:        "observation before page generation",
+			generatedAt: pageGeneratedAt.Format(time.RFC3339Nano),
+			lastChecked: beforeGenerationAt.Format(time.RFC3339Nano),
+		},
+		{
+			name:        "padded timestamps normalized",
+			generatedAt: " " + pageGeneratedAt.Format(time.RFC3339Nano) + " ",
+			lastChecked: " " + beforeGenerationAt.Format(time.RFC3339Nano) + " ",
+		},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(livenessPageWithLastCheckedAt(tc.generatedAt, tc.lastChecked, 0, 1, false, nil, "data_go_kr:1")))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if !res.Complete || res.Reason != "" || res.Err != nil {
+				t.Fatalf("valid liveness observation rejected: %+v", res)
+			}
+			obs := res.Observations["data_go_kr:1"]
+			if !obs.Present || obs.Status != health.LivenessStatusOperational || obs.HTTPStatus != 200 {
+				t.Fatalf("valid liveness observation not retained: %+v", res.Observations)
+			}
+			if len(exceptions) != 0 {
+				t.Fatalf("valid liveness observation produced exceptions: %+v", exceptions)
+			}
+		})
+	}
+}
+
 func TestFetchDependenciesRejectsStaleGenerationAndObservedTimes(t *testing.T) {
 	ids := health.ExpectedDependencyOperationIDs()
 	fresh := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
@@ -1405,6 +1559,177 @@ func TestRunOnceStaleInputsPreserveCanonicalAndWriteDiagnostics(t *testing.T) {
 	}
 	if !gate.Passed || len(gate.FailedChecks) != 0 {
 		t.Fatalf("fresh recovery gate did not pass: %+v", gate)
+	}
+}
+
+func TestRunOnceRequiresValidLivenessObservationTimesAcrossPages(t *testing.T) {
+	ids := []string{"data_go_kr:1", "data_go_kr:2", "data_go_kr:3"}
+	now := time.Now().UTC()
+	pageGeneratedAt := now.Add(-130 * time.Minute).Format(time.RFC3339Nano)
+	postGenerationAt := now.Add(-11 * time.Minute).Format(time.RFC3339Nano)
+	cases := []struct {
+		name     string
+		pageFor  func(offset int, id string, hasMore bool, next any) string
+		wantPass bool
+	}{
+		{
+			name: "missing observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithoutLastCheckedAt(pageGeneratedAt, offset, len(ids), hasMore, next, id)
+			},
+		},
+		{
+			name: "null observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithRawLastCheckedAt(pageGeneratedAt, nil, offset, len(ids), hasMore, next, id)
+			},
+		},
+		{
+			name: "blank observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithLastCheckedAt(pageGeneratedAt, "", offset, len(ids), hasMore, next, id)
+			},
+		},
+		{
+			name: "malformed observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithLastCheckedAt(pageGeneratedAt, "not-a-timestamp", offset, len(ids), hasMore, next, id)
+			},
+		},
+		{
+			name: "post-generation observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithLastCheckedAt(pageGeneratedAt, postGenerationAt, offset, len(ids), hasMore, next, id)
+			},
+		},
+		{
+			name: "valid observation times across three pages",
+			pageFor: func(offset int, id string, hasMore bool, next any) string {
+				return livenessPageWithLastCheckedAt(pageGeneratedAt, pageGeneratedAt, offset, len(ids), hasMore, next, id)
+			},
+			wantPass: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			inventoryPath := writeDatasetInventory(t, dir, time.Now().UTC(), ids...)
+			pages := make([]string, len(ids))
+			for offset, id := range ids {
+				hasMore := offset < len(ids)-1
+				var next any
+				if hasMore {
+					next = offset + 1
+				}
+				pages[offset] = tc.pageFor(offset, id, hasMore, next)
+			}
+			livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("offset") {
+				case "0":
+					_, _ = w.Write([]byte(pages[0]))
+				case "1":
+					_, _ = w.Write([]byte(pages[1]))
+				case "2":
+					_, _ = w.Write([]byte(pages[2]))
+				default:
+					http.Error(w, "unexpected offset", http.StatusBadRequest)
+				}
+			}))
+			defer livenessServer.Close()
+			dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(validDependencyDocument()))
+			}))
+			defer dependenciesServer.Close()
+
+			outPath := filepath.Join(dir, "summary.json")
+			entriesPath := filepath.Join(dir, "entries.ndjson")
+			excPath := filepath.Join(dir, "queue.json")
+			gatePath := filepath.Join(dir, "gate.json")
+			passed, err := runOnce(
+				inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+				outPath, entriesPath, excPath, gatePath, "",
+				false, 1, time.Second, 5,
+				health.RetryPolicy{MaxRetries: 0}, true, health.DefaultSpecSweepGatePolicy(), health.SpecAutomationScheduled,
+			)
+			if err != nil {
+				t.Fatalf("runOnce returned error instead of diagnostics: %v", err)
+			}
+			if tc.wantPass {
+				if !passed {
+					diagnostic, _ := os.ReadFile(failedOutputPath(outPath))
+					t.Fatalf("valid three-page liveness feed failed: summary=%s", diagnostic)
+				}
+				summaryBytes, readErr := os.ReadFile(outPath)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err := schemas.ValidateHealthSpecSweepV1(summaryBytes); err != nil {
+					t.Fatalf("valid summary schema invalid: %v", err)
+				}
+				var doc health.SpecSweepDocument
+				if err := json.Unmarshal(summaryBytes, &doc); err != nil {
+					t.Fatal(err)
+				}
+				ic := doc.InputCompleteness
+				if ic == nil || ic.Status != health.InputStatusComplete || !ic.LivenessComplete {
+					t.Fatalf("valid liveness inputs not complete: %+v", ic)
+				}
+				if doc.LivenessSummary.Joined != len(ids) || doc.LivenessSummary.Expected != len(ids) ||
+					doc.LivenessSummary.Unjoined != 0 || doc.LivenessSummary.Operational != len(ids) {
+					t.Fatalf("valid liveness observations not joined: %+v", doc.LivenessSummary)
+				}
+				gateBytes, readErr := os.ReadFile(gatePath)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var gate health.SpecSweepGateResult
+				if err := json.Unmarshal(gateBytes, &gate); err != nil {
+					t.Fatal(err)
+				}
+				if !gate.Passed || len(gate.FailedChecks) != 0 {
+					t.Fatalf("valid three-page liveness feed gate did not pass: %+v", gate)
+				}
+				return
+			}
+
+			if passed {
+				t.Fatal("invalid liveness observation times unexpectedly passed")
+			}
+			for _, canonical := range []string{outPath, entriesPath, excPath, gatePath} {
+				if _, statErr := os.Stat(canonical); !os.IsNotExist(statErr) {
+					t.Fatalf("failed first run created canonical output %s: %v", canonical, statErr)
+				}
+			}
+			summaryBytes, readErr := os.ReadFile(failedOutputPath(outPath))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if err := schemas.ValidateHealthSpecSweepV1(summaryBytes); err != nil {
+				t.Fatalf("failed diagnostic summary schema invalid: %v", err)
+			}
+			var doc health.SpecSweepDocument
+			if err := json.Unmarshal(summaryBytes, &doc); err != nil {
+				t.Fatal(err)
+			}
+			ic := doc.InputCompleteness
+			if ic == nil || ic.Status != health.InputStatusPartial || ic.LivenessComplete || ic.LivenessReason != health.InputReasonParseFailed {
+				t.Fatalf("invalid liveness observation diagnostics wrong: %+v", ic)
+			}
+			if doc.LivenessSummary.Joined != 0 || doc.LivenessSummary.FetchComplete {
+				t.Fatalf("invalid liveness observations were joined: %+v", doc.LivenessSummary)
+			}
+			gateBytes, readErr := os.ReadFile(failedOutputPath(gatePath))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var gate health.SpecSweepGateResult
+			if err := json.Unmarshal(gateBytes, &gate); err != nil {
+				t.Fatal(err)
+			}
+			if gate.Passed || len(gate.FailedChecks) == 0 {
+				t.Fatalf("invalid liveness observation gate diagnostics wrong: %+v", gate)
+			}
+		})
 	}
 }
 

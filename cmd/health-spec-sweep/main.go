@@ -283,6 +283,7 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 	if info.HasMore && (info.NextOffset == nil || info.Returned == 0) {
 		return livenessPageInfo{}, fmt.Errorf("liveness has_more without next_offset/returned progress")
 	}
+	pageGeneratedAt, pageGeneratedOK := parseContractTimestamp(info.GeneratedAt)
 	checkedAt := time.Now().UTC()
 	for _, rawEntry := range entries {
 		var e struct {
@@ -299,11 +300,22 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 		if id == "" {
 			return livenessPageInfo{}, fmt.Errorf("liveness entry missing dataset_id")
 		}
-		if e.LastCheckedAt != nil {
-			lastChecked := strings.TrimSpace(*e.LastCheckedAt)
-			if lastChecked != "" && !isFreshContractTimestamp(lastChecked, checkedAt) {
-				return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid or stale last_checked_at", id)
-			}
+		if e.LastCheckedAt == nil {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q missing last_checked_at", id)
+		}
+		lastChecked := strings.TrimSpace(*e.LastCheckedAt)
+		if lastChecked == "" {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has blank last_checked_at", id)
+		}
+		parsedLastChecked, timestampOK := parseContractTimestamp(lastChecked)
+		if !timestampOK {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has malformed last_checked_at", id)
+		}
+		if !isFreshContractTimestamp(lastChecked, checkedAt) {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid or stale last_checked_at", id)
+		}
+		if pageGeneratedOK && parsedLastChecked.After(pageGeneratedAt) {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q last_checked_at is after page generated_at", id)
 		}
 		if seen != nil {
 			if seen[id] {
