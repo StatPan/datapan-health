@@ -147,6 +147,20 @@ receipt = {
     "evidence_refs": ["https://github.com/StatPan/test/pull/191"],
     "findings": [],
     "limitations": ["No runtime deployment check performed."],
+    "acceptance_checks": [
+        {
+            "criterion": "PR review receipt satisfies contract",
+            "command_or_input": "bash scripts/test-request-astra-review.sh",
+            "observed_output": "SUMMARY: PASS=91 FAIL=0",
+            "met": True,
+            "environment": "live",
+        }
+    ],
+    "falsification": {
+        "expected_if_wrong": "Negative fixture or unmet acceptance criterion exits 0",
+        "observed": "All negative fixtures exited non-zero as specified",
+    },
+    "code_notes": ["Code structure reviewed separately; not used as GO basis."],
 }
 for k, v in overrides.items():
     if v == "__DELETE__":
@@ -441,6 +455,42 @@ write_reviews "$TMP_DIR/r_cr.json" \
   "$(make_review_obj 121 CHANGES_REQUESTED "$HEAD_A" other-reviewer "$TS_2" "Please fix.")"
 expect_exit_stdout "verify active CHANGES_REQUESTED blocks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=review_changes_requested$" \
   "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_cr.json" --policy-file "$POLICY_FILE"
+
+# GO acceptance_checks & falsification enforcement (code review alone never yields GO)
+NO_ACC_BODY="$(make_receipt_body '{"acceptance_checks":"__DELETE__"}')"
+write_reviews "$TMP_DIR/r_no_acc.json" "$(make_review_obj 130 COMMENTED "$HEAD_A" StatPan "$TS_1" "$NO_ACC_BODY")"
+expect_exit_stdout "verify GO missing acceptance_checks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_acceptance_evidence$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_no_acc.json" --policy-file "$POLICY_FILE"
+
+EMPTY_ACC_BODY="$(make_receipt_body '{"acceptance_checks":[]}')"
+write_reviews "$TMP_DIR/r_empty_acc.json" "$(make_review_obj 131 COMMENTED "$HEAD_A" StatPan "$TS_1" "$EMPTY_ACC_BODY")"
+expect_exit_stdout "verify GO empty acceptance_checks -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_acceptance_evidence$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_empty_acc.json" --policy-file "$POLICY_FILE"
+
+UNMET_ACC_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"fail","met":false,"environment":"live"}]}')"
+write_reviews "$TMP_DIR/r_unmet_acc.json" "$(make_review_obj 132 COMMENTED "$HEAD_A" StatPan "$TS_1" "$UNMET_ACC_BODY")"
+expect_exit_stdout "verify GO unmet acceptance criterion -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_unmet_acceptance_criterion$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_unmet_acc.json" --policy-file "$POLICY_FILE"
+
+EMPTY_OUT_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"   ","met":true,"environment":"live"}]}')"
+write_reviews "$TMP_DIR/r_empty_out.json" "$(make_review_obj 133 COMMENTED "$HEAD_A" StatPan "$TS_1" "$EMPTY_OUT_BODY")"
+expect_exit_stdout "verify GO empty observed_output -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_incomplete_acceptance_evidence$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_empty_out.json" --policy-file "$POLICY_FILE"
+
+SUB_NO_SCOPE_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"ok","met":true,"environment":"substitute"}]}')"
+write_reviews "$TMP_DIR/r_sub_noscope.json" "$(make_review_obj 134 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SUB_NO_SCOPE_BODY")"
+expect_exit_stdout "verify GO substitute without substitute_scope -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_incomplete_acceptance_evidence$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sub_noscope.json" --policy-file "$POLICY_FILE"
+
+SUB_OK_BODY="$(make_receipt_body '{"acceptance_checks":[{"criterion":"c1","command_or_input":"cmd","observed_output":"ok","met":true,"environment":"substitute","substitute_scope":"mock gh HTTP only; live GitHub API not called"}]}')"
+write_reviews "$TMP_DIR/r_sub_ok.json" "$(make_review_obj 135 COMMENTED "$HEAD_A" StatPan "$TS_1" "$SUB_OK_BODY")"
+expect_exit_stdout "verify GO substitute with substitute_scope -> exit 0" 0 "^STATE=APPROVED review_id=135 " \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_sub_ok.json" --policy-file "$POLICY_FILE"
+
+NO_FALS_BODY="$(make_receipt_body '{"falsification":"__DELETE__"}')"
+write_reviews "$TMP_DIR/r_no_fals.json" "$(make_review_obj 136 COMMENTED "$HEAD_A" StatPan "$TS_1" "$NO_FALS_BODY")"
+expect_exit_stdout "verify GO missing falsification -> exit 3" 3 "^STATE=CHANGES_REQUIRED reason=go_missing_falsification$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_no_fals.json" --policy-file "$POLICY_FILE"
 
 # Large payload (>150KB) via temp file
 python3 - "$TMP_DIR/r_large.json" "$HEAD_A" "$TS_1" "$TS_2" "$GO_BODY" <<'PY'

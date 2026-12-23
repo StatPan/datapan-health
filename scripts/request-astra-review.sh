@@ -335,7 +335,7 @@ cmd_request() {
   fi
 
   local context
-  context="$(printf 'Independent PR review request. repo=%s pr=%s head=%s reviewer_run_id=%s scope=%s acceptance=%s Requirements: (1) Run in a separate session/process from the implementer and record distinct reviewer.id/run_ref vs implementer.id/run_ref (account separation is not assumed). (2) Evidence must be based on actual execution (command, input, observed output, verdict) plus a falsification check (what would appear if the verdict were wrong and what was actually observed); disclose any substitute/mock conditions in limitations. Submit a GitHub COMMENTED PR review starting with <!-- gira:independent-review/v1 --> followed by strict JSON (schema_version=gira-independent-review/v1) bound to exact head_sha, base_sha, and base_ref.' \
+  context="$(printf 'Independent PR review request. repo=%s pr=%s head=%s reviewer_run_id=%s scope=%s acceptance=%s Requirements: (1) Run in a separate session/process from the implementer and record distinct reviewer.id/run_ref vs implementer.id/run_ref (account separation is not assumed). (2) Pass is strictly based on observed acceptance criteria, NOT code review reading: include acceptance_checks[] (each with criterion, command_or_input, observed_output, met:true/false, environment:live|substitute, substitute_scope when substitute), falsification (expected_if_wrong, observed), and optional separate code_notes[] (never grounds for GO). Every unmet or unevidenced criterion blocks GO. Submit a GitHub COMMENTED PR review starting with <!-- gira:independent-review/v1 --> followed by strict JSON (schema_version=gira-independent-review/v1) bound to exact head_sha, base_sha, and base_ref.' \
     "$repo" "$pr_or_branch" "$head_clean" "$request_id" "$scope_clean" "$acceptance_clean")"
 
   local -a cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context" --apply --exec --json)
@@ -724,11 +724,14 @@ REQUIRED_KEYS = {
     "findings",
     "limitations",
 }
-OPTIONAL_KEYS = {"supersedes_review_ids"}
+OPTIONAL_KEYS = {"supersedes_review_ids", "acceptance_checks", "falsification", "code_notes"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 IDENTITY_KEYS = {"id", "kind", "run_ref"}
 FINDING_REQUIRED_KEYS = {"id", "severity", "status", "summary"}
 FINDING_ALLOWED_KEYS = FINDING_REQUIRED_KEYS | {"evidence_refs"}
+ACCEPTANCE_REQUIRED_KEYS = {"criterion", "command_or_input", "observed_output", "met", "environment"}
+ACCEPTANCE_ALLOWED_KEYS = ACCEPTANCE_REQUIRED_KEYS | {"substitute_scope"}
+FALSIFICATION_KEYS = {"expected_if_wrong", "observed"}
 
 repo, pr_num_str, target_head, target_base_sha, target_base_ref, policy_path, reviews_path = sys.argv[1:8]
 pr_num = int(pr_num_str)
@@ -968,6 +971,46 @@ def validate_receipt_history(receipt, recorder_login):
             if type(sid) is not int or sid <= 0 or sid in seen_sup:
                 return "invalid_supersedes_id"
             seen_sup.add(sid)
+    if "code_notes" in receipt and receipt["code_notes"] is not None:
+        if type(receipt["code_notes"]) is not list or any(type(n) is not str or not n.strip() for n in receipt["code_notes"]):
+            return "invalid_code_notes"
+    return None
+
+def validate_go_observation_evidence(receipt):
+    checks = receipt.get("acceptance_checks")
+    if type(checks) is not list or len(checks) == 0:
+        return "go_missing_acceptance_evidence"
+    any_unmet = False
+    for item in checks:
+        if type(item) is not dict:
+            return "go_incomplete_acceptance_evidence"
+        ikeys = set(item.keys())
+        if not ACCEPTANCE_REQUIRED_KEYS.issubset(ikeys) or not ikeys.issubset(ACCEPTANCE_ALLOWED_KEYS):
+            return "go_incomplete_acceptance_evidence"
+        for field in ("criterion", "command_or_input", "observed_output"):
+            if type(item.get(field)) is not str or not item[field].strip():
+                return "go_incomplete_acceptance_evidence"
+        if type(item.get("met")) is not bool:
+            return "go_incomplete_acceptance_evidence"
+        env = item.get("environment")
+        if env not in ("live", "substitute"):
+            return "go_incomplete_acceptance_evidence"
+        if env == "substitute":
+            sub_scope = item.get("substitute_scope")
+            if type(sub_scope) is not str or not sub_scope.strip():
+                return "go_incomplete_acceptance_evidence"
+        if item["met"] is False:
+            any_unmet = True
+    if any_unmet:
+        return "go_unmet_acceptance_criterion"
+
+    fals = receipt.get("falsification")
+    if type(fals) is not dict or set(fals.keys()) != FALSIFICATION_KEYS:
+        return "go_missing_falsification"
+    if type(fals.get("expected_if_wrong")) is not str or not fals["expected_if_wrong"].strip():
+        return "go_missing_falsification"
+    if type(fals.get("observed")) is not str or not fals["observed"].strip():
+        return "go_missing_falsification"
     return None
 
 unresolved_malformed = {}
@@ -1048,7 +1091,11 @@ for rev in sorted_reviews:
             latest = ("CHANGES_REQUIRED", "recorded_review_blocked", None)
         continue
     if current:
-        latest = ("APPROVED", None, (rev_id, login, receipt["reviewer"]["id"].strip()))
+        go_ev_err = validate_go_observation_evidence(receipt)
+        if go_ev_err is not None:
+            latest = ("CHANGES_REQUIRED", go_ev_err, None)
+        else:
+            latest = ("APPROVED", None, (rev_id, login, receipt["reviewer"]["id"].strip()))
 
 if unresolved_malformed:
     fail("UNOBSERVABLE", "recorded_review_invalid", 1)
