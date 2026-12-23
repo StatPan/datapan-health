@@ -187,14 +187,31 @@ type PipelineFreshnessStatusDocument struct {
 	Domains           []PipelineDomainStatus   `json:"domains"`
 }
 
-type PipelineReleaseGateDocument struct {
-	SchemaVersion    string            `json:"schema_version"`
-	GeneratedAt      string            `json:"generated_at"`
-	ReceiptState     string            `json:"receipt_state"`
-	GatePassed       bool              `json:"gate_passed"`
+type PipelineGateServiceAxis struct {
+	Passed            bool              `json:"passed"`
+	RequestedServices []string          `json:"requested_services"`
+	BlockedServices   []string          `json:"blocked_services"`
+	Reasons           map[string]string `json:"reasons"`
+}
+
+type PipelineGateDataAxis struct {
+	Passed           bool              `json:"passed"`
 	RequestedDomains []string          `json:"requested_domains"`
 	BlockedDomains   []string          `json:"blocked_domains"`
 	Reasons          map[string]string `json:"reasons"`
+}
+
+type PipelineReleaseGateDocument struct {
+	SchemaVersion    string                  `json:"schema_version"`
+	GeneratedAt      string                  `json:"generated_at"`
+	ReceiptState     string                  `json:"receipt_state"`
+	GatePassed       bool                    `json:"gate_passed"`
+	FailureAxis      string                  `json:"failure_axis"`
+	ServiceAxis      PipelineGateServiceAxis `json:"service_axis"`
+	DataAxis         PipelineGateDataAxis    `json:"data_axis"`
+	RequestedDomains []string                `json:"requested_domains"`
+	BlockedDomains   []string                `json:"blocked_domains"`
+	Reasons          map[string]string       `json:"reasons"`
 }
 
 type PipelineFreshnessSource interface {
@@ -352,20 +369,59 @@ func ParsePipelineGateDomains(raw string) ([]string, error) {
 	return domains, nil
 }
 
-func parsePipelineGateQuery(u *url.URL) ([]string, error) {
-	if u == nil || u.RawQuery == "" {
-		return ParsePipelineGateDomains("")
+// ParsePipelineGateServices parses an optional comma-separated owned service
+// IDs filter. Empty input means all four owned Datapan services.
+func ParsePipelineGateServices(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		out := make([]string, len(trackedOwnedServiceIDs))
+		copy(out, trackedOwnedServiceIDs)
+		return out, nil
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return nil, ErrPipelineGateQueryInvalid
+	allowed := map[string]bool{
+		"datapan-health":        true,
+		"datapan-web-atlas":     true,
+		"dataset-api":           true,
+		"registry-distribution": true,
 	}
-	for k, vals := range q {
-		if k != "domains" || len(vals) != 1 {
+	seen := make(map[string]bool)
+	var services []string
+	for _, part := range strings.Split(trimmed, ",") {
+		s := strings.TrimSpace(part)
+		if !allowed[s] || seen[s] {
 			return nil, ErrPipelineGateQueryInvalid
 		}
+		seen[s] = true
+		services = append(services, s)
 	}
-	return ParsePipelineGateDomains(q.Get("domains"))
+	sort.Strings(services)
+	return services, nil
+}
+
+func parsePipelineGateQuery(u *url.URL) (domains []string, services []string, err error) {
+	if u == nil || u.RawQuery == "" {
+		d, _ := ParsePipelineGateDomains("")
+		s, _ := ParsePipelineGateServices("")
+		return d, s, nil
+	}
+	q, parseErr := url.ParseQuery(u.RawQuery)
+	if parseErr != nil {
+		return nil, nil, ErrPipelineGateQueryInvalid
+	}
+	for k, vals := range q {
+		if (k != "domains" && k != "services") || len(vals) != 1 {
+			return nil, nil, ErrPipelineGateQueryInvalid
+		}
+	}
+	domains, err = ParsePipelineGateDomains(q.Get("domains"))
+	if err != nil {
+		return nil, nil, err
+	}
+	services, err = ParsePipelineGateServices(q.Get("services"))
+	if err != nil {
+		return nil, nil, err
+	}
+	return domains, services, nil
 }
 
 // EvaluatePipelineFreshness deterministically evaluates all tracked domains
@@ -451,6 +507,13 @@ func blockedPipelineDomains(domains []PipelineDomainStatus) []string {
 }
 
 func EvaluatePipelineReleaseGate(status PipelineFreshnessStatusDocument, requestedDomains []string) PipelineReleaseGateDocument {
+	return EvaluateDualAxisReleaseGate(nil, nil, status, requestedDomains)
+}
+
+// EvaluateDualAxisReleaseGate evaluates service availability (service_axis)
+// and upstream data freshness (data_axis) independently so release callers can
+// distinguish "our API is down" from "upstream data stalled".
+func EvaluateDualAxisReleaseGate(services *ServiceStatusDocument, requestedServices []string, status PipelineFreshnessStatusDocument, requestedDomains []string) PipelineReleaseGateDocument {
 	if len(requestedDomains) == 0 {
 		requestedDomains = append([]string(nil), trackedPipelineDomains...)
 	}
@@ -458,29 +521,84 @@ func EvaluatePipelineReleaseGate(status PipelineFreshnessStatusDocument, request
 	for _, d := range status.Domains {
 		byDomain[d.Domain] = d
 	}
-	blocked := []string{}
-	reasons := make(map[string]string)
+	blockedDomains := []string{}
+	dataReasons := make(map[string]string)
 	for _, name := range requestedDomains {
 		d, ok := byDomain[name]
 		if !ok {
-			blocked = append(blocked, name)
-			reasons[name] = "domain_missing"
+			blockedDomains = append(blockedDomains, name)
+			dataReasons[name] = "domain_missing"
 			continue
 		}
 		if d.State != PipelineStateHealthy && d.State != PipelineStatePaused {
-			blocked = append(blocked, name)
-			reasons[name] = d.State + ":" + d.Reason
+			blockedDomains = append(blockedDomains, name)
+			dataReasons[name] = d.State + ":" + d.Reason
 		}
 	}
-	sort.Strings(blocked)
+	sort.Strings(blockedDomains)
+	dataPassed := len(blockedDomains) == 0
+
+	serviceAxis := PipelineGateServiceAxis{
+		Passed:            true,
+		RequestedServices: []string{},
+		BlockedServices:   []string{},
+		Reasons:           map[string]string{},
+	}
+	if services != nil {
+		if len(requestedServices) == 0 {
+			requestedServices = append([]string(nil), trackedOwnedServiceIDs...)
+		}
+		serviceAxis.RequestedServices = requestedServices
+		byService := make(map[string]PublicServiceStatus, len(services.Services))
+		for _, sv := range services.Services {
+			byService[sv.ServiceID] = sv
+		}
+		for _, name := range requestedServices {
+			sv, ok := byService[name]
+			if !ok {
+				serviceAxis.BlockedServices = append(serviceAxis.BlockedServices, name)
+				serviceAxis.Reasons[name] = "service_missing"
+				continue
+			}
+			if sv.State != "operational" {
+				reason := sv.State
+				if sv.UnknownReason != "" {
+					reason += ":" + sv.UnknownReason
+				}
+				serviceAxis.BlockedServices = append(serviceAxis.BlockedServices, name)
+				serviceAxis.Reasons[name] = reason
+			}
+		}
+		sort.Strings(serviceAxis.BlockedServices)
+		serviceAxis.Passed = len(serviceAxis.BlockedServices) == 0
+	}
+
+	failureAxis := "none"
+	switch {
+	case !serviceAxis.Passed && !dataPassed:
+		failureAxis = "both"
+	case !serviceAxis.Passed:
+		failureAxis = "service_only"
+	case !dataPassed:
+		failureAxis = "data_only"
+	}
+
 	return PipelineReleaseGateDocument{
-		SchemaVersion:    PipelineReleaseGateSchemaVersion,
-		GeneratedAt:      status.GeneratedAt,
-		ReceiptState:     status.ReceiptState,
-		GatePassed:       len(blocked) == 0,
+		SchemaVersion: PipelineReleaseGateSchemaVersion,
+		GeneratedAt:   status.GeneratedAt,
+		ReceiptState:  status.ReceiptState,
+		GatePassed:    serviceAxis.Passed && dataPassed,
+		FailureAxis:   failureAxis,
+		ServiceAxis:   serviceAxis,
+		DataAxis: PipelineGateDataAxis{
+			Passed:           dataPassed,
+			RequestedDomains: requestedDomains,
+			BlockedDomains:   blockedDomains,
+			Reasons:          dataReasons,
+		},
 		RequestedDomains: requestedDomains,
-		BlockedDomains:   blocked,
-		Reasons:          reasons,
+		BlockedDomains:   blockedDomains,
+		Reasons:          dataReasons,
 	}
 }
 
@@ -751,7 +869,7 @@ func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.
 }
 
 func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *http.Request) {
-	requested, qErr := parsePipelineGateQuery(r.URL)
+	requestedDomains, requestedServices, qErr := parsePipelineGateQuery(r.URL)
 	if qErr != nil {
 		writePublicError(w, http.StatusBadRequest)
 		return
@@ -764,7 +882,16 @@ func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *ht
 		receipt, receiptErr = h.pipelines.Receipt(r.Context())
 	}
 	status := EvaluatePipelineFreshness(receipt, receiptErr, time.Now().UTC())
-	gate := EvaluatePipelineReleaseGate(status, requested)
+	var svcDoc *ServiceStatusDocument
+	if h.services != nil {
+		if sd, sErr := h.services.Snapshot(r.Context()); sErr == nil {
+			svcDoc = &sd
+		} else {
+			empty := ServiceStatusDocument{SchemaVersion: ServiceStatusSchemaVersion, GeneratedAt: time.Now().UTC(), Scope: "datapan_owned_services"}
+			svcDoc = &empty
+		}
+	}
+	gate := EvaluateDualAxisReleaseGate(svcDoc, requestedServices, status, requestedDomains)
 	raw, err := json.Marshal(gate)
 	if err != nil || schemas.ValidatePipelineReleaseGateV1(raw) != nil {
 		writePublicError(w, http.StatusServiceUnavailable)

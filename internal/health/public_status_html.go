@@ -118,6 +118,12 @@ const publicStatusHTMLTemplate = `<!doctype html>
     .badge-warn{border-color:#966000;color:#704700;background:#fff7e6}
     .badge-bad{border-color:#a33b35;color:#842b26;background:#fff0ef}
     .badge-unknown{border-color:#687991;color:#394961;background:#f1f4f8}
+    .data-axis{border-top:2px dashed #cbd5e1;margin-top:28px;padding-top:20px}
+    .data-chip{display:inline-block;border:1px solid #64748b;border-radius:4px;padding:2px 8px;font-size:.875rem;font-weight:600;background:#f8fafc;color:#334155}
+    .data-chip-fresh{border-color:#0369a1;background:#e0f2fe;color:#0c4a6e}
+    .data-chip-lag{border-color:#7c3aed;background:#f5f3ff;color:#5b21b6}
+    .data-chip-paused{border-color:#475569;background:#f1f5f9;color:#334155}
+    .data-chip-unobserved{border-color:#94a3b8;background:#f8fafc;color:#475569}
     .pagination{display:flex;justify-content:space-between;gap:16px;align-items:center;margin:20px 0 0}
     .pagination a{padding:8px 12px;border:1px solid #8391a4;border-radius:6px;background:#fff}
     .operation-list{list-style:none;padding:0;margin:14px 0}
@@ -389,9 +395,9 @@ const publicStatusHTMLTemplate = `<!doctype html>
   {{if .Services}}
   <section class="section" aria-labelledby="service-heading">
     <article class="status-item">
-      <h2 id="service-heading">Datapan 관제 상태</h2>
-      <p>Datapan이 직접 제공하는 서비스 상태는 외부 공공데이터 API 검사 결과와 따로 표시합니다. 검증된 배포 근거가 없는 서비스는 미확인으로 둡니다.</p>
-      <p><a href="/datapan/v1/services">기계 판독 관제 상태</a></p>
+      <h2 id="service-heading">Datapan 서비스 상태</h2>
+      <p>고객이 직접 호출하는 Datapan 서비스 4종의 응답·계약·배포 식별자 기준 상태입니다. 업스트림 데이터 갱신과는 별도로 표시합니다.</p>
+      <p><a href="/datapan/v1/services">기계 판독 서비스 상태</a></p>
     </article>
     <div class="status-list">
       {{range .ServiceRows}}
@@ -404,6 +410,24 @@ const publicStatusHTMLTemplate = `<!doctype html>
       {{end}}
     </div>
   </section>
+  {{if .DataFreshness}}
+  <section class="section data-axis" aria-labelledby="data-freshness-heading">
+    <article class="status-item">
+      <h2 id="data-freshness-heading">데이터 갱신 (업스트림·투영 신선도)</h2>
+      <p>서비스 가용성과 분리된 별도 축입니다. 수집·투영 산출물의 실제 내용 전진 여부를 표시하며, 관측하지 못한 항목은 정상으로 합산하지 않습니다.</p>
+      <p><a href="/datapan/v1/pipelines">기계 판독 데이터 갱신 JSON</a></p>
+    </article>
+    <div class="status-list">
+      {{range .DataFreshness.Rows}}
+      <article class="status-item">
+        <h3>{{.Label}}</h3>
+        <p><strong>데이터 갱신:</strong> <span class="data-chip {{.ChipClass}}">{{.StateLabel}}</span></p>
+        {{if .Detail}}<p class="muted">{{.Detail}}</p>{{end}}
+      </article>
+      {{end}}
+    </div>
+  </section>
+  {{end}}
   {{end}}
 
   <footer>
@@ -472,6 +496,18 @@ type publicHTMLPage struct {
 	Operations               []publicHTMLOperation
 	DependencyRows           []publicHTMLOperation
 	ServiceRows              []publicHTMLService
+	DataFreshness            *publicHTMLDataFreshness
+}
+
+type publicHTMLDataFreshness struct {
+	Rows []publicHTMLDataFreshnessRow
+}
+
+type publicHTMLDataFreshnessRow struct {
+	Label      string
+	StateLabel string
+	ChipClass  string
+	Detail     string
 }
 
 type publicHTMLService struct {
@@ -692,6 +728,14 @@ func (h *PublicStatusHandler) serveDatapanHTML(w http.ResponseWriter, r *http.Re
 	case "services":
 		serviceDocument, serviceErr := h.services.Snapshot(r.Context())
 		page = buildPublicHTMLServices(serviceDocument, serviceErr == nil, now)
+		var receipt *PipelineFreshnessReceipt
+		var receiptErr error
+		if h.pipelines == nil {
+			receiptErr = ErrPipelineReceiptUnavailable
+		} else {
+			receipt, receiptErr = h.pipelines.Receipt(r.Context())
+		}
+		page.DataFreshness = buildPublicHTMLDataFreshness(EvaluatePipelineFreshness(receipt, receiptErr, now))
 	default:
 		writePublicHTMLError(w, r, http.StatusNotFound)
 		return

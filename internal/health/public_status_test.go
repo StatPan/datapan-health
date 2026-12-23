@@ -958,7 +958,7 @@ func TestDatapanStatusRoutesKeepServicesAndDependenciesSeparate(t *testing.T) {
 	if legacyRecorder.Code != http.StatusOK || schemas.ValidateLegacyDependencyStatusV1(legacyRecorder.Body.Bytes()) != nil || legacyRecorder.Header().Get("Deprecation") != "true" || legacyRecorder.Header().Get("Sunset") != "Thu, 31 Dec 2026 23:59:59 GMT" || legacyRecorder.Header().Get("Link") != "</datapan/v1/dependencies>; rel=\"successor-version\", </datapan/dependencies/>; rel=\"alternate\"; type=\"text/html\"" {
 		t.Fatalf("legacy headers/body=%v %s", legacyRecorder.Header(), legacyRecorder.Body.String())
 	}
-	for _, route := range []struct{ path, heading string }{{"/datapan/", "Datapan API 상태"}, {"/datapan/services/", "Datapan 관제 상태"}, {"/datapan/dependencies/", "검사 결과"}} {
+	for _, route := range []struct{ path, heading string }{{"/datapan/", "Datapan API 상태"}, {"/datapan/services/", "Datapan 서비스 상태"}, {"/datapan/dependencies/", "검사 결과"}} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, route.path, nil))
 		if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "text/html; charset=utf-8" || recorder.Header().Get("ETag") == "" || !strings.Contains(recorder.Body.String(), route.heading) {

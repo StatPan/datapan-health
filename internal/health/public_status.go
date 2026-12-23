@@ -767,6 +767,15 @@ func (h *PublicStatusHandler) WithPipelineFreshnessSource(source PipelineFreshne
 	return h
 }
 
+// WithServiceStatusSource replaces the default unknown owned-service source
+// with a live customer-surface prober covering Datapan's four owned services.
+func (h *PublicStatusHandler) WithServiceStatusSource(source PublicServiceStatusSource) *PublicStatusHandler {
+	if source != nil {
+		h.services = source
+	}
+	return h
+}
+
 // WithLivenessSource attaches a real broad-coverage HTTP liveness source so
 // /datapan/ serves the table-first status dashboard and /datapan/v1/liveness
 // serves the machine-readable JSON snapshot.
