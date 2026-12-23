@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-coverage-lookup.v1.schema.json",
+  "title": "Datapan Health per-dataset spec-sweep verdict lookup v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "sweep_generated_at",
+    "unverified_counted_as_healthy",
+    "results"
+  ],
+  "properties": {
+    "schema_version": { "const": "datapan.health-coverage-lookup.v1" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "sweep_generated_at": { "type": ["string", "null"], "format": "date-time" },
+    "unverified_counted_as_healthy": { "const": false },
+    "results": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/lookupEntry" }
+    }
+  },
+  "$defs": {
+    "lookupEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_id",
+        "source",
+        "verdict",
+        "label_ko",
+        "freshness_verified",
+        "primary_reason",
+        "primary_defect",
+        "defect_codes",
+        "cadence_hours",
+        "stall_threshold_hours",
+        "last_updated_at"
+      ],
+      "properties": {
+        "dataset_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "source": { "type": "string", "maxLength": 64 },
+        "verdict": { "enum": ["healthy", "stalled", "unverified"] },
+        "label_ko": { "enum": ["정상", "정체", "미확인"] },
+        "freshness_verified": { "type": "boolean" },
+        "primary_reason": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "primary_defect": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "source_deleted",
+            "no_spec",
+            "missing_cadence",
+            "missing_updated_at",
+            "missing_schema",
+            "missing_key",
+            "endpoint_unreachable",
+            "schema_mismatch"
+          ]
+        },
+        "defect_codes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "enum": [
+              "source_deleted",
+              "no_spec",
+              "missing_cadence",
+              "missing_updated_at",
+              "missing_schema",
+              "missing_key",
+              "endpoint_unreachable",
+              "schema_mismatch"
+            ]
+          }
+        },
+        "cadence_hours": { "type": ["number", "null"], "minimum": 0 },
+        "stall_threshold_hours": { "type": ["number", "null"], "minimum": 0 },
+        "last_updated_at": { "type": ["string", "null"], "maxLength": 64 }
+      }
+    }
+  }
+}

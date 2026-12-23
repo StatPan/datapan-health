@@ -757,6 +757,15 @@ type PublicStatusHandler struct {
 	liveness      LivenessSnapshotSource
 	livenessCache *livenessResponseCache
 	pipelines     PipelineFreshnessSource
+	specSweep     SpecSweepSource
+}
+
+// WithSpecSweepSource attaches a redacted full-catalog universal spec sweep
+// source so /datapan/v1/coverage and /datapan/v1/coverage/lookup serve honest
+// spec-completeness and freshness verdicts.
+func (h *PublicStatusHandler) WithSpecSweepSource(source SpecSweepSource) *PublicStatusHandler {
+	h.specSweep = source
+	return h
 }
 
 // WithPipelineFreshnessSource attaches a redacted pipeline freshness receipt
@@ -871,9 +880,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	operationPageRoute := r.URL.Path == "/datapan/v2/operations"
 	pipelineGateRoute := r.URL.Path == "/datapan/v1/pipelines/gate"
+	coverageLookupRoute := r.URL.Path == "/datapan/v1/coverage/lookup"
 	livenessListRoute := r.URL.Path == "/datapan/v1/liveness"
 	livenessDetailRoute := strings.HasPrefix(r.URL.Path, "/datapan/v1/liveness/")
-	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute {
+	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute && !coverageLookupRoute {
 		writePublicError(w, http.StatusNotFound)
 		return
 	}
@@ -927,6 +937,14 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	if pipelineGateRoute {
 		h.servePipelineGateJSON(w, r)
+		return
+	}
+	if r.URL.Path == "/datapan/v1/coverage" {
+		h.serveCoverageJSON(w, r)
+		return
+	}
+	if coverageLookupRoute {
+		h.serveCoverageLookupJSON(w, r)
 		return
 	}
 	var data []byte
@@ -1009,7 +1027,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/pipelines" || path == "/datapan/v1/pipelines/gate" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/coverage" || path == "/datapan/v1/coverage/lookup" || path == "/datapan/v1/pipelines" || path == "/datapan/v1/pipelines/gate" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {
