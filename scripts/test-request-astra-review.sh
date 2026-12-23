@@ -814,7 +814,12 @@ if [[ "$args" == *"/commits/"*"/status"* ]]; then
   exit 0
 fi
 if [[ "$args" == *"/pulls/"* ]]; then
-  cat "$state/pr.json"
+  if [[ -f "$state/initial-pr.json" && ! -e "$state/initial-read" ]]; then
+    : > "$state/initial-read"
+    cat "$state/initial-pr.json"
+  else
+    cat "$state/pr.json"
+  fi
   exit 0
 fi
 exit 1
@@ -919,6 +924,26 @@ else
 fi
 check_no_verdict_words "verify valid GO combined stdout+stderr" "$LAST_BOTH"
 
+# Actual Gira sees a valid receipt on a different branch at the same commit.
+alt_body="$(make_receipt_body '{"base_ref":"review-alt"}')"
+write_reviews "$TMP_DIR/alt.json" "$(make_review_obj 101 COMMENTED "$HEAD_A" StatPan "$TS_1" "$alt_body")"
+sed 's/\["main"\]/["main","review-alt"]/' "$POLICY_FILE" > "$TMP_DIR/alt-policy.json"
+initial_pr="$GH_MOCK_STATE/pr.json"
+gh_mock_state "$TMP_DIR/alt.json" "$TMP_DIR/alt-policy.json" "$BASE_A" "$HEAD_A" "$BASE_A" review-alt
+cp "$initial_pr" "$GH_MOCK_STATE/initial-pr.json"
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = 'STATE=UNOBSERVABLE reason=base_ref_mismatch' ]; then
+  record_pass 'verify rejects mid-read same-SHA branch change'
+else
+  record_fail "retarget rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+run_verify_mock --head "$HEAD_A" --base-sha "$BASE_A" --base-ref review-alt
+if [ "$LAST_RC" -eq 0 ] && [[ "$LAST_OUT" == 'STATE=APPROVED review_id=101 '* ]]; then
+  record_pass 'verify accepts matching review-alt control'
+else
+  record_fail "retarget control rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+fi
+
 # Caller base/head/ref flags must exactly match PR metadata before Gira runs.
 gh_mock_state "$TMP_DIR/r_go.json"
 run_verify_mock --head "$HEAD_A" --base-sha "$BASE_B" --base-ref main
@@ -986,9 +1011,27 @@ for mutation in 'status:"not_required"' 'status:"approved"' 'status:"unexpected"
 done
 
 gh_mock_state "$TMP_DIR/r_go.json"
-run_verify_mutated readiness "{\"ready\":false,\"pull_request\":{\"number\":999,\"head_sha\":\"${HEAD_B}\",\"base_sha\":\"${BASE_B}\"}}" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+for ref in '"review-alt"' 'null' '""'; do
+  run_verify_mutated readiness.pull_request.base_ref_name "$ref" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = 'STATE=UNOBSERVABLE reason=base_ref_mismatch' ]; then
+    record_pass "verify rejects same-SHA retarget or missing branch $ref"
+  else
+    record_fail "base ref mutation $ref rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+  fi
+done
+gh_mock_state "$TMP_DIR/r_go.json"
+for mutation in 'available:false' 'available:null' 'number:999' 'number:true' 'number:null' \
+    "head_sha:\"$HEAD_B\"" "base_sha:\"$BASE_B\""; do
+  run_verify_mutated "readiness.pull_request.${mutation%%:*}" "${mutation#*:}" --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
+  if [ "$LAST_RC" -eq 1 ] && [ "$LAST_OUT" = 'STATE=UNOBSERVABLE reason=review_evidence_unavailable' ]; then
+    record_pass "verify rejects invalid observed PR $mutation"
+  else
+    record_fail "observed PR $mutation rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
+  fi
+done
+run_verify_mutated readiness.ready false --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main
 if [ "$LAST_RC" -eq 0 ] && printf '%s' "$LAST_OUT" | grep -qE "^STATE=APPROVED review_id=101 recorder=StatPan reviewer_id=reviewer-run-1 head=${HEAD_A} base=${BASE_A}$"; then
-  record_pass "verify reads review_evidence only and ignores readiness"
+  record_pass "verify binds PR metadata but ignores readiness.ready"
 else
   record_fail "verify readiness mutation rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR"
 fi

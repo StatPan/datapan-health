@@ -1076,10 +1076,10 @@ PY
 
   local result rc
   set +e
-  result="$(python3 - "$repo" "$pr_num" "$gira_ticket" "$target_head" "$target_base_sha" "$gira_out_tmp" <<'PY'
+  result="$(python3 - "$repo" "$pr_num" "$gira_ticket" "$target_head" "$target_base_sha" "$target_base_ref" "$gira_out_tmp" <<'PY'
 import json, re, sys
 
-repo, pr_num_raw, ticket_raw, target_head, target_base_sha, result_path = sys.argv[1:7]
+repo, pr_num_raw, ticket_raw, target_head, target_base_sha, target_base_ref, result_path = sys.argv[1:]
 pr_num = int(pr_num_raw)
 ticket = int(ticket_raw)
 target_head = target_head.strip().lower()
@@ -1142,6 +1142,16 @@ if blocker:
     fail("UNOBSERVABLE", blocker, 1)
 
 if status == "independent_recorded" and evidence.get("base_tip_sha") == target_base_sha:
+    # Gira exposes the observed branch here, not in review_evidence. Never
+    # equate readiness.ready with approval, or equal SHAs with equal branches.
+    readiness = gira.get("readiness")
+    binding = readiness.get("pull_request") if isinstance(readiness, dict) else None
+    if not isinstance(binding, dict) or binding.get("base_ref_name") != target_base_ref:
+        fail("UNOBSERVABLE", "base_ref_mismatch", 1)
+    if (binding.get("available") is not True or type(binding.get("number")) is not int
+            or binding["number"] != pr_num or binding.get("head_sha") != target_head
+            or binding.get("base_sha") != target_base_sha):
+        fail("UNOBSERVABLE", "review_evidence_unavailable", 1)
     review_id = evidence.get("review_id")
     recorder = evidence.get("recorder")
     reviewer_id = evidence.get("reviewer_id")
