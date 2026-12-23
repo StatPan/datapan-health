@@ -10,15 +10,16 @@
     "inventory_generated_at",
     "source_registry_sha256",
     "total_datasets",
-    "spec_complete_count",
-    "coverage_pct",
-    "unverified_pct",
-    "unverified_counted_as_healthy",
+    "judged_count",
+    "judged_pct",
+    "fallback_cadence_days",
+    "retry_policy",
     "verdict_counts",
+    "missing_value_causes",
     "defect_counts",
-    "primary_defect_counts",
     "by_source",
     "failed_sources",
+    "exception_queue_summary",
     "canary_summary",
     "liveness_summary",
     "sweep_duration_ms",
@@ -31,13 +32,13 @@
     "inventory_generated_at": { "type": "string", "maxLength": 64 },
     "source_registry_sha256": { "type": "string", "maxLength": 128 },
     "total_datasets": { "type": "integer", "minimum": 0 },
-    "spec_complete_count": { "type": "integer", "minimum": 0 },
-    "coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
-    "unverified_pct": { "type": "number", "minimum": 0, "maximum": 100 },
-    "unverified_counted_as_healthy": { "const": false },
+    "judged_count": { "type": "integer", "minimum": 0 },
+    "judged_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+    "fallback_cadence_days": { "type": "integer", "minimum": 1 },
+    "retry_policy": { "$ref": "#/$defs/retryPolicy" },
     "verdict_counts": { "$ref": "#/$defs/verdictCounts" },
+    "missing_value_causes": { "$ref": "#/$defs/missingValueCauses" },
     "defect_counts": { "$ref": "#/$defs/defectCounts" },
-    "primary_defect_counts": { "$ref": "#/$defs/defectCounts" },
     "by_source": {
       "type": "array",
       "maxItems": 64,
@@ -48,6 +49,7 @@
       "maxItems": 64,
       "items": { "type": "string", "minLength": 1, "maxLength": 64 }
     },
+    "exception_queue_summary": { "$ref": "#/$defs/exceptionQueueSummary" },
     "canary_summary": { "$ref": "#/$defs/canarySummary" },
     "liveness_summary": { "$ref": "#/$defs/livenessSummary" },
     "sweep_duration_ms": { "type": "integer", "minimum": 0 },
@@ -55,14 +57,39 @@
     "automation_status": { "enum": ["scheduled", "manual_pending_schedule_wiring", "unavailable"] }
   },
   "$defs": {
+    "retryPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_retries", "retry_interval_ms"],
+      "properties": {
+        "max_retries": { "type": "integer", "minimum": 0 },
+        "retry_interval_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
     "verdictCounts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["healthy", "stalled", "unverified"],
+      "required": ["healthy", "stalled", "missing_value"],
       "properties": {
         "healthy": { "type": "integer", "minimum": 0 },
         "stalled": { "type": "integer", "minimum": 0 },
-        "unverified": { "type": "integer", "minimum": 0 }
+        "missing_value": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "missingValueCauses": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "no_operation_spec",
+        "source_candidate_no_metadata",
+        "missing_updated_at",
+        "sweep_not_loaded"
+      ],
+      "properties": {
+        "no_operation_spec": { "type": "integer", "minimum": 0 },
+        "source_candidate_no_metadata": { "type": "integer", "minimum": 0 },
+        "missing_updated_at": { "type": "integer", "minimum": 0 },
+        "sweep_not_loaded": { "type": "integer", "minimum": 0 }
       }
     },
     "defectCounts": {
@@ -95,33 +122,65 @@
       "required": [
         "source",
         "total",
-        "spec_complete",
+        "judged",
         "healthy",
         "stalled",
-        "unverified",
-        "coverage_pct",
+        "missing_value",
+        "judged_pct",
         "failed"
       ],
       "properties": {
         "source": { "type": "string", "minLength": 1, "maxLength": 64 },
         "total": { "type": "integer", "minimum": 0 },
-        "spec_complete": { "type": "integer", "minimum": 0 },
+        "judged": { "type": "integer", "minimum": 0 },
         "healthy": { "type": "integer", "minimum": 0 },
         "stalled": { "type": "integer", "minimum": 0 },
-        "unverified": { "type": "integer", "minimum": 0 },
-        "coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "missing_value": { "type": "integer", "minimum": 0 },
+        "judged_pct": { "type": "number", "minimum": 0, "maximum": 100 },
         "failed": { "type": "boolean" }
+      }
+    },
+    "exceptionQueueSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "owner", "by_type"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "owner": { "const": "product-main" },
+        "by_type": { "$ref": "#/$defs/exceptionQueueByType" }
+      }
+    },
+    "exceptionQueueByType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gateway_query_rejected",
+        "http_retry_exhausted",
+        "endpoint_unreachable",
+        "schema_mismatch",
+        "canary_degraded",
+        "source_deleted",
+        "source_candidate_no_metadata"
+      ],
+      "properties": {
+        "gateway_query_rejected": { "type": "integer", "minimum": 0 },
+        "http_retry_exhausted": { "type": "integer", "minimum": 0 },
+        "endpoint_unreachable": { "type": "integer", "minimum": 0 },
+        "schema_mismatch": { "type": "integer", "minimum": 0 },
+        "canary_degraded": { "type": "integer", "minimum": 0 },
+        "source_deleted": { "type": "integer", "minimum": 0 },
+        "source_candidate_no_metadata": { "type": "integer", "minimum": 0 }
       }
     },
     "canarySummary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["total", "operational", "degraded", "unobserved"],
+      "required": ["total", "operational", "degraded", "missing_value"],
       "properties": {
         "total": { "type": "integer", "minimum": 0 },
         "operational": { "type": "integer", "minimum": 0 },
         "degraded": { "type": "integer", "minimum": 0 },
-        "unobserved": { "type": "integer", "minimum": 0 }
+        "missing_value": { "type": "integer", "minimum": 0 }
       }
     },
     "livenessSummary": {

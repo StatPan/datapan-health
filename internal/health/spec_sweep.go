@@ -25,10 +25,22 @@ import (
 const (
 	SpecSweepSchemaVersion      = "datapan.health-spec-sweep.v1"
 	CoverageLookupSchemaVersion = "datapan.health-coverage-lookup.v1"
+	ExceptionQueueSchemaVersion = "datapan.health-exception-queue.v1"
 
-	SpecVerdictHealthy    = "healthy"
-	SpecVerdictStalled    = "stalled"
-	SpecVerdictUnverified = "unverified"
+	SpecVerdictHealthy      = "healthy"
+	SpecVerdictStalled      = "stalled"
+	SpecVerdictMissingValue = "missing_value"
+
+	MissingCauseNoOperationSpec          = "no_operation_spec"
+	MissingCauseSourceCandidateNoMetadata = "source_candidate_no_metadata"
+	MissingCauseMissingUpdatedAt         = "missing_updated_at"
+	MissingCauseSweepNotLoaded           = "sweep_not_loaded"
+
+	CadenceSourceDeclared        = "declared"
+	CadenceSourceDefaultFallback = "default_fallback_365d"
+	CadenceSourceNone            = "none"
+
+	DefaultFallbackCadenceDays = 365
 
 	SpecDefectSourceDeleted       = "source_deleted"
 	SpecDefectNoSpec              = "no_spec"
@@ -39,6 +51,16 @@ const (
 	SpecDefectEndpointUnreachable = "endpoint_unreachable"
 	SpecDefectSchemaMismatch      = "schema_mismatch"
 
+	ExceptionTypeGatewayQueryRejected      = "gateway_query_rejected"
+	ExceptionTypeHTTPRetryExhausted        = "http_retry_exhausted"
+	ExceptionTypeEndpointUnreachable       = "endpoint_unreachable"
+	ExceptionTypeSchemaMismatch            = "schema_mismatch"
+	ExceptionTypeCanaryDegraded            = "canary_degraded"
+	ExceptionTypeSourceDeleted             = "source_deleted"
+	ExceptionTypeSourceCandidateNoMetadata = "source_candidate_no_metadata"
+
+	ExceptionQueueOwner = "product-main"
+
 	SpecAutomationScheduled     = "scheduled"
 	SpecAutomationManualPending = "manual_pending_schedule_wiring"
 	SpecAutomationUnavailable   = "unavailable"
@@ -46,11 +68,13 @@ const (
 	maxCoverageLookupIDs        = 100
 	maxSpecSweepStateFileBytes  = 4 * 1024 * 1024
 	maxSpecSweepEntriesFileSize = 64 * 1024 * 1024
+	maxExceptionRawBytes        = 4096
 	coverageCacheControl        = "public, max-age=30, stale-if-error=60"
 )
 
 var (
 	coverageDatasetIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	secretRedactPattern      = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|servicekey=[^&\s"']+|api[_-]?key=[^&\s"']+|token=[^&\s"']+)`)
 	defectPriorityOrder      = []string{
 		SpecDefectSourceDeleted,
 		SpecDefectNoSpec,
@@ -68,14 +92,14 @@ var (
 // SpecSweepInventory represents the Registry coverage inventory input
 // (`datapan.health-coverage-inventory.v1`).
 type SpecSweepInventory struct {
-	SchemaVersion        string              `json:"schema_version"`
-	GeneratedAt          string              `json:"generated_at"`
-	SourceRegistrySHA256 string              `json:"source_registry_sha256"`
-	Entries              []DatasetSpecInput  `json:"entries"`
+	SchemaVersion        string             `json:"schema_version"`
+	GeneratedAt          string             `json:"generated_at"`
+	SourceRegistrySHA256 string             `json:"source_registry_sha256"`
+	Entries              []DatasetSpecInput `json:"entries"`
 }
 
 // DatasetSpecInput contains the spec fields for a single dataset evaluated by
-// the universal spec-driven evaluator. No per-dataset code branching exists.
+// the universal spec-driven evaluator.
 type DatasetSpecInput struct {
 	ID              string `json:"id"`
 	Source          string `json:"source"`
@@ -105,13 +129,52 @@ type DatasetLiveObservation struct {
 	Status     string
 	HTTPStatus int
 	Reason     string
+	RawSummary string
 }
 
-// SpecSweepVerdictCounts aggregates top-level mutually exclusive verdicts.
+// CanaryLiveStatus captures the observed state of one Gatus canary operation.
+type CanaryLiveStatus struct {
+	OperationID      string
+	ObservationState string
+	Availability     string
+	IncidentState    string
+	ObservedAt       string
+	RawJSON          string
+}
+
+// RetryPolicy records the mechanical retry parameters used during a sweep.
+type RetryPolicy struct {
+	MaxRetries      int   `json:"max_retries"`
+	RetryIntervalMS int64 `json:"retry_interval_ms"`
+}
+
+// SpecSweepVerdictCounts aggregates mutually exclusive direct verdicts.
 type SpecSweepVerdictCounts struct {
-	Healthy    int `json:"healthy"`
-	Stalled    int `json:"stalled"`
-	Unverified int `json:"unverified"`
+	Healthy      int `json:"healthy"`
+	Stalled      int `json:"stalled"`
+	MissingValue int `json:"missing_value"`
+}
+
+// SpecSweepMissingCauses breaks down why datasets lacked sufficient values
+// for a direct healthy/stalled verdict.
+type SpecSweepMissingCauses struct {
+	NoOperationSpec           int `json:"no_operation_spec"`
+	SourceCandidateNoMetadata int `json:"source_candidate_no_metadata"`
+	MissingUpdatedAt          int `json:"missing_updated_at"`
+	SweepNotLoaded            int `json:"sweep_not_loaded"`
+}
+
+func (m *SpecSweepMissingCauses) add(cause string) {
+	switch cause {
+	case MissingCauseNoOperationSpec:
+		m.NoOperationSpec++
+	case MissingCauseSourceCandidateNoMetadata:
+		m.SourceCandidateNoMetadata++
+	case MissingCauseMissingUpdatedAt:
+		m.MissingUpdatedAt++
+	case MissingCauseSweepNotLoaded:
+		m.SweepNotLoaded++
+	}
 }
 
 // SpecSweepDefectCounts counts every typed spec defect across the catalog.
@@ -151,20 +214,85 @@ func (c *SpecSweepDefectCounts) add(code string) {
 type SpecSweepSourceSummary struct {
 	Source       string  `json:"source"`
 	Total        int     `json:"total"`
-	SpecComplete int     `json:"spec_complete"`
+	Judged       int     `json:"judged"`
 	Healthy      int     `json:"healthy"`
 	Stalled      int     `json:"stalled"`
-	Unverified   int     `json:"unverified"`
-	CoveragePct  float64 `json:"coverage_pct"`
+	MissingValue int     `json:"missing_value"`
+	JudgedPct    float64 `json:"judged_pct"`
 	Failed       bool    `json:"failed"`
+}
+
+// ExceptionQueueByType counts queued non-standard exceptions by type.
+type ExceptionQueueByType struct {
+	GatewayQueryRejected      int `json:"gateway_query_rejected"`
+	HTTPRetryExhausted        int `json:"http_retry_exhausted"`
+	EndpointUnreachable       int `json:"endpoint_unreachable"`
+	SchemaMismatch            int `json:"schema_mismatch"`
+	CanaryDegraded            int `json:"canary_degraded"`
+	SourceDeleted             int `json:"source_deleted"`
+	SourceCandidateNoMetadata int `json:"source_candidate_no_metadata"`
+}
+
+func (b *ExceptionQueueByType) add(t string) {
+	switch t {
+	case ExceptionTypeGatewayQueryRejected:
+		b.GatewayQueryRejected++
+	case ExceptionTypeHTTPRetryExhausted:
+		b.HTTPRetryExhausted++
+	case ExceptionTypeEndpointUnreachable:
+		b.EndpointUnreachable++
+	case ExceptionTypeSchemaMismatch:
+		b.SchemaMismatch++
+	case ExceptionTypeCanaryDegraded:
+		b.CanaryDegraded++
+	case ExceptionTypeSourceDeleted:
+		b.SourceDeleted++
+	case ExceptionTypeSourceCandidateNoMetadata:
+		b.SourceCandidateNoMetadata++
+	}
+}
+
+// ExceptionQueueSummary is the redacted public summary of the exception queue.
+type ExceptionQueueSummary struct {
+	Total  int                  `json:"total"`
+	Owner  string               `json:"owner"`
+	ByType ExceptionQueueByType `json:"by_type"`
+}
+
+// ExceptionQueueItem captures one non-standard failure for autonomous handling
+// by product-main (Claude Code session), with cause, input, reproduction
+// command, and redacted last response body.
+type ExceptionQueueItem struct {
+	ID              string         `json:"id"`
+	ExceptionType   string         `json:"exception_type"`
+	Target          string         `json:"target"`
+	Cause           string         `json:"cause"`
+	Input           map[string]any `json:"input"`
+	ReproduceCmd    string         `json:"reproduce_cmd"`
+	LastResponseRaw string         `json:"last_response_raw"`
+	RetryAttempts   int            `json:"retry_attempts"`
+	RetryIntervalMS int64          `json:"retry_interval_ms"`
+	Owner           string         `json:"owner"`
+	CreatedAt       string         `json:"created_at"`
+}
+
+// ExceptionQueueDocument is written locally/privately for product-main pickup.
+type ExceptionQueueDocument struct {
+	SchemaVersion string               `json:"schema_version"`
+	GeneratedAt   string               `json:"generated_at"`
+	Owner         string               `json:"owner"`
+	RetryPolicy   RetryPolicy          `json:"retry_policy"`
+	Total         int                  `json:"total"`
+	ByType        ExceptionQueueByType `json:"by_type"`
+	Items         []ExceptionQueueItem `json:"items"`
 }
 
 // SpecSweepCanarySummary summarizes the joined 10-canary observation status.
 type SpecSweepCanarySummary struct {
-	Total       int `json:"total"`
-	Operational int `json:"operational"`
-	Degraded    int `json:"degraded"`
-	Unobserved  int `json:"unobserved"`
+	Total        int `json:"total"`
+	Operational  int `json:"operational"`
+	Degraded     int `json:"degraded"`
+	MissingValue int `json:"missing_value"`
 }
 
 // SpecSweepLivenessSummary summarizes the joined live liveness observations.
@@ -185,8 +313,10 @@ type DatasetSweepResult struct {
 	LabelKO             string   `json:"label_ko"`
 	FreshnessVerified   bool     `json:"freshness_verified"`
 	PrimaryReason       string   `json:"primary_reason"`
+	MissingCause        *string  `json:"missing_cause"`
 	PrimaryDefect       *string  `json:"primary_defect"`
 	DefectCodes         []string `json:"defect_codes"`
+	CadenceSource       string   `json:"cadence_source"`
 	CadenceHours        *float64 `json:"cadence_hours"`
 	StallThresholdHours *float64 `json:"stall_threshold_hours"`
 	LastUpdatedAt       *string  `json:"last_updated_at"`
@@ -195,45 +325,57 @@ type DatasetSweepResult struct {
 // SpecSweepDocument is the redacted public summary returned by
 // `GET /datapan/v1/coverage` and emitted by `cmd/health-spec-sweep`.
 type SpecSweepDocument struct {
-	SchemaVersion              string                   `json:"schema_version"`
-	GeneratedAt                string                   `json:"generated_at"`
-	InventoryGeneratedAt       string                   `json:"inventory_generated_at"`
-	SourceRegistrySHA256       string                   `json:"source_registry_sha256"`
-	TotalDatasets              int                      `json:"total_datasets"`
-	SpecCompleteCount          int                      `json:"spec_complete_count"`
-	CoveragePct                float64                  `json:"coverage_pct"`
-	UnverifiedPct              float64                  `json:"unverified_pct"`
-	UnverifiedCountedAsHealthy bool                     `json:"unverified_counted_as_healthy"`
-	VerdictCounts              SpecSweepVerdictCounts   `json:"verdict_counts"`
-	DefectCounts               SpecSweepDefectCounts    `json:"defect_counts"`
-	PrimaryDefectCounts        SpecSweepDefectCounts    `json:"primary_defect_counts"`
-	BySource                   []SpecSweepSourceSummary `json:"by_source"`
-	FailedSources              []string                 `json:"failed_sources"`
-	CanarySummary              SpecSweepCanarySummary   `json:"canary_summary"`
-	LivenessSummary            SpecSweepLivenessSummary `json:"liveness_summary"`
-	SweepDurationMS            int64                    `json:"sweep_duration_ms"`
-	HTTPCallCount              int                      `json:"http_call_count"`
-	AutomationStatus           string                   `json:"automation_status"`
+	SchemaVersion         string                   `json:"schema_version"`
+	GeneratedAt           string                   `json:"generated_at"`
+	InventoryGeneratedAt  string                   `json:"inventory_generated_at"`
+	SourceRegistrySHA256  string                   `json:"source_registry_sha256"`
+	TotalDatasets         int                      `json:"total_datasets"`
+	JudgedCount           int                      `json:"judged_count"`
+	JudgedPct             float64                  `json:"judged_pct"`
+	FallbackCadenceDays   int                      `json:"fallback_cadence_days"`
+	RetryPolicy           RetryPolicy              `json:"retry_policy"`
+	VerdictCounts         SpecSweepVerdictCounts   `json:"verdict_counts"`
+	MissingValueCauses    SpecSweepMissingCauses   `json:"missing_value_causes"`
+	DefectCounts          SpecSweepDefectCounts    `json:"defect_counts"`
+	BySource              []SpecSweepSourceSummary `json:"by_source"`
+	FailedSources         []string                 `json:"failed_sources"`
+	ExceptionQueueSummary ExceptionQueueSummary    `json:"exception_queue_summary"`
+	CanarySummary         SpecSweepCanarySummary   `json:"canary_summary"`
+	LivenessSummary       SpecSweepLivenessSummary `json:"liveness_summary"`
+	SweepDurationMS       int64                    `json:"sweep_duration_ms"`
+	HTTPCallCount         int                      `json:"http_call_count"`
+	AutomationStatus      string                   `json:"automation_status"`
 }
 
-// SpecSweepReport bundles the redacted summary with per-dataset results.
+// SpecSweepReport bundles the redacted summary, per-dataset verdicts, and the
+// structured exception queue for product-main.
 type SpecSweepReport struct {
-	Summary SpecSweepDocument
-	Entries []DatasetSweepResult
+	Summary        SpecSweepDocument
+	Entries        []DatasetSweepResult
+	ExceptionQueue ExceptionQueueDocument
 }
 
 // CoverageLookupDocument is returned by `GET /datapan/v1/coverage/lookup`.
 type CoverageLookupDocument struct {
-	SchemaVersion              string               `json:"schema_version"`
-	GeneratedAt                string               `json:"generated_at"`
-	SweepGeneratedAt           *string              `json:"sweep_generated_at"`
-	UnverifiedCountedAsHealthy bool                 `json:"unverified_counted_as_healthy"`
-	Results                    []DatasetSweepResult `json:"results"`
+	SchemaVersion    string               `json:"schema_version"`
+	GeneratedAt      string               `json:"generated_at"`
+	SweepGeneratedAt *string              `json:"sweep_generated_at"`
+	Results          []DatasetSweepResult `json:"results"`
+}
+
+// RedactExceptionRaw truncates and scrubs potential secrets from captured error
+// payloads before placing them in the exception queue.
+func RedactExceptionRaw(raw string) string {
+	scrubbed := secretRedactPattern.ReplaceAllString(raw, "[REDACTED]")
+	if len(scrubbed) > maxExceptionRawBytes {
+		return scrubbed[:maxExceptionRawBytes] + "...[truncated]"
+	}
+	return scrubbed
 }
 
 // ParseUpdateCadence normalizes source update cadence strings into a concrete
-// duration. Unknown, irregular, unobserved, or unscheduled values return false
-// so the evaluator classifies them as `missing_cadence` instead of guessing.
+// duration. Values without a concrete period return false so the evaluator
+// records `missing_cadence` and applies the explicit 365-day fallback threshold.
 func ParseUpdateCadence(raw string) (time.Duration, bool) {
 	v := strings.TrimSpace(strings.ToLower(raw))
 	if v == "" {
@@ -280,7 +422,6 @@ func parseDatasetUpdatedAt(raw string) (time.Time, bool) {
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, v); err == nil {
 			if layout == "2006-01-02" {
-				// Date-only values represent end-of-day UTC so same-day updates are not falsely penalized.
 				return t.UTC().Add(23*time.Hour + 59*time.Minute + 59*time.Second), true
 			}
 			return t.UTC(), true
@@ -305,7 +446,7 @@ func verdictLabelKO(verdict string) string {
 	case SpecVerdictStalled:
 		return "정체"
 	default:
-		return "미확인"
+		return "값 없음"
 	}
 }
 
@@ -320,9 +461,8 @@ func roundPct2(num, denom int) float64 {
 	return math.Round(val*100) / 100
 }
 
-// EvaluateDatasetSpec runs the single universal spec-driven evaluator for one
-// dataset. It checks every defect independently, picks a deterministic primary
-// defect, and guarantees unverified entries are never marked healthy.
+// EvaluateDatasetSpec directly evaluates one dataset into `healthy`, `stalled`,
+// or `missing_value` (with an explicit `missing_cause`).
 func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, hasEnrich bool, obs DatasetLiveObservation, now time.Time) DatasetSweepResult {
 	defectSet := map[string]bool{}
 	defects := make([]string, 0, 4)
@@ -382,49 +522,64 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		}
 	}
 
-	var cadenceHours *float64
-	var stallHours *float64
-	if cadenceOK {
-		ch := math.Round(cadence.Hours()*100) / 100
-		sh := math.Round((cadence*2).Hours()*100) / 100
-		cadenceHours = &ch
-		stallHours = &sh
-	}
 	var lastUpdatedPtr *string
 	if trimmed := strings.TrimSpace(entry.LastUpdatedAt); trimmed != "" {
 		lastUpdatedPtr = &trimmed
 	}
 
-	// Deterministic verdict rules:
-	// - Without spec (operations), cadence, or updated_at, freshness cannot be
-	//   evaluated -> always `unverified` (never `healthy`).
-	// - With complete spec inputs, source deletion / unreachable endpoint /
-	//   schema mismatch / age > 2×cadence -> `stalled`.
-	// - Otherwise -> `healthy`.
-	verdict := SpecVerdictUnverified
-	reason := "spec_incomplete"
-	if defectSet[SpecDefectNoSpec] || defectSet[SpecDefectMissingCadence] || defectSet[SpecDefectMissingUpdatedAt] {
-		verdict = SpecVerdictUnverified
-		if primaryDefect != nil {
-			reason = *primaryDefect
-		}
-	} else if defectSet[SpecDefectSourceDeleted] {
+	cadenceSource := CadenceSourceNone
+	var cadenceHours *float64
+	var stallHours *float64
+	var missingCause *string
+	verdict := SpecVerdictMissingValue
+	reason := ""
+
+	switch {
+	case defectSet[SpecDefectSourceDeleted]:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSourceDeleted
-	} else if defectSet[SpecDefectEndpointUnreachable] {
+	case opCount <= 0 && !updatedOK:
+		c := MissingCauseSourceCandidateNoMetadata
+		missingCause = &c
+		verdict = SpecVerdictMissingValue
+		reason = c
+	case opCount <= 0:
+		c := MissingCauseNoOperationSpec
+		missingCause = &c
+		verdict = SpecVerdictMissingValue
+		reason = c
+	case !updatedOK:
+		c := MissingCauseMissingUpdatedAt
+		missingCause = &c
+		verdict = SpecVerdictMissingValue
+		reason = c
+	case obs.Present && obs.Status == LivenessStatusDegraded:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectEndpointUnreachable
-	} else if defectSet[SpecDefectSchemaMismatch] {
+	case obs.Present && obs.Status == LivenessStatusSpecBroken:
 		verdict = SpecVerdictStalled
 		reason = SpecDefectSchemaMismatch
-	} else {
-		age := now.UTC().Sub(updatedAt)
-		if age > 2*cadence {
+	default:
+		var threshold time.Duration
+		if cadenceOK {
+			cadenceSource = CadenceSourceDeclared
+			ch := math.Round(cadence.Hours()*100) / 100
+			th := math.Round((cadence*2).Hours()*100) / 100
+			cadenceHours = &ch
+			stallHours = &th
+			threshold = 2 * cadence
+		} else {
+			cadenceSource = CadenceSourceDefaultFallback
+			th := float64(DefaultFallbackCadenceDays * 24)
+			stallHours = &th
+			threshold = time.Duration(DefaultFallbackCadenceDays) * 24 * time.Hour
+		}
+		if now.UTC().Sub(updatedAt) > threshold {
 			verdict = SpecVerdictStalled
-			reason = "stalled_beyond_2x_cadence"
+			reason = "stalled_beyond_threshold"
 		} else {
 			verdict = SpecVerdictHealthy
-			reason = "fresh_within_cadence"
+			reason = "fresh_within_threshold"
 		}
 	}
 
@@ -439,8 +594,10 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		LabelKO:             verdictLabelKO(verdict),
 		FreshnessVerified:   verdict == SpecVerdictHealthy,
 		PrimaryReason:       reason,
+		MissingCause:        missingCause,
 		PrimaryDefect:       primaryDefect,
 		DefectCodes:         defects,
+		CadenceSource:       cadenceSource,
 		CadenceHours:        cadenceHours,
 		StallThresholdHours: stallHours,
 		LastUpdatedAt:       lastUpdatedPtr,
@@ -456,13 +613,16 @@ func defectPriorityIndex(code string) int {
 	return len(defectPriorityOrder)
 }
 
-// RunSpecSweep evaluates every dataset in inventory using the single universal
-// evaluator and produces both the redacted summary and per-dataset verdicts.
+// RunSpecSweep evaluates every dataset in inventory using the universal
+// evaluator and populates the structured exception queue for product-main.
 func RunSpecSweep(
 	inventory SpecSweepInventory,
 	enrichment map[string]DatasetSpecEnrichment,
 	liveness map[string]DatasetLiveObservation,
 	canarySummary SpecSweepCanarySummary,
+	canaryDetails []CanaryLiveStatus,
+	transportExceptions []ExceptionQueueItem,
+	retryPolicy RetryPolicy,
 	now time.Time,
 	duration time.Duration,
 	httpCalls int,
@@ -471,12 +631,52 @@ func RunSpecSweep(
 	if automationStatus != SpecAutomationScheduled && automationStatus != SpecAutomationManualPending && automationStatus != SpecAutomationUnavailable {
 		automationStatus = SpecAutomationManualPending
 	}
+	nowStr := now.UTC().Format(time.RFC3339)
 
 	results := make([]DatasetSweepResult, 0, len(inventory.Entries))
 	var verdicts SpecSweepVerdictCounts
+	var missingCauses SpecSweepMissingCauses
 	var allDefects SpecSweepDefectCounts
-	var primaryDefects SpecSweepDefectCounts
 	var liveSummary SpecSweepLivenessSummary
+
+	excItems := make([]ExceptionQueueItem, 0, len(transportExceptions)+len(canaryDetails)+128)
+	var excByType ExceptionQueueByType
+	pushExc := func(item ExceptionQueueItem) {
+		if item.Owner == "" {
+			item.Owner = ExceptionQueueOwner
+		}
+		if item.CreatedAt == "" {
+			item.CreatedAt = nowStr
+		}
+		item.LastResponseRaw = RedactExceptionRaw(item.LastResponseRaw)
+		excByType.add(item.ExceptionType)
+		excItems = append(excItems, item)
+	}
+
+	for _, te := range transportExceptions {
+		pushExc(te)
+	}
+	for _, cd := range canaryDetails {
+		if cd.Availability != "operational" {
+			pushExc(ExceptionQueueItem{
+				ID:            "canary:" + cd.OperationID,
+				ExceptionType: ExceptionTypeCanaryDegraded,
+				Target:        cd.OperationID,
+				Cause:         fmt.Sprintf("canary availability=%s incident_state=%s observation_state=%s", cd.Availability, cd.IncidentState, cd.ObservationState),
+				Input: map[string]any{
+					"operation_id":      cd.OperationID,
+					"observation_state": cd.ObservationState,
+					"observed_at":       cd.ObservedAt,
+				},
+				ReproduceCmd:    fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/dependencies | jq '.operations[] | select(.operation_id==\"%s\")'", cd.OperationID),
+				LastResponseRaw: cd.RawJSON,
+				RetryAttempts:   0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+				Owner:           ExceptionQueueOwner,
+				CreatedAt:       nowStr,
+			})
+		}
+	}
 
 	sourceMap := map[string]*SpecSweepSourceSummary{}
 	for _, entry := range inventory.Entries {
@@ -511,13 +711,64 @@ func RunSpecSweep(
 		case SpecVerdictStalled:
 			verdicts.Stalled++
 		default:
-			verdicts.Unverified++
+			verdicts.MissingValue++
+			if res.MissingCause != nil {
+				missingCauses.add(*res.MissingCause)
+			}
 		}
 		for _, code := range res.DefectCodes {
 			allDefects.add(code)
 		}
-		if res.PrimaryDefect != nil {
-			primaryDefects.add(*res.PrimaryDefect)
+
+		// Queue non-standard anomalies for product-main.
+		if res.PrimaryReason == SpecDefectSourceDeleted {
+			pushExc(ExceptionQueueItem{
+				ID:            "deleted:" + res.DatasetID,
+				ExceptionType: ExceptionTypeSourceDeleted,
+				Target:        res.DatasetID,
+				Cause:         "registry status is deleted",
+				Input:         map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "last_updated_at": entry.LastUpdatedAt},
+				ReproduceCmd:  fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
+				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
+				RetryAttempts: 0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+			})
+		} else if res.MissingCause != nil && *res.MissingCause == MissingCauseSourceCandidateNoMetadata {
+			pushExc(ExceptionQueueItem{
+				ID:            "candidate:" + res.DatasetID,
+				ExceptionType: ExceptionTypeSourceCandidateNoMetadata,
+				Target:        res.DatasetID,
+				Cause:         "candidate source has zero operations and empty last_updated_at",
+				Input:         map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "status": entry.Status},
+				ReproduceCmd:  fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
+				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, entry.LastUpdatedAt),
+				RetryAttempts: 0,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+			})
+		} else if obs.Present && obs.Status == LivenessStatusDegraded {
+			pushExc(ExceptionQueueItem{
+				ID:            "endpoint:" + res.DatasetID,
+				ExceptionType: ExceptionTypeEndpointUnreachable,
+				Target:        res.DatasetID,
+				Cause:         fmt.Sprintf("live endpoint degraded: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
+				Input:         map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				ReproduceCmd:  fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.RawSummary,
+				RetryAttempts: retryPolicy.MaxRetries,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+			})
+		} else if obs.Present && obs.Status == LivenessStatusSpecBroken {
+			pushExc(ExceptionQueueItem{
+				ID:            "schema:" + res.DatasetID,
+				ExceptionType: ExceptionTypeSchemaMismatch,
+				Target:        res.DatasetID,
+				Cause:         fmt.Sprintf("live endpoint spec_broken: http_status=%d reason=%s", obs.HTTPStatus, obs.Reason),
+				Input:         map[string]any{"dataset_id": res.DatasetID, "http_status": obs.HTTPStatus, "reason": obs.Reason},
+				ReproduceCmd:  fmt.Sprintf("curl -sS https://status.statpan.com/datapan/v1/liveness/%s", strings.TrimPrefix(res.DatasetID, "data_go_kr:")),
+				LastResponseRaw: obs.RawSummary,
+				RetryAttempts: retryPolicy.MaxRetries,
+				RetryIntervalMS: retryPolicy.RetryIntervalMS,
+			})
 		}
 
 		srcKey := res.Source
@@ -533,20 +784,20 @@ func RunSpecSweep(
 		switch res.Verdict {
 		case SpecVerdictHealthy:
 			ss.Healthy++
-			ss.SpecComplete++
+			ss.Judged++
 		case SpecVerdictStalled:
 			ss.Stalled++
-			ss.SpecComplete++
+			ss.Judged++
 		default:
-			ss.Unverified++
+			ss.MissingValue++
 		}
 	}
 
 	sources := make([]SpecSweepSourceSummary, 0, len(sourceMap))
 	failedSources := make([]string, 0)
 	for _, ss := range sourceMap {
-		ss.CoveragePct = roundPct2(ss.SpecComplete, ss.Total)
-		ss.Failed = ss.Total > 0 && ss.SpecComplete == 0
+		ss.JudgedPct = roundPct2(ss.Judged, ss.Total)
+		ss.Failed = ss.Total > 0 && ss.Judged == 0
 		if ss.Failed {
 			failedSources = append(failedSources, ss.Source)
 		}
@@ -561,35 +812,51 @@ func RunSpecSweep(
 	sort.Strings(failedSources)
 
 	total := len(results)
-	specComplete := verdicts.Healthy + verdicts.Stalled
+	judged := verdicts.Healthy + verdicts.Stalled
 	durMS := duration.Milliseconds()
 	if durMS < 0 {
 		durMS = 0
 	}
 
+	excDoc := ExceptionQueueDocument{
+		SchemaVersion: ExceptionQueueSchemaVersion,
+		GeneratedAt:   nowStr,
+		Owner:         ExceptionQueueOwner,
+		RetryPolicy:   retryPolicy,
+		Total:         len(excItems),
+		ByType:        excByType,
+		Items:         excItems,
+	}
+
 	return SpecSweepReport{
 		Summary: SpecSweepDocument{
-			SchemaVersion:              SpecSweepSchemaVersion,
-			GeneratedAt:                now.UTC().Format(time.RFC3339),
-			InventoryGeneratedAt:       strings.TrimSpace(inventory.GeneratedAt),
-			SourceRegistrySHA256:       strings.TrimSpace(inventory.SourceRegistrySHA256),
-			TotalDatasets:              total,
-			SpecCompleteCount:          specComplete,
-			CoveragePct:                roundPct2(specComplete, total),
-			UnverifiedPct:              roundPct2(verdicts.Unverified, total),
-			UnverifiedCountedAsHealthy: false,
-			VerdictCounts:              verdicts,
-			DefectCounts:               allDefects,
-			PrimaryDefectCounts:        primaryDefects,
-			BySource:                   sources,
-			FailedSources:              failedSources,
-			CanarySummary:              canarySummary,
-			LivenessSummary:            liveSummary,
-			SweepDurationMS:            durMS,
-			HTTPCallCount:              httpCalls,
-			AutomationStatus:           automationStatus,
+			SchemaVersion:        SpecSweepSchemaVersion,
+			GeneratedAt:          nowStr,
+			InventoryGeneratedAt: strings.TrimSpace(inventory.GeneratedAt),
+			SourceRegistrySHA256: strings.TrimSpace(inventory.SourceRegistrySHA256),
+			TotalDatasets:        total,
+			JudgedCount:          judged,
+			JudgedPct:            roundPct2(judged, total),
+			FallbackCadenceDays:  DefaultFallbackCadenceDays,
+			RetryPolicy:          retryPolicy,
+			VerdictCounts:        verdicts,
+			MissingValueCauses:   missingCauses,
+			DefectCounts:         allDefects,
+			BySource:             sources,
+			FailedSources:        failedSources,
+			ExceptionQueueSummary: ExceptionQueueSummary{
+				Total:  len(excItems),
+				Owner:  ExceptionQueueOwner,
+				ByType: excByType,
+			},
+			CanarySummary:    canarySummary,
+			LivenessSummary:  liveSummary,
+			SweepDurationMS:  durMS,
+			HTTPCallCount:    httpCalls,
+			AutomationStatus: automationStatus,
 		},
-		Entries: results,
+		Entries:        results,
+		ExceptionQueue: excDoc,
 	}
 }
 
@@ -626,25 +893,29 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 		totalRegistered = 0
 	}
 	return SpecSweepDocument{
-		SchemaVersion:              SpecSweepSchemaVersion,
-		GeneratedAt:                now.UTC().Format(time.RFC3339),
-		InventoryGeneratedAt:       "",
-		SourceRegistrySHA256:       "",
-		TotalDatasets:              totalRegistered,
-		SpecCompleteCount:          0,
-		CoveragePct:                0,
-		UnverifiedPct:              roundPct2(totalRegistered, totalRegistered),
-		UnverifiedCountedAsHealthy: false,
-		VerdictCounts:              SpecSweepVerdictCounts{Unverified: totalRegistered},
-		DefectCounts:               SpecSweepDefectCounts{NoSpec: totalRegistered},
-		PrimaryDefectCounts:        SpecSweepDefectCounts{NoSpec: totalRegistered},
-		BySource:                   []SpecSweepSourceSummary{},
-		FailedSources:              []string{},
-		CanarySummary:              SpecSweepCanarySummary{},
-		LivenessSummary:            SpecSweepLivenessSummary{},
-		SweepDurationMS:            0,
-		HTTPCallCount:              0,
-		AutomationStatus:           SpecAutomationUnavailable,
+		SchemaVersion:        SpecSweepSchemaVersion,
+		GeneratedAt:          now.UTC().Format(time.RFC3339),
+		InventoryGeneratedAt: "",
+		SourceRegistrySHA256: "",
+		TotalDatasets:        totalRegistered,
+		JudgedCount:          0,
+		JudgedPct:            0,
+		FallbackCadenceDays:  DefaultFallbackCadenceDays,
+		RetryPolicy:          RetryPolicy{MaxRetries: 3, RetryIntervalMS: 1000},
+		VerdictCounts:        SpecSweepVerdictCounts{MissingValue: totalRegistered},
+		MissingValueCauses:   SpecSweepMissingCauses{SweepNotLoaded: totalRegistered},
+		DefectCounts:         SpecSweepDefectCounts{NoSpec: totalRegistered},
+		BySource:             []SpecSweepSourceSummary{},
+		FailedSources:        []string{},
+		ExceptionQueueSummary: ExceptionQueueSummary{
+			Total: 0,
+			Owner: ExceptionQueueOwner,
+		},
+		CanarySummary:    SpecSweepCanarySummary{},
+		LivenessSummary:  SpecSweepLivenessSummary{},
+		SweepDurationMS:  0,
+		HTTPCallCount:    0,
+		AutomationStatus: SpecAutomationUnavailable,
 	}
 }
 
@@ -750,23 +1021,28 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 			}
 		}
 		noSpec := SpecDefectNoSpec
+		cause := MissingCauseNoOperationSpec
+		if entries == nil {
+			cause = MissingCauseSweepNotLoaded
+		}
 		results = append(results, DatasetSweepResult{
 			DatasetID:         id,
 			Source:            "",
-			Verdict:           SpecVerdictUnverified,
-			LabelKO:           verdictLabelKO(SpecVerdictUnverified),
+			Verdict:           SpecVerdictMissingValue,
+			LabelKO:           verdictLabelKO(SpecVerdictMissingValue),
 			FreshnessVerified: false,
-			PrimaryReason:     SpecDefectNoSpec,
+			PrimaryReason:     cause,
+			MissingCause:      &cause,
 			PrimaryDefect:     &noSpec,
 			DefectCodes:       []string{SpecDefectNoSpec},
+			CadenceSource:     CadenceSourceNone,
 		})
 	}
 	return CoverageLookupDocument{
-		SchemaVersion:              CoverageLookupSchemaVersion,
-		GeneratedAt:                now.UTC().Format(time.RFC3339),
-		SweepGeneratedAt:           sweepGeneratedAt,
-		UnverifiedCountedAsHealthy: false,
-		Results:                    results,
+		SchemaVersion:    CoverageLookupSchemaVersion,
+		GeneratedAt:      now.UTC().Format(time.RFC3339),
+		SweepGeneratedAt: sweepGeneratedAt,
+		Results:          results,
 	}, nil
 }
 

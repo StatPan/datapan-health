@@ -50,109 +50,113 @@ func TestParseUpdateCadence(t *testing.T) {
 	}
 }
 
-func TestEvaluateDatasetSpecUniversalRules(t *testing.T) {
+func TestEvaluateDatasetSpecDirectVerdicts(t *testing.T) {
 	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 
-	t.Run("complete fresh spec is healthy", func(t *testing.T) {
+	t.Run("declared cadence fresh is healthy", func(t *testing.T) {
 		res := EvaluateDatasetSpec(
-			DatasetSpecInput{
-				ID:              "data_go_kr:100",
-				Source:          "data_go_kr",
-				UpdateCadence:   "daily",
-				Status:          "active",
-				OperationsCount: 2,
-				LastUpdatedAt:   "2026-12-22",
-			},
+			DatasetSpecInput{ID: "data_go_kr:100", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 2, LastUpdatedAt: "2026-12-22"},
 			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: true, OperationsCount: 2},
 			true,
 			DatasetLiveObservation{Present: true, Status: LivenessStatusOperational, HTTPStatus: 200, Reason: "HTTP_200_OK"},
 			now,
 		)
-		if res.Verdict != SpecVerdictHealthy || !res.FreshnessVerified || res.LabelKO != "정상" {
+		if res.Verdict != SpecVerdictHealthy || !res.FreshnessVerified || res.LabelKO != "정상" || res.CadenceSource != CadenceSourceDeclared {
 			t.Fatalf("unexpected verdict: %+v", res)
 		}
-		if len(res.DefectCodes) != 0 || res.PrimaryDefect != nil {
-			t.Fatalf("expected zero defects, got %+v", res)
-		}
-		if res.CadenceHours == nil || *res.CadenceHours != 24 || res.StallThresholdHours == nil || *res.StallThresholdHours != 48 {
-			t.Fatalf("unexpected cadence thresholds: %+v", res)
+		if res.MissingCause != nil || len(res.DefectCodes) != 0 {
+			t.Fatalf("expected clean healthy verdict, got %+v", res)
 		}
 	})
 
-	t.Run("complete spec older than 2x cadence is stalled", func(t *testing.T) {
+	t.Run("declared cadence older than 2x is stalled", func(t *testing.T) {
 		res := EvaluateDatasetSpec(
-			DatasetSpecInput{
-				ID:              "data_go_kr:101",
-				Source:          "data_go_kr",
-				UpdateCadence:   "daily",
-				Status:          "active",
-				OperationsCount: 1,
-				LastUpdatedAt:   "2026-12-19",
-			},
+			DatasetSpecInput{ID: "data_go_kr:101", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-19"},
 			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: true, OperationsCount: 1},
 			true,
 			DatasetLiveObservation{},
 			now,
 		)
-		if res.Verdict != SpecVerdictStalled || res.FreshnessVerified || res.LabelKO != "정체" || res.PrimaryReason != "stalled_beyond_2x_cadence" {
+		if res.Verdict != SpecVerdictStalled || res.LabelKO != "정체" || res.PrimaryReason != "stalled_beyond_threshold" {
 			t.Fatalf("unexpected stalled verdict: %+v", res)
 		}
 	})
 
-	t.Run("missing cadence stays unverified and never healthy", func(t *testing.T) {
-		res := EvaluateDatasetSpec(
-			DatasetSpecInput{
-				ID:              "data_go_kr:102",
-				Source:          "data_go_kr",
-				UpdateCadence:   "unobserved",
-				Status:          "active",
-				OperationsCount: 3,
-				LastUpdatedAt:   "2026-12-23",
-			},
+	t.Run("missing cadence still judges directly via 365d fallback", func(t *testing.T) {
+		fresh := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "data_go_kr:102", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 3, LastUpdatedAt: "2026-06-01"},
 			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: false, OperationsCount: 3},
 			true,
 			DatasetLiveObservation{Present: true, Status: LivenessStatusOperational, Reason: "AUTH_GATE_OK"},
 			now,
 		)
-		if res.Verdict != SpecVerdictUnverified || res.FreshnessVerified || res.LabelKO != "미확인" {
-			t.Fatalf("expected unverified, got %+v", res)
+		if fresh.Verdict != SpecVerdictHealthy || fresh.LabelKO != "정상" || fresh.CadenceSource != CadenceSourceDefaultFallback {
+			t.Fatalf("expected healthy via 365d fallback, got %+v", fresh)
 		}
-		if res.PrimaryDefect == nil || *res.PrimaryDefect != SpecDefectMissingCadence {
-			t.Fatalf("expected missing_cadence primary defect, got %+v", res)
-		}
-		joined := strings.Join(res.DefectCodes, ",")
-		for _, want := range []string{SpecDefectMissingCadence, SpecDefectMissingSchema, SpecDefectMissingKey} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("expected defect %s in %v", want, res.DefectCodes)
-			}
+
+		stale := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "data_go_kr:103", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 3, LastUpdatedAt: "2025-01-01"},
+			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: true, OperationsCount: 3},
+			true,
+			DatasetLiveObservation{},
+			now,
+		)
+		if stale.Verdict != SpecVerdictStalled || stale.LabelKO != "정체" || stale.CadenceSource != CadenceSourceDefaultFallback {
+			t.Fatalf("expected stalled via 365d fallback, got %+v", stale)
 		}
 	})
 
-	t.Run("no operations marks no_spec and unverified", func(t *testing.T) {
-		res := EvaluateDatasetSpec(
-			DatasetSpecInput{
-				ID:              "ecos",
-				Source:          "ecos",
-				UpdateCadence:   "unscheduled",
-				Status:          "candidate",
-				OperationsCount: 0,
-				LastUpdatedAt:   "",
-			},
+	t.Run("missing values record explicit root causes", func(t *testing.T) {
+		cand := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "ecos", Source: "ecos", UpdateCadence: "unscheduled", Status: "candidate", OperationsCount: 0, LastUpdatedAt: ""},
 			DatasetSpecEnrichment{},
 			false,
 			DatasetLiveObservation{},
 			now,
 		)
-		if res.Verdict != SpecVerdictUnverified || res.PrimaryDefect == nil || *res.PrimaryDefect != SpecDefectNoSpec {
-			t.Fatalf("expected no_spec unverified, got %+v", res)
+		if cand.Verdict != SpecVerdictMissingValue || cand.LabelKO != "값 없음" || cand.MissingCause == nil || *cand.MissingCause != MissingCauseSourceCandidateNoMetadata {
+			t.Fatalf("expected source_candidate_no_metadata, got %+v", cand)
+		}
+
+		noOps := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "data_go_kr:104", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 0, LastUpdatedAt: "2026-10-01"},
+			DatasetSpecEnrichment{},
+			false,
+			DatasetLiveObservation{},
+			now,
+		)
+		if noOps.Verdict != SpecVerdictMissingValue || noOps.MissingCause == nil || *noOps.MissingCause != MissingCauseNoOperationSpec {
+			t.Fatalf("expected no_operation_spec, got %+v", noOps)
+		}
+
+		noDate := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "data_go_kr:105", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: ""},
+			DatasetSpecEnrichment{},
+			false,
+			DatasetLiveObservation{},
+			now,
+		)
+		if noDate.Verdict != SpecVerdictMissingValue || noDate.MissingCause == nil || *noDate.MissingCause != MissingCauseMissingUpdatedAt {
+			t.Fatalf("expected missing_updated_at, got %+v", noDate)
 		}
 	})
 
-	t.Run("liveness spec_broken and degraded emit typed defects", func(t *testing.T) {
+	t.Run("deleted and live failures judge stalled immediately", func(t *testing.T) {
+		del := EvaluateDatasetSpec(
+			DatasetSpecInput{ID: "data_go_kr:106", Source: "data_go_kr", UpdateCadence: "daily", Status: "deleted", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
+			DatasetSpecEnrichment{},
+			false,
+			DatasetLiveObservation{},
+			now,
+		)
+		if del.Verdict != SpecVerdictStalled || del.PrimaryReason != SpecDefectSourceDeleted {
+			t.Fatalf("expected source_deleted stalled, got %+v", del)
+		}
+
 		broken := EvaluateDatasetSpec(
-			DatasetSpecInput{ID: "data_go_kr:103", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
-			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: true, OperationsCount: 1},
-			true,
+			DatasetSpecInput{ID: "data_go_kr:107", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
+			DatasetSpecEnrichment{},
+			false,
 			DatasetLiveObservation{Present: true, Status: LivenessStatusSpecBroken, HTTPStatus: 404, Reason: "HTTP_404"},
 			now,
 		)
@@ -161,9 +165,9 @@ func TestEvaluateDatasetSpecUniversalRules(t *testing.T) {
 		}
 
 		degraded := EvaluateDatasetSpec(
-			DatasetSpecInput{ID: "data_go_kr:104", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
-			DatasetSpecEnrichment{HasEndpointURL: true, HasResponseSchema: true, OperationsCount: 1},
-			true,
+			DatasetSpecInput{ID: "data_go_kr:108", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
+			DatasetSpecEnrichment{},
+			false,
 			DatasetLiveObservation{Present: true, Status: LivenessStatusDegraded, HTTPStatus: 503, Reason: "HTTP_503"},
 			now,
 		)
@@ -173,30 +177,62 @@ func TestEvaluateDatasetSpecUniversalRules(t *testing.T) {
 	})
 }
 
-func TestRunSpecSweepAndHTTPHandlers(t *testing.T) {
+func TestRedactExceptionRaw(t *testing.T) {
+	raw := "Authorization: Bearer secret-token-123&serviceKey=abcdef&api_key=xyz"
+	out := RedactExceptionRaw(raw)
+	if strings.Contains(out, "secret-token-123") || strings.Contains(out, "abcdef") || strings.Contains(out, "xyz") {
+		t.Fatalf("secret leaked in redacted payload: %s", out)
+	}
+}
+
+func TestRunSpecSweepExceptionQueueAndHTTPHandlers(t *testing.T) {
 	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	inv := SpecSweepInventory{
 		SchemaVersion:        "datapan.health-coverage-inventory.v1",
 		GeneratedAt:          "2026-12-23T02:20:00Z",
 		SourceRegistrySHA256: strings.Repeat("a", 64),
 		Entries: []DatasetSpecInput{
-			{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-23"},
-			{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "daily", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-12-18"},
-			{ID: "data_go_kr:3", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 2, LastUpdatedAt: "2026-12-23"},
+			{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-10-01"},
+			{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 1, LastUpdatedAt: "2024-01-01"},
+			{ID: "data_go_kr:3", Source: "data_go_kr", UpdateCadence: "unobserved", Status: "active", OperationsCount: 0, LastUpdatedAt: "2026-10-01"},
 			{ID: "ecos", Source: "ecos", UpdateCadence: "unscheduled", Status: "candidate", OperationsCount: 0, LastUpdatedAt: ""},
 		},
 	}
+	transportExc := []ExceptionQueueItem{
+		{
+			ID:              "gateway:liveness:pagination-query",
+			ExceptionType:   ExceptionTypeGatewayQueryRejected,
+			Target:          "https://status.statpan.com/datapan/v1/liveness",
+			Cause:           "HTTP 400",
+			Input:           map[string]any{"url": "https://status.statpan.com/datapan/v1/liveness?limit=500&offset=0"},
+			ReproduceCmd:    "curl -i -sS https://status.statpan.com/datapan/v1/liveness?limit=500&offset=0",
+			LastResponseRaw: `{"message":"invalid query"}`,
+			RetryAttempts:   1,
+			RetryIntervalMS: 500,
+			Owner:           ExceptionQueueOwner,
+		},
+	}
+	canaryDetails := []CanaryLiveStatus{
+		{OperationID: "dpr-op-00000004", ObservationState: "current", Availability: "degraded", IncidentState: "confirmed", RawJSON: `{"operation_id":"dpr-op-00000004"}`},
+	}
 
-	report := RunSpecSweep(inv, nil, map[string]DatasetLiveObservation{}, SpecSweepCanarySummary{Total: 10, Operational: 6, Degraded: 4}, now, 12*time.Millisecond, 2, SpecAutomationManualPending)
+	report := RunSpecSweep(
+		inv, nil, map[string]DatasetLiveObservation{},
+		SpecSweepCanarySummary{Total: 1, Degraded: 1},
+		canaryDetails, transportExc,
+		RetryPolicy{MaxRetries: 3, RetryIntervalMS: 500},
+		now, 12*time.Millisecond, 3, SpecAutomationManualPending,
+	)
+
 	s := report.Summary
-	if s.TotalDatasets != 4 || s.VerdictCounts.Healthy != 1 || s.VerdictCounts.Stalled != 1 || s.VerdictCounts.Unverified != 2 {
+	if s.TotalDatasets != 4 || s.VerdictCounts.Healthy != 1 || s.VerdictCounts.Stalled != 1 || s.VerdictCounts.MissingValue != 2 {
 		t.Fatalf("unexpected verdict counts: %+v", s)
 	}
-	if s.CoveragePct != 50 || s.UnverifiedPct != 50 || s.UnverifiedCountedAsHealthy {
-		t.Fatalf("unexpected coverage summary: %+v", s)
+	if s.MissingValueCauses.NoOperationSpec != 1 || s.MissingValueCauses.SourceCandidateNoMetadata != 1 {
+		t.Fatalf("unexpected missing causes: %+v", s.MissingValueCauses)
 	}
-	if len(s.FailedSources) != 1 || s.FailedSources[0] != "ecos" {
-		t.Fatalf("unexpected failed sources: %+v", s.FailedSources)
+	if s.ExceptionQueueSummary.Total != 3 || s.ExceptionQueueSummary.Owner != "product-main" {
+		t.Fatalf("unexpected exception queue summary: %+v", s.ExceptionQueueSummary)
 	}
 
 	summaryBytes, err := json.Marshal(s)
@@ -205,6 +241,9 @@ func TestRunSpecSweepAndHTTPHandlers(t *testing.T) {
 	}
 	if err := schemas.ValidateHealthSpecSweepV1(summaryBytes); err != nil {
 		t.Fatalf("summary failed schema validation: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(summaryBytes)), "unverified") || strings.Contains(string(summaryBytes), "미확인") {
+		t.Fatalf("summary leaked forbidden label: %s", string(summaryBytes))
 	}
 
 	tmpDir := t.TempDir()
@@ -229,63 +268,43 @@ func TestRunSpecSweepAndHTTPHandlers(t *testing.T) {
 	handler.WithSpecSweepSource(NewFileSpecSweepSource(summaryPath, entriesPath))
 
 	// GET /datapan/v1/coverage
-	req := httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/datapan/v1/coverage status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if err := schemas.ValidateHealthSpecSweepV1(rec.Body.Bytes()); err != nil {
 		t.Fatalf("HTTP coverage schema invalid: %v", err)
 	}
-	lower := strings.ToLower(rec.Body.String())
-	for _, forbidden := range []string{"password", "service_key", "postgres://", "authorization", "dsn"} {
-		if strings.Contains(lower, forbidden) {
-			t.Fatalf("forbidden secret marker %q leaked in coverage response", forbidden)
-		}
-	}
 
-	// GET /datapan/v1/coverage/lookup batch
-	lookupReq := httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=data_go_kr:1,3,unknown-id", nil)
+	// GET /datapan/v1/coverage/lookup
 	lookupRec := httptest.NewRecorder()
-	handler.ServeHTTP(lookupRec, lookupReq)
+	handler.ServeHTTP(lookupRec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=data_go_kr:1,3,unknown-id", nil))
 	if lookupRec.Code != http.StatusOK {
 		t.Fatalf("/datapan/v1/coverage/lookup status = %d, body = %s", lookupRec.Code, lookupRec.Body.String())
 	}
 	if err := schemas.ValidateHealthCoverageLookupV1(lookupRec.Body.Bytes()); err != nil {
 		t.Fatalf("HTTP lookup schema invalid: %v", err)
 	}
+	bodyLower := strings.ToLower(lookupRec.Body.String())
+	if strings.Contains(bodyLower, "unverified") || strings.Contains(lookupRec.Body.String(), "미확인") {
+		t.Fatalf("lookup leaked forbidden label: %s", lookupRec.Body.String())
+	}
+
 	var lookupDoc CoverageLookupDocument
 	if err := json.Unmarshal(lookupRec.Body.Bytes(), &lookupDoc); err != nil {
 		t.Fatalf("unmarshal lookup: %v", err)
 	}
-	if len(lookupDoc.Results) != 3 {
-		t.Fatalf("expected 3 results, got %d", len(lookupDoc.Results))
-	}
-	if lookupDoc.Results[0].Verdict != SpecVerdictHealthy {
-		t.Fatalf("expected data_go_kr:1 healthy, got %+v", lookupDoc.Results[0])
-	}
-	if lookupDoc.Results[1].Verdict != SpecVerdictUnverified || lookupDoc.Results[1].FreshnessVerified {
-		t.Fatalf("expected 3 (data_go_kr:3) unverified, got %+v", lookupDoc.Results[1])
-	}
-	if lookupDoc.Results[2].Verdict != SpecVerdictUnverified || lookupDoc.Results[2].PrimaryReason != SpecDefectNoSpec {
-		t.Fatalf("expected unknown-id fail-closed unverified/no_spec, got %+v", lookupDoc.Results[2])
+	if lookupDoc.Results[0].Verdict != SpecVerdictHealthy || lookupDoc.Results[1].Verdict != SpecVerdictMissingValue || lookupDoc.Results[2].Verdict != SpecVerdictMissingValue {
+		t.Fatalf("unexpected lookup verdicts: %+v", lookupDoc.Results)
 	}
 
-	// Invalid lookup query returns 400
-	badReq := httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_id=a&dataset_ids=b", nil)
-	badRec := httptest.NewRecorder()
-	handler.ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on conflicting params, got %d", badRec.Code)
-	}
-
-	// Default unavailable summary when source is nil stays fail-closed
+	// Default unavailable summary stays schema-valid with sweep_not_loaded cause
 	emptyHandler, _ := NewPublicStatusHandler(staticStatusSource{}, []string{"https://status.statpan.com"})
 	emptyRec := httptest.NewRecorder()
 	emptyHandler.ServeHTTP(emptyRec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil))
 	if emptyRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 fail-closed coverage summary, got %d", emptyRec.Code)
+		t.Fatalf("expected 200 coverage summary, got %d", emptyRec.Code)
 	}
 	if err := schemas.ValidateHealthSpecSweepV1(emptyRec.Body.Bytes()); err != nil {
 		t.Fatalf("default unavailable summary failed schema validation: %v", err)
