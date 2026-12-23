@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +41,52 @@ func livenessPage(generatedAt string, offset, total int, hasMore bool, next any,
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
+}
+
+func dependencyOperation(id string) map[string]any {
+	return map[string]any{
+		"operation_id":                  id,
+		"observed_at":                   "2026-12-23T14:00:01Z",
+		"observation_state":             "current",
+		"raw_observation_state":         "succeeded",
+		"incident_state":                "operational",
+		"consecutive_failure_threshold": 2,
+		"pending_count":                 0,
+		"availability":                  "operational",
+		"diagnosis": map[string]any{
+			"code":                   "unknown",
+			"determination":          "unknown",
+			"accountable_party":      "unknown",
+			"recommended_action_ids": []string{},
+			"avoid_action_ids":       []string{},
+		},
+	}
+}
+
+func dependencyDocument(ids []string, mutate func([]map[string]any)) string {
+	operations := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		operations = append(operations, dependencyOperation(id))
+	}
+	if mutate != nil {
+		mutate(operations)
+	}
+	payload := map[string]any{
+		"schema_version": "datapan.dependency-observation.v1",
+		"generated_at":   "2026-12-23T14:00:05Z",
+		"scope": map[string]any{
+			"kind":         "external_dependency_observations",
+			"canary_count": len(operations),
+			"coverage":     "not_datapan_service_sla_or_catalog_coverage",
+		},
+		"operations": operations,
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
+}
+
+func validDependencyDocument() string {
+	return dependencyDocument(health.ExpectedDependencyOperationIDs(), nil)
 }
 
 func TestFetchLivenessHTTP400PaginationIsPartial(t *testing.T) {
@@ -256,7 +304,7 @@ func TestRunOnceHTTP400PaginationFailsClosed(t *testing.T) {
 	}))
 	defer livenessServer.Close()
 	depsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"operations":[{"operation_id":"op1","observed_at":"2026-12-23T08:00:00Z","observation_state":"observed","incident_state":"none","availability":"operational","consecutive_failures":0}]}`))
+		_, _ = w.Write([]byte(validDependencyDocument()))
 	}))
 	defer depsServer.Close()
 
@@ -380,7 +428,32 @@ func TestFetchLivenessRequiresGeneratedAtOnEveryPage(t *testing.T) {
 }
 
 func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
-	validOp := `{"operation_id":"dpr-op-00000001","observation_state":"current","raw_observation_state":"succeeded","incident_state":"operational","consecutive_failure_threshold":2,"pending_count":0,"availability":"operational"}`
+	expectedIDs := health.ExpectedDependencyOperationIDs()
+	validBody := validDependencyDocument()
+	truncated := dependencyDocument(expectedIDs[:1], nil)
+	missingObserved := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		delete(ops[0], "observed_at")
+	})
+	futureObserved := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		ops[0]["observed_at"] = "2026-12-23T14:00:06Z"
+	})
+	invalidIncident := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		ops[0]["incident_state"] = "invalid-incident"
+	})
+	wrongID := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		ops[0]["operation_id"] = "dpr-op-99999999"
+	})
+	duplicateID := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		ops[1]["operation_id"] = ops[0]["operation_id"]
+	})
+	futureGeneratedAt := strings.Replace(validBody, `"2026-12-23T14:00:05Z"`, `"2099-01-01T00:00:00Z"`, 1)
+	notObservedWithTimestamp := dependencyDocument(expectedIDs, func(ops []map[string]any) {
+		ops[0]["observation_state"] = "not_observed"
+		ops[0]["raw_observation_state"] = "unknown"
+		ops[0]["incident_state"] = "unknown"
+		ops[0]["pending_count"] = 0
+		ops[0]["availability"] = "unknown"
+	})
 	cases := []struct {
 		name       string
 		body       string
@@ -388,14 +461,16 @@ func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
 		wantReason string
 	}{
 		{name: "empty operation object", body: `{"operations":[{}]}`, wantReason: health.InputReasonParseFailed},
-		{name: "missing operation id", body: `{"operations":[{"observation_state":"current","incident_state":"operational","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
-		{name: "missing observation state", body: `{"operations":[{"operation_id":"op1","incident_state":"operational","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
-		{name: "missing incident state", body: `{"operations":[{"operation_id":"op1","observation_state":"current","availability":"operational"}]}`, wantReason: health.InputReasonParseFailed},
-		{name: "invalid availability", body: `{"operations":[{"operation_id":"op1","observation_state":"current","incident_state":"operational","availability":"green"}]}`, wantReason: health.InputReasonParseFailed},
-		{name: "duplicate operation id", body: `{"operations":[` + validOp + `,` + validOp + `]}`, wantReason: health.InputReasonParseFailed},
 		{name: "no operations", body: `{"operations":[]}`, wantReason: health.InputReasonNoObservations},
-		{name: "valid real schema operation", body: `{"schema_version":"datapan.dependency-observation.v1","generated_at":"2026-12-23T14:00:05Z","operations":[` + validOp + `]}`, wantOK: true},
-		{name: "valid legacy operation fixture", body: `{"operations":[{"operation_id":"op1","observed_at":"2026-12-23T08:00:00Z","observation_state":"observed","incident_state":"none","availability":"operational","consecutive_failures":0}]}`, wantOK: true},
+		{name: "valid full contract", body: validBody, wantOK: true},
+		{name: "truncated operation set", body: truncated, wantReason: health.InputReasonParseFailed},
+		{name: "wrong operation id", body: wrongID, wantReason: health.InputReasonParseFailed},
+		{name: "duplicate operation id", body: duplicateID, wantReason: health.InputReasonParseFailed},
+		{name: "missing observation timestamp", body: missingObserved, wantReason: health.InputReasonParseFailed},
+		{name: "observation after generated_at", body: futureObserved, wantReason: health.InputReasonParseFailed},
+		{name: "invalid incident state", body: invalidIncident, wantReason: health.InputReasonParseFailed},
+		{name: "future generated_at", body: futureGeneratedAt, wantReason: health.InputReasonParseFailed},
+		{name: "not_observed with observed_at", body: notObservedWithTimestamp, wantReason: health.InputReasonParseFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,7 +482,7 @@ func TestFetchDependenciesRejectsMalformedOperationObjects(t *testing.T) {
 			var exceptions []health.ExceptionQueueItem
 			res := fetchDependencies(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
 			if tc.wantOK {
-				if !res.Complete || res.Err != nil || res.Summary.Total != 1 || res.Summary.Operational != 1 {
+				if !res.Complete || res.Err != nil || res.Summary.Total != len(expectedIDs) || res.Summary.Operational != len(expectedIDs) {
 					t.Fatalf("valid dependency response rejected: %+v", res)
 				}
 				return
@@ -445,7 +520,7 @@ func writeSingleDatasetInventory(t *testing.T, dir string, now time.Time) string
 }
 
 func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) {
-	const dependencyBody = `{"operations":[{"operation_id":"op1","observed_at":"2026-12-23T08:00:00Z","observation_state":"observed","incident_state":"none","availability":"operational","consecutive_failures":0}]}`
+	dependencyBody := validDependencyDocument()
 	var failLiveness atomic.Bool
 	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failLiveness.Load() {
@@ -572,4 +647,462 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 		!strings.Contains(strings.Join(gateFailureGate.FailedChecks, ";"), "outside [0,100]") {
 		t.Fatalf("gate-failure diagnostic missing out-of-range policy failure: %+v", gateFailureGate)
 	}
+}
+
+func TestFetchLivenessRejectsNonTimestampGeneratedAt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPage("invalid-timestamp", 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer server.Close()
+	var calls atomic.Int64
+	var exceptions []health.ExceptionQueueItem
+	res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+	if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil {
+		t.Fatalf("invalid liveness timestamp accepted: %+v", res)
+	}
+	if res.GeneratedAtFirst != "" || res.GeneratedAtLast != "" {
+		t.Fatalf("invalid liveness timestamp echoed into evidence: %+v", res)
+	}
+}
+
+func TestRunOnceIOFailurePreservesEntireCanonicalSnapshot(t *testing.T) {
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validDependencyDocument()))
+	}))
+	defer dependenciesServer.Close()
+
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	inventoryPath := writeSingleDatasetInventory(t, dir, now)
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "queue.json")
+	gatePath := filepath.Join(dir, "gate.json")
+	run := func() (bool, error) {
+		return runOnce(
+			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+			outPath, entriesPath, excPath, gatePath, "",
+			false, 1, time.Second, 5,
+			health.RetryPolicy{MaxRetries: 0}, true, health.DefaultSpecSweepGatePolicy(), health.SpecAutomationScheduled,
+		)
+	}
+	if passed, err := run(); err != nil || !passed {
+		t.Fatalf("initial run failed: passed=%v err=%v", passed, err)
+	}
+	paths := []string{outPath, entriesPath, excPath, gatePath}
+	canonical := make(map[string]string, len(paths))
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonical[path] = string(raw)
+	}
+	// Force staging failure on the third output after earlier temp files were
+	// staged; no canonical target may be replaced.
+	if err := os.Mkdir(entriesPath+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passed, err := run()
+	if err == nil || passed {
+		t.Fatalf("I/O failure unexpectedly succeeded: passed=%v err=%v", passed, err)
+	}
+	for _, path := range paths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil || string(raw) != canonical[path] {
+			t.Fatalf("I/O failure changed canonical output %s: err=%v", path, readErr)
+		}
+	}
+	if _, statErr := os.Stat(outPath + ".tmp"); !os.IsNotExist(statErr) {
+		t.Fatalf("staged temp summary left behind: %v", statErr)
+	}
+	if _, statErr := os.Stat(excPath + ".tmp"); !os.IsNotExist(statErr) {
+		t.Fatalf("staged temp queue left behind: %v", statErr)
+	}
+}
+
+func TestNonfiniteGatePolicyStillWritesGateDiagnostic(t *testing.T) {
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPage("2026-12-23T08:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validDependencyDocument()))
+	}))
+	defer dependenciesServer.Close()
+
+	for _, tc := range []struct {
+		name  string
+		value float64
+		want  string
+	}{
+		{name: "NaN", value: math.NaN(), want: "NaN"},
+		{name: "positive infinity", value: math.Inf(1), want: "+Inf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			now := time.Now().UTC()
+			inventoryPath := writeSingleDatasetInventory(t, dir, now)
+			outPath := filepath.Join(dir, "summary.json")
+			entriesPath := filepath.Join(dir, "entries.ndjson")
+			excPath := filepath.Join(dir, "queue.json")
+			gatePath := filepath.Join(dir, "gate.json")
+			policy := health.DefaultSpecSweepGatePolicy()
+			policy.MinJudgedRatePct = tc.value
+			passed, err := runOnce(
+				inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+				outPath, entriesPath, excPath, gatePath, "",
+				false, 1, time.Second, 5,
+				health.RetryPolicy{MaxRetries: 0}, true, policy, health.SpecAutomationScheduled,
+			)
+			if err != nil || passed {
+				t.Fatalf("nonfinite gate run wrong result: passed=%v err=%v", passed, err)
+			}
+			for _, path := range []string{outPath, entriesPath, excPath, gatePath} {
+				if _, readErr := os.ReadFile(failedOutputPath(path)); readErr != nil {
+					t.Fatalf("failed gate diagnostic missing %s: %v", failedOutputPath(path), readErr)
+				}
+			}
+			gateBytes, readErr := os.ReadFile(failedOutputPath(gatePath))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var gate health.SpecSweepGateResult
+			if err := json.Unmarshal(gateBytes, &gate); err != nil {
+				t.Fatalf("gate diagnostic not decodable: %v body=%s", err, gateBytes)
+			}
+			if gate.Passed || !strings.Contains(strings.Join(gate.FailedChecks, ";"), tc.want) {
+				t.Fatalf("gate diagnostic lost nonfinite failure: %+v body=%s", gate, gateBytes)
+			}
+		})
+	}
+}
+
+func TestFetchLivenessRejectsFutureGeneratedAt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPage("2099-01-01T00:00:00Z", 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer server.Close()
+	var calls atomic.Int64
+	var exceptions []health.ExceptionQueueItem
+	res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+	if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil {
+		t.Fatalf("future liveness timestamp accepted: %+v", res)
+	}
+}
+
+func sweepDirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func assertFileContentAndMode(t *testing.T, path, wantContent string, wantMode os.FileMode) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %v", path, info.Mode())
+	}
+	if got := info.Mode().Perm(); got != wantMode {
+		t.Fatalf("%s mode=%o want=%o", path, got, wantMode)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != wantContent {
+		t.Fatalf("%s content=%q want=%q", path, string(raw), wantContent)
+	}
+}
+
+func assertPathAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected %s absent, stat err=%v", path, err)
+	}
+}
+
+func TestCommitSweepOutputsRejectsConflictingAliasAndNonregularPaths(t *testing.T) {
+	t.Run("duplicate target", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "summary.json")
+		err := commitSweepOutputs([]sweepOutput{
+			{name: "summary", target: target, content: []byte("one")},
+			{name: "queue", target: target, content: []byte("two")},
+		})
+		if err == nil {
+			t.Fatal("duplicate target accepted")
+		}
+		assertPathAbsent(t, target)
+		assertPathAbsent(t, target+".tmp")
+		if names := sweepDirNames(t, dir); len(names) != 0 {
+			t.Fatalf("duplicate planning wrote files: %v", names)
+		}
+	})
+
+	t.Run("cleaned alias target", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "summary.json")
+		alias := filepath.Join(dir, "missing", "..", "summary.json")
+		if err := commitSweepOutputs([]sweepOutput{
+			{name: "summary", target: target, content: []byte("one")},
+			{name: "queue", target: alias, content: []byte("two")},
+		}); err == nil {
+			t.Fatal("cleaned target alias accepted")
+		}
+		if names := sweepDirNames(t, dir); len(names) != 0 {
+			t.Fatalf("alias planning wrote files: %v", names)
+		}
+	})
+
+	t.Run("target collides with another staging path", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "a.json")
+		otherTarget := target + ".tmp"
+		if err := commitSweepOutputs([]sweepOutput{
+			{name: "a", target: target, content: []byte("a")},
+			{name: "b", target: otherTarget, content: []byte("b")},
+		}); err == nil {
+			t.Fatal("target/staging collision accepted")
+		}
+		assertPathAbsent(t, target)
+		assertPathAbsent(t, otherTarget)
+		assertPathAbsent(t, otherTarget+".tmp")
+	})
+
+	t.Run("symlink directory alias", func(t *testing.T) {
+		dir := t.TempDir()
+		realDir := filepath.Join(dir, "real")
+		if err := os.Mkdir(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(dir, "link")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{
+			{name: "summary", target: filepath.Join(realDir, "summary.json"), content: []byte("one")},
+			{name: "queue", target: filepath.Join(linkDir, "summary.json"), content: []byte("two")},
+		}); err == nil {
+			t.Fatal("symlink directory alias accepted")
+		}
+		if names := sweepDirNames(t, realDir); len(names) != 0 {
+			t.Fatalf("symlink alias wrote files: %v", names)
+		}
+	})
+
+	t.Run("hardlink target alias", func(t *testing.T) {
+		dir := t.TempDir()
+		first := filepath.Join(dir, "a.json")
+		second := filepath.Join(dir, "b.json")
+		if err := os.WriteFile(first, []byte("old-a"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(first, second); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{
+			{name: "a", target: first, content: []byte("new-a")},
+			{name: "b", target: second, content: []byte("new-b")},
+		}); err == nil {
+			t.Fatal("hardlinked target alias accepted")
+		}
+		assertFileContentAndMode(t, first, "old-a", 0o600)
+		assertFileContentAndMode(t, second, "old-a", 0o600)
+		if names := sweepDirNames(t, dir); len(names) != 2 {
+			t.Fatalf("hardlink alias left artifacts: %v", names)
+		}
+	})
+
+	t.Run("nonregular directory and symlink targets", func(t *testing.T) {
+		dir := t.TempDir()
+		dirTarget := filepath.Join(dir, "dir.json")
+		if err := os.Mkdir(dirTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{{name: "summary", target: dirTarget, content: []byte("new")}}); err == nil {
+			t.Fatal("directory target accepted")
+		}
+		if info, err := os.Lstat(dirTarget); err != nil || !info.IsDir() {
+			t.Fatalf("directory target changed: info=%v err=%v", info, err)
+		}
+		victim := filepath.Join(dir, "victim.json")
+		if err := os.WriteFile(victim, []byte("victim"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkTarget := filepath.Join(dir, "link.json")
+		if err := os.Symlink(victim, linkTarget); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{{name: "summary", target: linkTarget, content: []byte("new")}}); err == nil {
+			t.Fatal("symlink target accepted")
+		}
+		assertFileContentAndMode(t, victim, "victim", 0o600)
+		if info, err := os.Lstat(linkTarget); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink target changed: info=%v err=%v", info, err)
+		}
+	})
+
+	t.Run("existing staging paths are never overwritten", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "summary.json")
+		if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staging := target + ".tmp"
+		if err := os.WriteFile(staging, []byte("keep-temp"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{{name: "summary", target: target, content: []byte("new")}}); err == nil {
+			t.Fatal("existing staging file overwritten")
+		}
+		assertFileContentAndMode(t, target, "old", 0o600)
+		assertFileContentAndMode(t, staging, "keep-temp", 0o600)
+		if names := sweepDirNames(t, dir); len(names) != 2 {
+			t.Fatalf("staging rejection left artifacts: %v", names)
+		}
+
+		victim := filepath.Join(dir, "victim.json")
+		if err := os.WriteFile(victim, []byte("victim"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(staging); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, staging); err != nil {
+			t.Fatal(err)
+		}
+		if err := commitSweepOutputs([]sweepOutput{{name: "summary", target: target, content: []byte("new")}}); err == nil {
+			t.Fatal("symlink staging path accepted")
+		}
+		assertFileContentAndMode(t, target, "old", 0o600)
+		assertFileContentAndMode(t, victim, "victim", 0o600)
+		if info, err := os.Lstat(staging); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink staging path changed: info=%v err=%v", info, err)
+		}
+	})
+}
+
+func TestCommitSweepOutputsPreservesPermissionsAndCleansArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "summary.json")
+	if err := os.WriteFile(existing, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(dir, "queue.json")
+	if err := commitSweepOutputs([]sweepOutput{
+		{name: "summary", target: existing, content: []byte("new-summary")},
+		{name: "queue", target: fresh, content: []byte("new-queue")},
+	}); err != nil {
+		t.Fatalf("valid commit failed: %v", err)
+	}
+	assertFileContentAndMode(t, existing, "new-summary", 0o640)
+	raw, err := os.ReadFile(fresh)
+	if err != nil || string(raw) != "new-queue" {
+		t.Fatalf("fresh output wrong: content=%q err=%v", string(raw), err)
+	}
+	names := sweepDirNames(t, dir)
+	if len(names) != 2 || names[0] == "" || names[1] == "" {
+		t.Fatalf("commit left temporary or rollback artifacts: %v", names)
+	}
+	for _, name := range names {
+		if strings.Contains(name, ".tmp") || strings.Contains(name, ".rollback-") {
+			t.Fatalf("commit left artifact %q: %v", name, names)
+		}
+	}
+}
+
+func TestCommitSweepOutputsRollsBackFromPrivateHardlinks(t *testing.T) {
+	t.Run("restores existing target and removes new target", func(t *testing.T) {
+		dir := t.TempDir()
+		existingA := filepath.Join(dir, "a.json")
+		existingB := filepath.Join(dir, "b.json")
+		absentC := filepath.Join(dir, "c.json")
+		if err := os.WriteFile(existingA, []byte("old-a"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(existingA, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(existingB, []byte("old-b"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		originalRename := renameCommittedSweepOutput
+		defer func() { renameCommittedSweepOutput = originalRename }()
+		calls := 0
+		renameCommittedSweepOutput = func(oldPath, newPath string) error {
+			calls++
+			if calls == 2 {
+				return errors.New("injected commit rename failure")
+			}
+			return os.Rename(oldPath, newPath)
+		}
+		err := commitSweepOutputs([]sweepOutput{
+			{name: "a", target: existingA, content: []byte("new-a")},
+			{name: "b", target: existingB, content: []byte("new-b")},
+			{name: "c", target: absentC, content: []byte("new-c")},
+		})
+		if err == nil {
+			t.Fatal("injected commit failure succeeded")
+		}
+		if calls != 2 {
+			t.Fatalf("commit attempts=%d want=2", calls)
+		}
+		assertFileContentAndMode(t, existingA, "old-a", 0o640)
+		assertFileContentAndMode(t, existingB, "old-b", 0o600)
+		assertPathAbsent(t, absentC)
+		names := sweepDirNames(t, dir)
+		for _, name := range names {
+			if name != "a.json" && name != "b.json" {
+				t.Fatalf("failed commit left artifact %q: %v", name, names)
+			}
+		}
+	})
+
+	t.Run("removes newly created prior target", func(t *testing.T) {
+		dir := t.TempDir()
+		newFirst := filepath.Join(dir, "new-first.json")
+		existingSecond := filepath.Join(dir, "existing-second.json")
+		if err := os.WriteFile(existingSecond, []byte("old-second"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		originalRename := renameCommittedSweepOutput
+		defer func() { renameCommittedSweepOutput = originalRename }()
+		calls := 0
+		renameCommittedSweepOutput = func(oldPath, newPath string) error {
+			calls++
+			if calls == 2 {
+				return errors.New("injected commit rename failure")
+			}
+			return os.Rename(oldPath, newPath)
+		}
+		if err := commitSweepOutputs([]sweepOutput{
+			{name: "first", target: newFirst, content: []byte("new-first")},
+			{name: "second", target: existingSecond, content: []byte("new-second")},
+		}); err == nil {
+			t.Fatal("injected commit failure succeeded")
+		}
+		assertPathAbsent(t, newFirst)
+		assertFileContentAndMode(t, existingSecond, "old-second", 0o600)
+		if names := sweepDirNames(t, dir); len(names) != 1 || names[0] != "existing-second.json" {
+			t.Fatalf("rollback left artifacts: %v", names)
+		}
+	})
 }

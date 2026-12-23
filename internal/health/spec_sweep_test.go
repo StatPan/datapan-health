@@ -1204,3 +1204,306 @@ type staticStatusSource struct{}
 func (staticStatusSource) Snapshot(context.Context) (PublicStatusDocument, error) {
 	return PublicStatusDocument{}, nil
 }
+
+func buildFreshSweepSummary(t *testing.T, now time.Time) (SpecSweepDocument, []DatasetSweepResult) {
+	t.Helper()
+	inv := SpecSweepInventory{
+		SchemaVersion:        "datapan.health-coverage-inventory.v1",
+		GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Provenance: SpecSweepProvenance{
+			InventoryCommitSHA:   strings.Repeat("c", 40),
+			InventoryGeneratedAt: now.Add(-time.Minute).Format(time.RFC3339),
+			InventoryFilePath:    "data/health-coverage-inventory.json",
+			InventoryFileSHA256:  strings.Repeat("d", 64),
+		},
+		Entries: []DatasetSpecInput{{
+			ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active",
+			OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
+		}},
+	}
+	liveness := map[string]DatasetLiveObservation{
+		"data_go_kr:1": {Present: true, Status: LivenessStatusOperational},
+	}
+	report := RunSpecSweep(inv, nil, liveness, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled)
+	report.Summary.InputCompleteness = &SpecSweepInputCompleteness{
+		Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true, LivenessPages: 1,
+		LivenessGeneratedAtFirst: now.Format(time.RFC3339), LivenessGeneratedAtLast: now.Format(time.RFC3339),
+		LivenessGeneratedAtConsistent: true, DependenciesRequested: true, DependenciesComplete: true,
+	}
+	return report.Summary, report.Entries
+}
+
+func TestSummaryServeRejectsInconsistentPageTimes(t *testing.T) {
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339)
+	date := now.Format(time.DateOnly)
+	for _, tc := range []struct {
+		name, first, last string
+		consistent        bool
+	}{
+		{"different endpoints", now.Add(-time.Minute).Format(time.RFC3339), stamp, true},
+		{"invalid timestamp", "invalid", "invalid", true},
+		{"date only", date, date, true},
+		{"missing timestamp", "", "", true},
+		{"intermediate mismatch", stamp, stamp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, _ := buildFreshSweepSummary(t, now)
+			ic := doc.InputCompleteness
+			ic.LivenessPages = 3
+			ic.LivenessGeneratedAtFirst = tc.first
+			ic.LivenessGeneratedAtLast = tc.last
+			ic.LivenessGeneratedAtConsistent = tc.consistent
+			if err := normalizeServedSummary(&doc, now); err != nil {
+				t.Fatal(err)
+			}
+			if ic.Status != InputStatusPartial || ic.LivenessComplete || ic.LivenessGeneratedAtConsistent || doc.LivenessSummary.FetchComplete {
+				t.Fatalf("inconsistent pages served as complete: %+v", ic)
+			}
+		})
+	}
+}
+
+func TestSummaryServeNormalizesProvenanceAndMarksStale(t *testing.T) {
+	now := time.Now().UTC()
+	summary, _ := buildFreshSweepSummary(t, now)
+
+	freshPath := filepath.Join(t.TempDir(), "summary.json")
+	freshBytes, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freshPath, freshBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler, _ := NewPublicStatusHandler(staticStatusSource{}, []string{"https://status.statpan.com"})
+	handler.WithSpecSweepSource(NewFileSpecSweepSource(freshPath, ""))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil))
+	if rec.Code != http.StatusOK || schemas.ValidateHealthSpecSweepV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("fresh summary failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var freshDoc SpecSweepDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &freshDoc); err != nil {
+		t.Fatal(err)
+	}
+	if freshDoc.Stale || freshDoc.InputCompleteness == nil || freshDoc.InputCompleteness.Status != InputStatusComplete {
+		t.Fatalf("fresh summary incorrectly marked stale: %+v", freshDoc)
+	}
+
+	// The same process must notice stale data even when refreshes stop.
+	cached := NewFileSpecSweepSource(freshPath, "")
+	if first, err := cached.loadSummaryAt(now); err != nil || first.Stale {
+		t.Fatalf("initial cached summary: stale=%t err=%v", first.Stale, err)
+	}
+	aged, err := cached.loadSummaryAt(now.Add(maxSpecSweepSummaryAge + time.Minute))
+	if err != nil || !aged.Stale || aged.InputCompleteness == nil || aged.InputCompleteness.Status != InputStatusPartial {
+		t.Fatalf("cached summary did not expire: stale=%t err=%v", aged.Stale, err)
+	}
+
+	// Tamper with untrusted provenance text and make the sweep timestamp old.
+	tampered := summary
+	tampered.GeneratedAt = "2020-01-01T00:00:00Z"
+	tampered.SourceRegistrySHA256 = "synthetic_source_marker"
+	tampered.InventoryGeneratedAt = "synthetic_time_marker"
+	tampered.Provenance = SpecSweepProvenance{
+		InventoryCommitSHA:   "synthetic_commit_marker",
+		InventoryGeneratedAt: "synthetic_inventory_time_marker",
+		InventoryFilePath:    "synthetic_summary_marker",
+		InventoryFileSHA256:  "synthetic_sha_marker",
+		SweptAt:              tampered.GeneratedAt,
+	}
+	if tampered.InputCompleteness != nil {
+		tampered.InputCompleteness.Status = InputStatusComplete
+	}
+	tamperedPath := filepath.Join(t.TempDir(), "summary.json")
+	tamperedBytes, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tamperedPath, tamperedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler.WithSpecSweepSource(NewFileSpecSweepSource(tamperedPath, ""))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil))
+	if rec.Code != http.StatusOK || schemas.ValidateHealthSpecSweepV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("stale summary normalization failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, marker := range []string{"synthetic_summary_marker", "synthetic_commit_marker", "synthetic_inventory_time_marker", "synthetic_sha_marker", "synthetic_source_marker", "synthetic_time_marker"} {
+		if strings.Contains(rec.Body.String(), marker) {
+			t.Fatalf("summary served untrusted provenance marker %q: %s", marker, rec.Body.String())
+		}
+	}
+	var staleDoc SpecSweepDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &staleDoc); err != nil {
+		t.Fatal(err)
+	}
+	if !staleDoc.Stale || staleDoc.StaleReason != summaryStaleReason ||
+		staleDoc.InputCompleteness == nil || staleDoc.InputCompleteness.Status != InputStatusPartial {
+		t.Fatalf("stale summary not marked stale/partial: %+v", staleDoc)
+	}
+	if staleDoc.Provenance.InventoryFilePath != "" {
+		t.Fatalf("unsafe provenance path retained: %+v", staleDoc.Provenance)
+	}
+
+	future := summary
+	future.GeneratedAt = "2099-01-01T00:00:00Z"
+	future.Provenance.SweptAt = future.GeneratedAt
+	futurePath := filepath.Join(t.TempDir(), "summary.json")
+	futureBytes, _ := json.Marshal(future)
+	if err := os.WriteFile(futurePath, futureBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler.WithSpecSweepSource(NewFileSpecSweepSource(futurePath, ""))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("future summary not rejected: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLookupNormalizesUntrustedTimestampAndSourceEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	summary, _ := buildFreshSweepSummary(t, now)
+	summaryPath := filepath.Join(t.TempDir(), "summary.json")
+	summaryBytes, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(summaryPath, summaryBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validUpdated := now.Add(-time.Hour).Format(time.RFC3339)
+	invalidUpdated := "invalid-timestamp"
+	futureUpdated := "2099-01-01T00:00:00Z"
+	rows := []DatasetSweepResult{
+		{
+			DatasetID: "review-no-time", Source: "synthetic_payload_marker", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "https://review.fixture.invalid/sample?tag=reason_marker", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceDeclared,
+		},
+		{
+			DatasetID: "review-invalid-time", Source: "data_go_kr", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "fresh_within_threshold", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceDeclared, LastUpdatedAt: &invalidUpdated,
+		},
+		{
+			DatasetID: "review-future-time", Source: "data_go_kr", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "fresh_within_threshold", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceDeclared, LastUpdatedAt: &futureUpdated,
+		},
+		{
+			DatasetID: "review-marker-source", Source: "synthetic_payload_marker", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "fresh_within_threshold", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceDeclared, LastUpdatedAt: &validUpdated,
+		},
+		{
+			DatasetID: "review-valid", Source: "data_go_kr", Verdict: SpecVerdictHealthy, LabelKO: "정상",
+			FreshnessVerified: true, Provisional: false, Confirmed: true, EvidenceState: "confirmed",
+			PrimaryReason: "fresh_within_threshold", ReprobeClass: ReprobeClassNone,
+			DefectCodes: []string{}, CadenceSource: CadenceSourceDeclared, LastUpdatedAt: &validUpdated,
+		},
+	}
+	entriesPath := filepath.Join(t.TempDir(), "entries.ndjson")
+	var lines []string
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(raw))
+	}
+	if err := os.WriteFile(entriesPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler, _ := NewPublicStatusHandler(staticStatusSource{}, []string{"https://status.statpan.com"})
+	handler.WithSpecSweepSource(NewFileSpecSweepSource(summaryPath, entriesPath))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=review-no-time,review-invalid-time,review-future-time,review-marker-source,review-valid", nil))
+	if rec.Code != http.StatusOK || schemas.ValidateHealthCoverageLookupV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("lookup failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, marker := range []string{"synthetic_payload_marker", "reason_marker", "invalid-timestamp", "2099-01-01T00:00:00Z"} {
+		if strings.Contains(body, marker) {
+			t.Fatalf("lookup leaked untrusted marker %q: %s", marker, body)
+		}
+	}
+	var doc CoverageLookupDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]DatasetSweepResult{}
+	for _, item := range doc.Results {
+		byID[item.DatasetID] = item
+	}
+	for _, id := range []string{"review-no-time", "review-invalid-time", "review-future-time", "review-marker-source"} {
+		got := byID[id]
+		if got.Confirmed || !got.Provisional || got.EvidenceState != "provisional" || got.FreshnessVerified {
+			t.Fatalf("untrusted lookup row %s remained confirmed/fresh: %+v", id, got)
+		}
+		if (id == "review-no-time" || id == "review-marker-source") && got.Source != "" {
+			t.Fatalf("rejected lookup source %s was not cleared: %+v", id, got)
+		}
+		if id != "review-marker-source" && got.LastUpdatedAt != nil {
+			t.Fatalf("invalid lookup timestamp %s was not cleared: %+v", id, got)
+		}
+	}
+	if byID["review-valid"].Confirmed != true || byID["review-valid"].FreshnessVerified != true ||
+		byID["review-valid"].Source != "data_go_kr" || byID["review-valid"].LastUpdatedAt == nil {
+		t.Fatalf("valid real-data lookup row semantics changed: %+v", byID["review-valid"])
+	}
+
+	// A stale summary must also be visibly stale on lookup responses.
+	staleSummary := summary
+	staleSummary.GeneratedAt = "2020-01-01T00:00:00Z"
+	staleSummary.Provenance.SweptAt = staleSummary.GeneratedAt
+	stalePath := filepath.Join(t.TempDir(), "summary.json")
+	staleBytes, _ := json.Marshal(staleSummary)
+	if err := os.WriteFile(stalePath, staleBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler.WithSpecSweepSource(NewFileSpecSweepSource(stalePath, entriesPath))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=review-valid", nil))
+	if rec.Code != http.StatusOK || schemas.ValidateHealthCoverageLookupV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("stale lookup failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var staleLookup CoverageLookupDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &staleLookup); err != nil {
+		t.Fatal(err)
+	}
+	if !staleLookup.SweepStale || staleLookup.SweepStaleReason != summaryStaleReason {
+		t.Fatalf("lookup from stale summary lacks stale indication: %+v", staleLookup)
+	}
+
+	// Even without a readable summary, a non-contract source marker is not
+	// echoed or treated as confirmed evidence.
+	handler.WithSpecSweepSource(NewFileSpecSweepSource("", entriesPath))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/datapan/v1/coverage/lookup?dataset_ids=review-marker-source,review-valid", nil))
+	if rec.Code != http.StatusOK || schemas.ValidateHealthCoverageLookupV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("entries-only lookup failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "synthetic_payload_marker") {
+		t.Fatalf("entries-only lookup echoed marker source: %s", rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range doc.Results {
+		if item.DatasetID == "review-marker-source" && (item.Source != "" || item.Confirmed || !item.Provisional) {
+			t.Fatalf("entries-only marker source remained trusted: %+v", item)
+		}
+		if item.DatasetID == "review-valid" && (item.Source != "data_go_kr" || !item.Confirmed) {
+			t.Fatalf("entries-only valid source damaged: %+v", item)
+		}
+	}
+}

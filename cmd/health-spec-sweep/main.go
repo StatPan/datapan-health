@@ -1,13 +1,15 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -188,6 +190,31 @@ func httpGetWithRetry(client *http.Client, reqURL string, maxRetries int, interv
 	return lastStatus, lastBody, attempts, lastErr
 }
 
+func parseContractTimestamp(value string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || trimmed != value {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil || parsed.IsZero() {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+func isValidContractTimestamp(value string) bool {
+	_, ok := parseContractTimestamp(value)
+	return ok
+}
+
+func isPlausibleContractTimestamp(value string, now time.Time) bool {
+	parsed, ok := parseContractTimestamp(value)
+	if !ok {
+		return false
+	}
+	return !parsed.After(now.UTC().Add(5 * time.Minute))
+}
+
 func safeReproduceCurl(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed == nil || parsed.Scheme == "" || parsed.Host == "" {
@@ -326,6 +353,7 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 	seen := map[string]bool{}
 	totalExpected := -1
 	fetchedCount := 0
+	invalidTimestamp := false
 	for pages := 0; ; pages++ {
 		if pages >= maxPages {
 			result.Reason = health.InputReasonIncompletePage
@@ -394,6 +422,11 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 				result.Err = fmt.Errorf("liveness bare fallback page missing generated_at")
 				return result
 			}
+			if !isPlausibleContractTimestamp(info.GeneratedAt, time.Now()) {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("liveness bare fallback page has invalid generated_at")
+				return result
+			}
 			result.GeneratedAtFirst = info.GeneratedAt
 			result.GeneratedAtLast = info.GeneratedAt
 			result.Pages = 1
@@ -429,12 +462,17 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 			result.Err = fmt.Errorf("liveness page at offset %d missing generated_at", offset)
 			return result
 		}
-		if result.GeneratedAtFirst == "" {
-			result.GeneratedAtFirst = info.GeneratedAt
-		}
-		result.GeneratedAtLast = info.GeneratedAt
-		if result.GeneratedAtFirst != result.GeneratedAtLast {
-			result.GeneratedAtConsistent = false
+		pageTimestampValid := isPlausibleContractTimestamp(info.GeneratedAt, time.Now())
+		if !pageTimestampValid {
+			invalidTimestamp = true
+		} else {
+			if result.GeneratedAtFirst == "" {
+				result.GeneratedAtFirst = info.GeneratedAt
+			}
+			result.GeneratedAtLast = info.GeneratedAt
+			if result.GeneratedAtFirst != result.GeneratedAtLast {
+				result.GeneratedAtConsistent = false
+			}
 		}
 		if totalExpected < 0 {
 			totalExpected = info.Total
@@ -453,6 +491,14 @@ func fetchLiveness(client *http.Client, baseURL string, policy health.RetryPolic
 			if fetchedCount != totalExpected {
 				result.Reason = health.InputReasonIncompletePage
 				result.Err = fmt.Errorf("liveness fetched %d entries != total %d", fetchedCount, totalExpected)
+				return result
+			}
+			if invalidTimestamp {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("liveness page has invalid generated_at timestamp")
+				result.GeneratedAtFirst = ""
+				result.GeneratedAtLast = ""
+				result.GeneratedAtConsistent = false
 				return result
 			}
 			result.Complete = true
@@ -623,45 +669,80 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 		result.Err = fmt.Errorf("dependencies HTTP %d", status)
 		return result
 	}
-	var doc struct {
+	var envelope struct {
 		Operations []json.RawMessage `json:"operations"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
+	if err := json.Unmarshal(body, &envelope); err != nil {
 		result.Reason = health.InputReasonParseFailed
-		result.Err = err
+		result.Err = fmt.Errorf("dependencies response is not valid JSON")
 		return result
 	}
-	if len(doc.Operations) == 0 {
+	if len(envelope.Operations) == 0 {
 		result.Reason = health.InputReasonNoObservations
 		result.Err = fmt.Errorf("dependencies response has no operations")
 		return result
+	}
+	if err := schemas.ValidateDependencyObservationV1(body); err != nil {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependencies response does not match datapan.dependency-observation.v1")
+		return result
+	}
+	var doc struct {
+		GeneratedAt string            `json:"generated_at"`
+		Operations  []json.RawMessage `json:"operations"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependencies response contract decode failed")
+		return result
+	}
+	rawGeneratedAt := doc.GeneratedAt
+	doc.GeneratedAt = strings.TrimSpace(doc.GeneratedAt)
+	if doc.GeneratedAt != rawGeneratedAt || doc.GeneratedAt == "" {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependencies generated_at is not a valid timestamp")
+		return result
+	}
+	generatedAt, timestampOK := parseContractTimestamp(doc.GeneratedAt)
+	if !timestampOK || generatedAt.After(time.Now().UTC().Add(5*time.Minute)) {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependencies generated_at is invalid or in the future")
+		return result
+	}
+	expectedIDs := health.ExpectedDependencyOperationIDs()
+	if len(doc.Operations) != len(expectedIDs) {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependencies response has %d operations; expected %d", len(doc.Operations), len(expectedIDs))
+		return result
+	}
+	expectedSet := make(map[string]bool, len(expectedIDs))
+	for _, id := range expectedIDs {
+		expectedSet[id] = true
 	}
 	summary := health.SpecSweepCanarySummary{}
 	details := make([]health.CanaryLiveStatus, 0, len(doc.Operations))
 	seenIDs := map[string]bool{}
 	for index, rawOp := range doc.Operations {
 		var op struct {
-			OperationID         string `json:"operation_id"`
-			ObservedAt          string `json:"observed_at"`
-			ObservationState    string `json:"observation_state"`
-			IncidentState       string `json:"incident_state"`
-			PendingCount        int    `json:"pending_count"`
-			ConsecutiveFailures int    `json:"consecutive_failures"`
-			Availability        string `json:"availability"`
+			OperationID      string  `json:"operation_id"`
+			ObservedAt       *string `json:"observed_at"`
+			ObservationState string  `json:"observation_state"`
+			IncidentState    string  `json:"incident_state"`
+			PendingCount     int     `json:"pending_count"`
+			Availability     string  `json:"availability"`
 		}
 		if err := json.Unmarshal(rawOp, &op); err != nil {
 			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("parsing dependency operation %d: %w", index, err)
+			result.Err = fmt.Errorf("parsing dependency operation %d failed", index)
 			return result
 		}
 		op.OperationID = strings.TrimSpace(op.OperationID)
-		op.ObservedAt = strings.TrimSpace(op.ObservedAt)
 		op.ObservationState = strings.TrimSpace(op.ObservationState)
 		op.IncidentState = strings.TrimSpace(op.IncidentState)
 		op.Availability = strings.TrimSpace(op.Availability)
-		if op.OperationID == "" {
+		if op.OperationID == "" || !expectedSet[op.OperationID] {
 			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("dependency operation %d missing operation_id", index)
+			result.Err = fmt.Errorf("dependency operation %d has unexpected operation_id", index)
 			return result
 		}
 		if seenIDs[op.OperationID] {
@@ -670,34 +751,48 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			return result
 		}
 		seenIDs[op.OperationID] = true
+		observedAt := ""
+		if op.ObservedAt != nil {
+			trimmed := strings.TrimSpace(*op.ObservedAt)
+			if trimmed == "" || !isValidContractTimestamp(trimmed) {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("dependency operation %q has invalid observed_at", op.OperationID)
+				return result
+			}
+			observedAt = trimmed
+		}
 		switch op.ObservationState {
-		case "current", "stale", "not_observed", "observed":
+		case "not_observed":
+			if observedAt != "" {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("dependency operation %q not_observed must not carry observed_at", op.OperationID)
+				return result
+			}
+		case "current", "stale":
+			if observedAt == "" {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("dependency operation %q missing observed_at", op.OperationID)
+				return result
+			}
+			parsedObserved, parseErr := time.Parse(time.RFC3339Nano, observedAt)
+			if parseErr != nil || parsedObserved.After(generatedAt) {
+				result.Reason = health.InputReasonParseFailed
+				result.Err = fmt.Errorf("dependency operation %q observed_at precedes or violates generated_at", op.OperationID)
+				return result
+			}
 		default:
 			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("dependency operation %q invalid observation_state %q", op.OperationID, op.ObservationState)
-			return result
-		}
-		if op.IncidentState == "" {
-			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("dependency operation %q missing incident_state", op.OperationID)
-			return result
-		}
-		switch op.Availability {
-		case "operational", "degraded", "unknown":
-		default:
-			result.Reason = health.InputReasonParseFailed
-			result.Err = fmt.Errorf("dependency operation %q invalid availability %q", op.OperationID, op.Availability)
+			result.Err = fmt.Errorf("dependency operation %q invalid observation_state", op.OperationID)
 			return result
 		}
 		details = append(details, health.CanaryLiveStatus{
-			OperationID:         op.OperationID,
-			ObservationState:    op.ObservationState,
-			Availability:        op.Availability,
-			IncidentState:       op.IncidentState,
-			PendingCount:        op.PendingCount,
-			ConsecutiveFailures: op.ConsecutiveFailures,
-			ObservedAt:          op.ObservedAt,
-			RawJSON:             string(rawOp),
+			OperationID:      op.OperationID,
+			ObservationState: op.ObservationState,
+			Availability:     op.Availability,
+			IncidentState:    op.IncidentState,
+			PendingCount:     op.PendingCount,
+			ObservedAt:       observedAt,
+			RawJSON:          string(rawOp),
 		})
 		if op.ObservationState == "not_observed" || op.ObservationState == "stale" || op.Availability == "unknown" {
 			summary.MissingValue++
@@ -707,22 +802,16 @@ func fetchDependencies(client *http.Client, depsURL string, policy health.RetryP
 			summary.Degraded++
 		}
 	}
-	summary.Total = len(doc.Operations)
+	if len(seenIDs) != len(expectedSet) {
+		result.Reason = health.InputReasonParseFailed
+		result.Err = fmt.Errorf("dependency operation set is incomplete")
+		return result
+	}
+	summary.Total = len(details)
 	result.Summary = summary
 	result.Details = details
 	result.Complete = true
 	return result
-}
-
-func writeAtomic(path string, content []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // failedOutputPath keeps diagnostic evidence for a failed/partial refresh
@@ -734,49 +823,327 @@ func failedOutputPath(path string) string {
 	return path + ".failed"
 }
 
-func writeEntriesFile(path string, entries []health.DatasetSweepResult) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating entries directory: %w", err)
-	}
-	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+type sweepOutput struct {
+	name    string
+	target  string
+	content []byte
+}
+
+type stagedSweepOutput struct {
+	sweepOutput
+	targetPath  string
+	stagingPath string
+	backupPath  string
+	existed     bool
+	mode        os.FileMode
+}
+
+var renameCommittedSweepOutput = os.Rename
+
+func canonicalSweepPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("creating entries file: %w", err)
+		return "", err
 	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
+	abs = filepath.Clean(abs)
+	current := abs
+	var missing []string
+	for {
+		if _, err := os.Lstat(current); err == nil {
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", err
+			}
+			resolvedAbs, err := filepath.Abs(resolved)
+			if err != nil {
+				return "", err
+			}
+			for index := len(missing) - 1; index >= 0; index-- {
+				resolvedAbs = filepath.Join(resolvedAbs, missing[index])
+			}
+			return filepath.Clean(resolvedAbs), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
 		}
-	}()
-	w := bufio.NewWriter(f)
-	for _, item := range entries {
-		line, mErr := json.Marshal(item)
-		if mErr != nil {
-			_ = f.Close()
-			return fmt.Errorf("marshaling entry: %w", mErr)
+		parent := filepath.Dir(current)
+		if parent == current {
+			return abs, nil
 		}
-		if _, wErr := w.Write(line); wErr != nil {
-			_ = f.Close()
-			return fmt.Errorf("writing entry: %w", wErr)
+		missing = append(missing, filepath.Base(current))
+		current = parent
+	}
+}
+
+func sweepPathsConflict(left, right string) bool {
+	if left == right {
+		return true
+	}
+	separator := string(os.PathSeparator)
+	return strings.HasPrefix(left, right+separator) || strings.HasPrefix(right, left+separator)
+}
+
+func cleanupStagedSweepOutputs(staged []stagedSweepOutput, from int) {
+	for index := from; index < len(staged); index++ {
+		if staged[index].stagingPath != "" {
+			_ = os.Remove(staged[index].stagingPath)
+			staged[index].stagingPath = ""
 		}
-		if wErr := w.WriteByte('\n'); wErr != nil {
-			_ = f.Close()
-			return fmt.Errorf("writing entry newline: %w", wErr)
+		if staged[index].backupPath != "" {
+			_ = os.Remove(staged[index].backupPath)
+			staged[index].backupPath = ""
 		}
 	}
-	if err := w.Flush(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("flushing entries file: %w", err)
+}
+
+func createPrivateRollbackLink(target string, reserved map[string]bool) (string, error) {
+	directory := filepath.Dir(target)
+	base := filepath.Base(target)
+	for attempt := 0; attempt < 16; attempt++ {
+		var random [16]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return "", err
+		}
+		backup := filepath.Join(directory, "."+base+".rollback-"+hex.EncodeToString(random[:]))
+		canonical, err := canonicalSweepPath(backup)
+		if err != nil {
+			return "", err
+		}
+		if reserved[canonical] {
+			continue
+		}
+		if err := os.Link(target, backup); err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return "", err
+		}
+		reserved[canonical] = true
+		return backup, nil
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("closing entries file: %w", err)
+	return "", fmt.Errorf("unable to allocate private rollback path")
+}
+
+func rollbackStagedSweepOutput(item *stagedSweepOutput) error {
+	if item.existed {
+		if item.backupPath == "" {
+			return fmt.Errorf("missing pre-staged rollback link")
+		}
+		if err := os.Rename(item.backupPath, item.targetPath); err != nil {
+			return err
+		}
+		item.backupPath = ""
+		return nil
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("renaming entries file: %w", err)
+	if err := os.Remove(item.targetPath); err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	cleanup = false
 	return nil
+}
+
+func planSweepOutputs(outputs []sweepOutput) ([]stagedSweepOutput, map[string]bool, error) {
+	active := make([]sweepOutput, 0, len(outputs))
+	for _, output := range outputs {
+		if strings.TrimSpace(output.target) != "" {
+			active = append(active, output)
+		}
+	}
+	if len(active) == 0 {
+		return nil, map[string]bool{}, nil
+	}
+	staged := make([]stagedSweepOutput, len(active))
+	targetPaths := make(map[string]int, len(active))
+	stagingPaths := make(map[string]int, len(active))
+	reserved := make(map[string]bool, len(active)*2)
+	allPlanned := make([]string, 0, len(active)*2)
+	type existingTarget struct {
+		path string
+		info os.FileInfo
+	}
+	existingTargets := make([]existingTarget, 0, len(active))
+	for index, output := range active {
+		targetPath := filepath.Clean(output.target)
+		canonicalTarget, err := canonicalSweepPath(targetPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("writing %s: resolving target path: %w", output.name, err)
+		}
+		stagingPath := targetPath + ".tmp"
+		canonicalStaging, err := canonicalSweepPath(stagingPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("writing %s: resolving staging path: %w", output.name, err)
+		}
+		if previous, exists := targetPaths[canonicalTarget]; exists {
+			return nil, nil, fmt.Errorf("writing %s: target duplicates %s", output.name, staged[previous].name)
+		}
+		if previous, exists := stagingPaths[canonicalStaging]; exists {
+			return nil, nil, fmt.Errorf("writing %s: staging path duplicates %s", output.name, staged[previous].name)
+		}
+		if previous, exists := targetPaths[canonicalStaging]; exists {
+			return nil, nil, fmt.Errorf("writing %s: staging path conflicts with target for %s", output.name, staged[previous].name)
+		}
+		if previous, exists := stagingPaths[canonicalTarget]; exists {
+			return nil, nil, fmt.Errorf("writing %s: target conflicts with staging path for %s", output.name, staged[previous].name)
+		}
+		for _, planned := range allPlanned {
+			if sweepPathsConflict(canonicalTarget, planned) || sweepPathsConflict(canonicalStaging, planned) {
+				return nil, nil, fmt.Errorf("writing %s: target or staging path aliases another planned output", output.name)
+			}
+		}
+		item := stagedSweepOutput{
+			sweepOutput: output,
+			targetPath:  targetPath,
+			stagingPath: stagingPath,
+			mode:        0o644,
+		}
+		info, statErr := os.Lstat(targetPath)
+		switch {
+		case statErr == nil:
+			if !info.Mode().IsRegular() {
+				return nil, nil, fmt.Errorf("writing %s: target is not a regular file", output.name)
+			}
+			for _, previous := range existingTargets {
+				if os.SameFile(previous.info, info) {
+					return nil, nil, fmt.Errorf("writing %s: target aliases existing output %s", output.name, previous.path)
+				}
+			}
+			item.existed = true
+			item.mode = info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+			existingTargets = append(existingTargets, existingTarget{path: targetPath, info: info})
+		case !os.IsNotExist(statErr):
+			return nil, nil, fmt.Errorf("writing %s: inspecting target: %w", output.name, statErr)
+		}
+		if _, statErr := os.Lstat(stagingPath); statErr == nil {
+			return nil, nil, fmt.Errorf("writing %s: staging path already exists", output.name)
+		} else if !os.IsNotExist(statErr) {
+			return nil, nil, fmt.Errorf("writing %s: inspecting staging path: %w", output.name, statErr)
+		}
+		staged[index] = item
+		targetPaths[canonicalTarget] = index
+		stagingPaths[canonicalStaging] = index
+		reserved[canonicalTarget] = true
+		reserved[canonicalStaging] = true
+		allPlanned = append(allPlanned, canonicalTarget, canonicalStaging)
+	}
+	return staged, reserved, nil
+}
+
+// commitSweepOutputs plans all targets, stages exclusive temp files and
+// private same-directory rollback hardlinks, then replaces canonical files.
+// Any failure rolls back already replaced targets by renaming the preserved
+// hardlinks; existing files are never truncated or directly rewritten.
+func commitSweepOutputs(outputs []sweepOutput) error {
+	staged, reserved, err := planSweepOutputs(outputs)
+	if err != nil {
+		return err
+	}
+	if len(staged) == 0 {
+		return nil
+	}
+	for index := range staged {
+		if err := os.MkdirAll(filepath.Dir(staged[index].targetPath), 0o755); err != nil {
+			return fmt.Errorf("writing %s: creating directory: %w", staged[index].name, err)
+		}
+	}
+	for index := range staged {
+		item := &staged[index]
+		openMode := item.mode.Perm()
+		if !item.existed {
+			openMode = 0o644
+		}
+		file, openErr := os.OpenFile(item.stagingPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, openMode)
+		if openErr != nil {
+			// A concurrent writer may own this path. Only clean files we created.
+			cleanupStagedSweepOutputs(staged[:index], 0)
+			return fmt.Errorf("writing %s: staging: %w", item.name, openErr)
+		}
+		writeErr := func() error {
+			if _, err := file.Write(item.content); err != nil {
+				return err
+			}
+			if item.existed {
+				if err := file.Chmod(item.mode.Perm()); err != nil {
+					return err
+				}
+			}
+			return file.Sync()
+		}()
+		closeErr := file.Close()
+		if writeErr != nil || closeErr != nil {
+			cleanupStagedSweepOutputs(staged[:index+1], 0)
+			if writeErr != nil {
+				return fmt.Errorf("writing %s: staging: %w", item.name, writeErr)
+			}
+			return fmt.Errorf("writing %s: closing staged output: %w", item.name, closeErr)
+		}
+	}
+	for index := range staged {
+		if !staged[index].existed {
+			continue
+		}
+		backup, backupErr := createPrivateRollbackLink(staged[index].targetPath, reserved)
+		if backupErr != nil {
+			cleanupStagedSweepOutputs(staged, 0)
+			return fmt.Errorf("writing %s: pre-staging rollback: %w", staged[index].name, backupErr)
+		}
+		staged[index].backupPath = backup
+	}
+	for index := range staged {
+		if renameErr := renameCommittedSweepOutput(staged[index].stagingPath, staged[index].targetPath); renameErr != nil {
+			var rollbackErr error
+			for rollback := index - 1; rollback >= 0; rollback-- {
+				if restoreErr := rollbackStagedSweepOutput(&staged[rollback]); restoreErr != nil && rollbackErr == nil {
+					rollbackErr = fmt.Errorf("%s: %w", staged[rollback].name, restoreErr)
+				}
+			}
+			cleanupStagedSweepOutputs(staged, index)
+			if rollbackErr != nil {
+				return fmt.Errorf("writing %s: rename failed: %v (rollback failed: %w)", staged[index].name, renameErr, rollbackErr)
+			}
+			return fmt.Errorf("writing %s: rename failed: %w", staged[index].name, renameErr)
+		}
+		staged[index].stagingPath = ""
+	}
+	cleanupStagedSweepOutputs(staged, 0)
+	return nil
+}
+
+func encodeEntriesNDJSON(entries []health.DatasetSweepResult) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, item := range entries {
+		line, err := json.Marshal(item)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling entry: %w", err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes(), nil
+}
+
+func finiteGateFloat(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+func marshalGateResult(gate health.SpecSweepGateResult) ([]byte, error) {
+	if finiteGateFloat(gate.Policy.MinJudgedRatePct) {
+		return json.MarshalIndent(gate, "", "  ")
+	}
+	// encoding/json cannot encode NaN or ±Inf. Keep the gate diagnostic
+	// serializable (failed_checks already carries the exact nonfinite value)
+	// instead of dropping the *.failed artifact.
+	payload := map[string]any{
+		"passed":        gate.Passed,
+		"generated_at":  gate.GeneratedAt,
+		"failed_checks": gate.FailedChecks,
+		"policy": map[string]any{
+			"min_judged_rate_pct":      nil,
+			"max_http_retry_exhausted": gate.Policy.MaxHTTPRetryExhausted,
+			"max_canary_escalated":     gate.Policy.MaxCanaryEscalated,
+			"max_url_defects":          gate.Policy.MaxURLDefects,
+			"max_probe_blocked":        gate.Policy.MaxProbeBlocked,
+			"max_connection_failures":  gate.Policy.MaxConnectionFailures,
+		},
+	}
+	return json.MarshalIndent(payload, "", "  ")
 }
 
 func runOnce(
@@ -886,33 +1253,33 @@ func runOnce(
 		return failedOutputPath(path)
 	}
 
+	outputs := make([]sweepOutput, 0, 4)
 	if target := targetPath(outPath); target != "" {
-		if err := writeAtomic(target, append(summaryJSON, '\n')); err != nil {
-			return false, fmt.Errorf("writing summary: %w", err)
-		}
+		outputs = append(outputs, sweepOutput{name: "summary", target: target, content: append(append([]byte{}, summaryJSON...), '\n')})
 	}
 	if target := targetPath(outExceptionQueuePath); target != "" {
 		excJSON, mErr := json.MarshalIndent(report.ExceptionQueue, "", "  ")
 		if mErr != nil {
 			return false, fmt.Errorf("marshaling exception queue: %w", mErr)
 		}
-		if err := writeAtomic(target, append(excJSON, '\n')); err != nil {
-			return false, fmt.Errorf("writing exception queue: %w", err)
-		}
+		outputs = append(outputs, sweepOutput{name: "exception queue", target: target, content: append(excJSON, '\n')})
 	}
 	if target := targetPath(outEntriesPath); target != "" {
-		if err := writeEntriesFile(target, report.Entries); err != nil {
-			return false, fmt.Errorf("writing entries: %w", err)
+		entriesJSON, mErr := encodeEntriesNDJSON(report.Entries)
+		if mErr != nil {
+			return false, fmt.Errorf("writing entries: %w", mErr)
 		}
+		outputs = append(outputs, sweepOutput{name: "entries", target: target, content: entriesJSON})
 	}
 	if target := targetPath(outGatePath); target != "" {
-		gateJSON, mErr := json.MarshalIndent(gate, "", "  ")
+		gateJSON, mErr := marshalGateResult(gate)
 		if mErr != nil {
 			return false, fmt.Errorf("marshaling gate result: %w", mErr)
 		}
-		if err := writeAtomic(target, append(gateJSON, '\n')); err != nil {
-			return false, fmt.Errorf("writing gate result: %w", err)
-		}
+		outputs = append(outputs, sweepOutput{name: "gate result", target: target, content: append(gateJSON, '\n')})
+	}
+	if err := commitSweepOutputs(outputs); err != nil {
+		return false, err
 	}
 
 	fmt.Println(string(summaryJSON))

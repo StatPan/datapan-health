@@ -49,25 +49,46 @@ when not, the known reason (`disabled`, `not_requested`, etc.), separating
 metadata fallback from missing authorization. Per-dataset lookup output carries
 `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`)
 so provisional rows are never labeled confirmed. The file-backed lookup loader
-recomputes confirmed/freshness/evidence fields and redacts untrusted text, so a
-tampered entry cannot serve contradictory confirmed evidence. Candidate source
+treats entry rows as untrusted: it recomputes confirmed/freshness/evidence
+fields, validates timestamps (missing, malformed, or future values are cleared
+and become provisional), clears source names not declared by the summary, and
+canonicalizes/redacts free text and enum fields, so a tampered entry cannot
+serve contradictory confirmed evidence or echo arbitrary markers. Candidate source
 profiles (`status=candidate`, `sweep_eligibility=excluded_candidate`) are
 excluded before counts, gate, queue, and lookup aggregation whether they appear
 inside legacy `entries` or the current separate `candidate_sources` array; this
 never double-subtracts current inventories and never excludes real deleted
 datasets.
 
+Summary artifacts are also validated before serving: invalid or future
+`generated_at` values are rejected, provenance path/digest/commit fields are
+sanitized to contract-safe values, and a summary older than 24 hours is marked
+`stale: true` with `stale_reason` (and any `complete` input status is
+downgraded to `partial`). Lookup documents from a stale summary carry
+`sweep_stale`/`sweep_stale_reason`; an old snapshot is never presented as a
+current complete sweep.
+
 The sweep fails closed on incomplete pagination, malformed pages, duplicate or
-inconsistent entry metadata, any liveness page missing `generated_at`, differing
-liveness page `generated_at` values, malformed/empty dependency operations, or
+inconsistent entry metadata, any liveness page with a missing, malformed, or
+future `generated_at`, differing liveness page `generated_at` values, or
 missing liveness/dependency inputs: `input_completeness.status` becomes
 `partial` with a reason, and the gate requires complete requested inputs and no
-`failed_sources`. The gate reconciles confirmed/provisional verdicts, stalled
+`failed_sources`. Dependency responses must match the complete
+`datapan.dependency-observation.v1` contract and the reviewed expected
+operation set (not merely a non-empty array), with unique operation IDs and
+valid observation timestamps no later than `generated_at`; malformed incident
+states, missing observation timestamps, or truncated/incorrect operation sets
+fail closed. The gate reconciles confirmed/provisional verdicts, stalled
 bases, source and provider breakdowns, and exception-queue totals. Its minimum
 judged threshold must stay in `[0,100]`, rejects non-finite/negative values, and
 compares the unrounded confirmed ratio, so a ratio that rounds to the threshold
-from below still fails. Failed or partial refreshes never replace canonical
-output files: diagnostic evidence is written to `<path>.failed` alongside them.
+from below still fails. Non-finite gate policy values still emit a serializable
+gate diagnostic (the failure text records `NaN`/`+Inf`) instead of dropping the
+artifact. Failed or partial refreshes never replace canonical output files:
+diagnostic evidence is written to `<path>.failed` alongside them. All outputs
+for a run are staged before any canonical rename and rolled back to the
+last-good snapshot if a staging or commit write fails, so an I/O failure cannot
+leave a mix of old and new files.
 Exception-queue artifacts redact upstream payloads, transport causes, and query
 secrets; scheduled CI joins only Health-owned status endpoints and does not
 run upstream provider re-probes.
