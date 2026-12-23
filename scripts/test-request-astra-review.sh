@@ -26,7 +26,8 @@ TS_3="2026-12-23T09:20:00Z"
 POLICY_FILE="$TMP_DIR/policy.json"
 cat <<'EOF' > "$POLICY_FILE"
 {
-  "repository": "StatPan/test",
+  "schema_version": "independent-review-gate/v1",
+  "policy": "required_or_recorded_independent",
   "allowed_recorders": ["StatPan"],
   "allowed_base_branches": ["main"]
 }
@@ -35,8 +36,19 @@ EOF
 EMPTY_REC_POLICY="$TMP_DIR/policy-empty-recorders.json"
 cat <<'EOF' > "$EMPTY_REC_POLICY"
 {
-  "repository": "StatPan/test",
+  "schema_version": "independent-review-gate/v1",
+  "policy": "required_or_recorded_independent",
   "allowed_recorders": [],
+  "allowed_base_branches": ["main"]
+}
+EOF
+
+DISABLED_POLICY="$TMP_DIR/policy-disabled.json"
+cat <<'EOF' > "$DISABLED_POLICY"
+{
+  "schema_version": "independent-review-gate/v1",
+  "policy": "none",
+  "allowed_recorders": ["StatPan"],
   "allowed_base_branches": ["main"]
 }
 EOF
@@ -356,6 +368,10 @@ expect_exit_stdout "verify valid GO receipt -> exit 0" 0 "^STATE=APPROVED review
 # Empty allowed_recorders rejected (never allow-all)
 expect_exit_stdout "verify empty allowed_recorders rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_invalid$" \
   "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$EMPTY_REC_POLICY"
+
+# Policy trying to disable gate with policy=none rejected
+expect_exit_stdout "verify disabled policy=none rejected -> exit 1" 1 "^STATE=UNOBSERVABLE reason=review_policy_invalid$" \
+  "$SCRIPT" verify --repo StatPan/test --pr 191 --head "$HEAD_A" --base-sha "$BASE_A" --base-ref main --reviews-file "$TMP_DIR/r_go.json" --policy-file "$DISABLED_POLICY"
 
 # Untrusted recorder ignored
 UNTRUSTED_BODY="$(make_receipt_body '{"recorder":"evil-user"}')"

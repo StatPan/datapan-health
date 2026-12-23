@@ -791,6 +791,13 @@ bound_repo = policy_cfg.get("repo") or policy_cfg.get("repository")
 if isinstance(bound_repo, str) and bound_repo.strip() and bound_repo.strip().lower() != repo.lower():
     fail("UNOBSERVABLE", "review_policy_invalid", 1)
 
+schema_v = policy_cfg.get("schema_version")
+policy_val = policy_cfg.get("policy")
+if type(schema_v) is not str or schema_v.strip() != "independent-review-gate/v1":
+    fail("UNOBSERVABLE", "review_policy_invalid", 1)
+if type(policy_val) is not str or policy_val.strip().lower() != "required_or_recorded_independent":
+    fail("UNOBSERVABLE", "review_policy_invalid", 1)
+
 rec_cfg = policy_cfg.get("recorded_review") if isinstance(policy_cfg.get("recorded_review"), dict) else policy_cfg
 allowed_recorders_raw = rec_cfg.get("allowed_recorders")
 allowed_branches_raw = rec_cfg.get("allowed_base_branches")
