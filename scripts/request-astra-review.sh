@@ -307,7 +307,8 @@ cmd_verify() {
     fi
   fi
 
-  local result
+  local result rc
+  set +e
   result="$(python3 - "$head_clean" "$req_clean" <<'PY' "$raw_comments"
 import json, re, sys
 
@@ -358,7 +359,8 @@ else:
     sys.exit(3)
 PY
 )"
-  local rc=$?
+  rc=$?
+  set -e
   printf '%s\n' "$result"
   exit "$rc"
 }
