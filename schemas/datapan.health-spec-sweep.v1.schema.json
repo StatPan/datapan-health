@@ -9,6 +9,7 @@
     "generated_at",
     "inventory_generated_at",
     "source_registry_sha256",
+    "provenance",
     "total_datasets",
     "judged_count",
     "judged_pct",
@@ -37,6 +38,7 @@
     "generated_at": { "type": "string", "format": "date-time" },
     "inventory_generated_at": { "type": "string", "maxLength": 64 },
     "source_registry_sha256": { "type": "string", "maxLength": 128 },
+    "provenance": { "$ref": "#/$defs/sweepProvenance" },
     "total_datasets": { "type": "integer", "minimum": 0 },
     "judged_count": { "type": "integer", "minimum": 0 },
     "judged_pct": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -78,6 +80,24 @@
     "automation_status": { "enum": ["scheduled", "manual_pending_schedule_wiring", "unavailable"] }
   },
   "$defs": {
+    "sweepProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inventory_commit_sha",
+        "inventory_generated_at",
+        "inventory_file_path",
+        "inventory_file_sha256",
+        "swept_at"
+      ],
+      "properties": {
+        "inventory_commit_sha": { "type": "string", "maxLength": 64 },
+        "inventory_generated_at": { "type": "string", "maxLength": 64 },
+        "inventory_file_path": { "type": "string", "maxLength": 512 },
+        "inventory_file_sha256": { "type": "string", "maxLength": 128 },
+        "swept_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "separatedMetrics": {
       "type": "object",
       "additionalProperties": false,

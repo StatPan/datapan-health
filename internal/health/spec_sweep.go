@@ -173,12 +173,23 @@ var (
 	ErrCoverageQueryInvalid = errors.New("invalid coverage lookup query")
 )
 
+// SpecSweepProvenance identifies the exact inventory snapshot and sweep run time
+// that produced a sweep summary so numbers remain reproducible and auditable.
+type SpecSweepProvenance struct {
+	InventoryCommitSHA   string `json:"inventory_commit_sha"`
+	InventoryGeneratedAt string `json:"inventory_generated_at"`
+	InventoryFilePath    string `json:"inventory_file_path"`
+	InventoryFileSHA256  string `json:"inventory_file_sha256"`
+	SweptAt              string `json:"swept_at"`
+}
+
 // SpecSweepInventory represents the Registry coverage inventory input.
 type SpecSweepInventory struct {
-	SchemaVersion        string             `json:"schema_version"`
-	GeneratedAt          string             `json:"generated_at"`
-	SourceRegistrySHA256 string             `json:"source_registry_sha256"`
-	Entries              []DatasetSpecInput `json:"entries"`
+	SchemaVersion        string              `json:"schema_version"`
+	GeneratedAt          string              `json:"generated_at"`
+	SourceRegistrySHA256 string              `json:"source_registry_sha256"`
+	Provenance           SpecSweepProvenance `json:"provenance,omitempty"`
+	Entries              []DatasetSpecInput  `json:"entries"`
 }
 
 // DatasetSpecInput contains the spec fields for a single dataset.
@@ -530,6 +541,7 @@ type SpecSweepDocument struct {
 	GeneratedAt           string                       `json:"generated_at"`
 	InventoryGeneratedAt  string                       `json:"inventory_generated_at"`
 	SourceRegistrySHA256  string                       `json:"source_registry_sha256"`
+	Provenance            SpecSweepProvenance          `json:"provenance"`
 	TotalDatasets         int                          `json:"total_datasets"`
 	JudgedCount           int                          `json:"judged_count"`
 	JudgedPct             float64                      `json:"judged_pct"`
@@ -719,6 +731,7 @@ func RedactExceptionRaw(raw string) string {
 // duration.
 func ParseUpdateCadence(raw string) (time.Duration, bool) {
 	v := strings.TrimSpace(strings.ToLower(raw))
+	v = strings.TrimSpace(strings.TrimPrefix(v, "추정:"))
 	if v == "" {
 		return 0, false
 	}
@@ -1425,12 +1438,19 @@ func RunSpecSweep(
 		Items:         excItems,
 	}
 
+	prov := inventory.Provenance
+	if strings.TrimSpace(prov.InventoryGeneratedAt) == "" {
+		prov.InventoryGeneratedAt = strings.TrimSpace(inventory.GeneratedAt)
+	}
+	prov.SweptAt = nowStr
+
 	return SpecSweepReport{
 		Summary: SpecSweepDocument{
 			SchemaVersion:        SpecSweepSchemaVersion,
 			GeneratedAt:          nowStr,
 			InventoryGeneratedAt: strings.TrimSpace(inventory.GeneratedAt),
 			SourceRegistrySHA256: strings.TrimSpace(inventory.SourceRegistrySHA256),
+			Provenance:           prov,
 			TotalDatasets:        total,
 			JudgedCount:          judged,
 			JudgedPct:            roundPct2(judged, total),
@@ -1495,11 +1515,13 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 	if totalRegistered < 0 {
 		totalRegistered = 0
 	}
+	nowStr := now.UTC().Format(time.RFC3339)
 	return SpecSweepDocument{
 		SchemaVersion:        SpecSweepSchemaVersion,
-		GeneratedAt:          now.UTC().Format(time.RFC3339),
+		GeneratedAt:          nowStr,
 		InventoryGeneratedAt: "",
 		SourceRegistrySHA256: "",
+		Provenance:           SpecSweepProvenance{SweptAt: nowStr},
 		TotalDatasets:        totalRegistered,
 		JudgedCount:          0,
 		JudgedPct:            0,

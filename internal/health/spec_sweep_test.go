@@ -37,6 +37,8 @@ func TestParseUpdateCadence(t *testing.T) {
 		{"연간", 366 * 24 * time.Hour, true},
 		{"12h", 12 * time.Hour, true},
 		{"14d", 14 * 24 * time.Hour, true},
+		{"추정:실시간", time.Hour, true},
+		{"추정:수시", 0, false},
 		{"unobserved", 0, false},
 		{"unscheduled", 0, false},
 		{"irregular", 0, false},
@@ -123,6 +125,12 @@ func TestRunSpecSweepProviderGroupingMetricsAndBasis(t *testing.T) {
 		SchemaVersion:        "datapan.health-coverage-inventory.v1",
 		GeneratedAt:          "2026-12-23T02:20:00Z",
 		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Provenance: SpecSweepProvenance{
+			InventoryCommitSHA:   strings.Repeat("c", 40),
+			InventoryGeneratedAt: "2026-12-23T02:20:00Z",
+			InventoryFilePath:    "data/health-coverage-inventory.json",
+			InventoryFileSHA256:  strings.Repeat("d", 64),
+		},
 		Entries: []DatasetSpecInput{
 			{ID: "data_go_kr:1", Source: "data_go_kr", Organization: "의령군", UpdateCadence: "unobserved", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-10-01"},
 			{ID: "data_go_kr:2", Source: "data_go_kr", Organization: "의령군", UpdateCadence: "unobserved", Status: "active", OperationsCount: 1, LastUpdatedAt: "2026-10-01"},
@@ -164,6 +172,9 @@ func TestRunSpecSweepProviderGroupingMetricsAndBasis(t *testing.T) {
 	// Verify separated metrics
 	if s.Metrics.ActualAvailabilityPct != nil || s.Metrics.ActualAvailabilityStatus != ActualAvailabilityNotComputable {
 		t.Fatalf("actual availability must be not_computable: %+v", s.Metrics)
+	}
+	if s.Provenance.InventoryCommitSHA != strings.Repeat("c", 40) || s.Provenance.InventoryGeneratedAt != "2026-12-23T02:20:00Z" || s.Provenance.InventoryFilePath != "data/health-coverage-inventory.json" || s.Provenance.InventoryFileSHA256 != strings.Repeat("d", 64) || s.Provenance.SweptAt != now.UTC().Format(time.RFC3339) {
+		t.Fatalf("unexpected provenance: %+v", s.Provenance)
 	}
 	if s.ReprobeSummary.ProbeBlocked != 0 || s.ReprobeSummary.BusinessError != 1 || s.ReprobeSummary.NoResponse != 2 {
 		t.Fatalf("unexpected reprobe_summary: %+v", s.ReprobeSummary)

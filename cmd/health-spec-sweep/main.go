@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -505,7 +507,7 @@ func writeAtomic(path string, content []byte) error {
 }
 
 func runOnce(
-	inventoryPath, registryRawPath, livenessTargetsPath, livenessURL, dependenciesURL string,
+	inventoryPath, inventoryCommitSHA, inventorySourcePath, registryRawPath, livenessTargetsPath, livenessURL, dependenciesURL string,
 	outPath, outEntriesPath, outExceptionQueuePath, outGatePath, baselinePath string,
 	reprobeEnabled bool, reprobeConcurrency int, reprobeTimeout time.Duration,
 	canaryEscalateThreshold int,
@@ -522,6 +524,17 @@ func runOnce(
 	var inv health.SpecSweepInventory
 	if err := json.Unmarshal(invBytes, &inv); err != nil {
 		return false, fmt.Errorf("parsing inventory: %w", err)
+	}
+	invSum := sha256.Sum256(invBytes)
+	displayPath := strings.TrimSpace(inventorySourcePath)
+	if displayPath == "" {
+		displayPath = strings.TrimSpace(inventoryPath)
+	}
+	inv.Provenance = health.SpecSweepProvenance{
+		InventoryCommitSHA:   strings.TrimSpace(inventoryCommitSHA),
+		InventoryGeneratedAt: strings.TrimSpace(inv.GeneratedAt),
+		InventoryFilePath:    displayPath,
+		InventoryFileSHA256:  hex.EncodeToString(invSum[:]),
 	}
 	enrichment, err := loadRegistryEnrichment(registryRawPath)
 	if err != nil {
@@ -630,6 +643,8 @@ func runOnce(
 
 func main() {
 	inventoryPath := flag.String("inventory", "", "path to health-coverage-inventory.json (required)")
+	inventoryCommitSHA := flag.String("inventory-commit-sha", "", "optional full commit SHA of the Registry inventory snapshot")
+	inventorySourcePath := flag.String("inventory-source-path", "", "optional logical snapshot path recorded in provenance (defaults to -inventory)")
 	registryRawPath := flag.String("registry-raw", "", "optional path to data-go-kr.registry.json for endpoint/schema completeness")
 	livenessTargetsPath := flag.String("liveness-targets", "config/liveness-targets.v1.json", "path to liveness-targets.v1.json for endpoint URLs during re-probe")
 	livenessURL := flag.String("liveness-url", "", "optional live /datapan/v1/liveness URL to join HTTP reachability")
@@ -691,7 +706,7 @@ func main() {
 
 	exec := func() (bool, error) {
 		return runOnce(
-			*inventoryPath, *registryRawPath, *livenessTargetsPath, *livenessURL, *dependenciesURL,
+			*inventoryPath, *inventoryCommitSHA, *inventorySourcePath, *registryRawPath, *livenessTargetsPath, *livenessURL, *dependenciesURL,
 			*outPath, *outEntriesPath, *outExceptionQueuePath, *outGatePath, *baselinePath,
 			*reprobeEnabled, *reprobeConcurrency, *reprobeTimeout,
 			*canaryEscalateThreshold, policy, *enforceGate, gatePolicy, resolvedAuto,
