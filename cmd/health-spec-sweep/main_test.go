@@ -560,9 +560,10 @@ func writeDatasetInventory(t *testing.T, dir string, now time.Time, ids ...strin
 		})
 	}
 	inventory := map[string]any{
-		"schema_version": "datapan.health-coverage-inventory.v1",
-		"generated_at":   now.Format(time.RFC3339),
-		"entries":        entries,
+		"schema_version":         "datapan.health-coverage-inventory.v1",
+		"generated_at":           now.Format(time.RFC3339),
+		"source_registry_sha256": strings.Repeat("a", 64),
+		"entries":                entries,
 	}
 	raw, err := json.Marshal(inventory)
 	if err != nil {
@@ -604,16 +605,16 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 	excPath := filepath.Join(dir, "exception-queue.json")
 	gatePath := filepath.Join(dir, "gate.json")
 	gatePolicy := health.DefaultSpecSweepGatePolicy()
-	run := func(policy health.SpecSweepGatePolicy) (bool, error) {
+	run := func(policy health.SpecSweepGatePolicy, enforce bool) (bool, error) {
 		return runOnce(
 			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
 			outPath, entriesPath, excPath, gatePath, "",
 			false, 1, time.Second, 5,
-			health.RetryPolicy{MaxRetries: 0}, true, policy, health.SpecAutomationScheduled,
+			health.RetryPolicy{MaxRetries: 0}, enforce, policy, health.SpecAutomationScheduled,
 		)
 	}
 
-	passed, err := run(gatePolicy)
+	passed, err := run(gatePolicy, true)
 	if err != nil || !passed {
 		t.Fatalf("initial good run failed: passed=%v err=%v", passed, err)
 	}
@@ -628,7 +629,7 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 
 	// Partial liveness evidence must fail without replacing the last good files.
 	failLiveness.Store(true)
-	passed, err = run(gatePolicy)
+	passed, err = run(gatePolicy, true)
 	if err != nil {
 		t.Fatalf("failed refresh returned error: %v", err)
 	}
@@ -672,7 +673,7 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 	failLiveness.Store(false)
 	failingGatePolicy := gatePolicy
 	failingGatePolicy.MinJudgedRatePct = -1
-	passed, err = run(failingGatePolicy)
+	passed, err = run(failingGatePolicy, true)
 	if err != nil {
 		t.Fatalf("gate-failed refresh returned error: %v", err)
 	}
@@ -696,6 +697,9 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 	if gateFailedSummary.InputCompleteness == nil || gateFailedSummary.InputCompleteness.Status != health.InputStatusComplete {
 		t.Fatalf("gate-failure diagnostic should preserve complete summary separately: %+v", gateFailedSummary.InputCompleteness)
 	}
+	if gateFailedSummary.DashboardAggregate != nil {
+		t.Fatal("failed configured gate retained dashboard figures in diagnostic summary")
+	}
 	gateFailureGateBytes, err := os.ReadFile(failedOutputPath(gatePath))
 	if err != nil {
 		t.Fatal(err)
@@ -707,6 +711,34 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 	if gateFailureGate.Passed || len(gateFailureGate.FailedChecks) == 0 ||
 		!strings.Contains(strings.Join(gateFailureGate.FailedChecks, ";"), "outside [0,100]") {
 		t.Fatalf("gate-failure diagnostic missing out-of-range policy failure: %+v", gateFailureGate)
+	}
+	// A complete diagnostic can finish successfully without being publishable.
+	raw, err := os.ReadFile(inventoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutSpec := strings.Replace(string(raw), `"operations_count":1`, `"operations_count":0`, 1)
+	if err := os.WriteFile(inventoryPath, []byte(withoutSpec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, enforce := range []bool{true, false} {
+		ok, err := run(gatePolicy, enforce)
+		if err != nil || ok == enforce {
+			t.Errorf("enforce=%v: success=%v err=%v", enforce, ok, err)
+		}
+		gate, err := os.ReadFile(failedOutputPath(gatePath))
+		if err != nil || !strings.Contains(string(gate), "confirmed_judged_ratio=0/1") {
+			t.Fatal("missing threshold diagnostic")
+		}
+		diagnostic, err := os.ReadFile(failedOutputPath(outPath))
+		if err != nil || strings.Contains(string(diagnostic), `"dashboard_aggregate"`) {
+			t.Fatal("missing or publishable diagnostic")
+		}
+		for path, want := range canonical {
+			if got, err := os.ReadFile(path); err != nil || string(got) != string(want) {
+				t.Fatalf("enforce=%v: canonical changed: %s", enforce, path)
+			}
+		}
 	}
 }
 
@@ -2022,4 +2054,111 @@ func TestCrossStateDiagnosticAliasPreservesCanonicalOutputs(t *testing.T) {
 		assertFileContentAndMode(t, protectedCanonical, "guard", 0o600)
 		assertPathAbsent(t, diagTarget)
 	})
+}
+
+func TestDeliveryEvidenceFailurePreservesLastGoodOutputs(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	inventoryPath := writeDatasetInventory(t, dir, now, "data_go_kr:1")
+	generatedAt := freshTimestamp(time.Minute)
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(livenessPageWithLastCheckedAt(generatedAt, generatedAt, 0, 1, false, nil, "data_go_kr:1")))
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validDependencyDocument()))
+	}))
+	defer dependenciesServer.Close()
+
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "exception-queue.json")
+	gatePath := filepath.Join(dir, "gate.json")
+	paths := []string{outPath, entriesPath, excPath, gatePath}
+	run := func() (bool, error) {
+		return runOnce(
+			inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+			outPath, entriesPath, excPath, gatePath, "",
+			false, 1, time.Second, 5,
+			health.RetryPolicy{MaxRetries: 0}, true,
+			health.DefaultSpecSweepGatePolicy(), health.SpecAutomationScheduled,
+		)
+	}
+
+	passed, err := run()
+	if err != nil || !passed {
+		t.Fatalf("initial good run failed: passed=%v err=%v", passed, err)
+	}
+	canonical := map[string]string{}
+	for _, path := range paths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("initial good run missing %s: %v", path, readErr)
+		}
+		canonical[path] = string(raw)
+	}
+	var goodSummary health.SpecSweepDocument
+	if err := json.Unmarshal([]byte(canonical[outPath]), &goodSummary); err != nil {
+		t.Fatal(err)
+	}
+	if goodSummary.DashboardAggregate == nil {
+		t.Fatal("initial good summary missing dashboard aggregate")
+	}
+	if _, err := health.SpecSweepDashboardFigures(goodSummary, time.Now().UTC()); err != nil {
+		t.Fatalf("initial good dashboard evidence invalid: %v", err)
+	}
+
+	// Same healthy entry, but delivery provenance (source registry digest) is
+	// now missing. The old numeric gate would still pass; the delivery evidence
+	// check must preserve the last good canonical outputs.
+	invalidInventory := map[string]any{
+		"schema_version": "datapan.health-coverage-inventory.v1",
+		"generated_at":   now.Format(time.RFC3339),
+		"entries": []map[string]any{{
+			"id":               "data_go_kr:1",
+			"source":           "data_go_kr",
+			"update_cadence":   "hourly",
+			"status":           "active",
+			"operations_count": 1,
+			"last_updated_at":  now.Add(-time.Hour).Format(time.RFC3339),
+		}},
+	}
+	invalidBytes, err := json.Marshal(invalidInventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inventoryPath, invalidBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	passed, err = run()
+	if err != nil {
+		t.Fatalf("delivery-invalid refresh returned error instead of diagnostics: %v", err)
+	}
+	if passed {
+		t.Fatal("delivery-invalid refresh reported passed")
+	}
+	for _, path := range paths {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil || string(raw) != canonical[path] {
+			t.Fatalf("delivery-invalid refresh replaced canonical %s: err=%v", path, readErr)
+		}
+	}
+	failedSummaryBytes, err := os.ReadFile(failedOutputPath(outPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemas.ValidateHealthSpecSweepV1(failedSummaryBytes); err != nil {
+		t.Fatalf("failed diagnostic summary schema invalid: %v", err)
+	}
+	var failedSummary health.SpecSweepDocument
+	if err := json.Unmarshal(failedSummaryBytes, &failedSummary); err != nil {
+		t.Fatal(err)
+	}
+	if failedSummary.DashboardAggregate != nil {
+		t.Fatalf("delivery-invalid diagnostic exposed dashboard aggregate: %+v", failedSummary.DashboardAggregate)
+	}
+	if _, err := health.SpecSweepDashboardFigures(failedSummary, time.Now().UTC()); err == nil {
+		t.Fatal("delivery-invalid diagnostic exposed valid dashboard figures")
+	}
 }

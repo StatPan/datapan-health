@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,25 @@ type livenessDashboardData struct {
 	TabPendingURL    string
 
 	Rows []livenessTableRow
+
+	Coverage *livenessCoverageFigures
+}
+
+// livenessCoverageFigures is the already-validated full-catalog coverage
+// summary rendered above the live API table. It is never populated directly
+// from summary JSON fields; SpecSweepDashboardFigures gates every value.
+type livenessCoverageFigures struct {
+	ConfirmedNumerator    int
+	ConfirmedDenominator  int
+	ConfirmedRatePct      string
+	RemainingTotal        int
+	DirectBlocked         int
+	InternalEvidenceFirst int
+	ProbeAttempts         int
+	PreflightURLDefects   int
+	ObservedAtISO         string
+	ObservedAtKST         string
+	SourceIdentifiers     string
 }
 
 type livenessTableRow struct {
@@ -63,6 +83,7 @@ type livenessTableRow struct {
 	CheckedKST    string
 	DetailURL     string
 	History       []livenessSparkPoint
+	HistoryLabel  string
 }
 
 type livenessSparkPoint struct {
@@ -228,6 +249,109 @@ func formatLivenessVerdict(httpStatus int, reason, status string) (label, toolti
 	return "-", ""
 }
 
+func livenessHistoryAccessibleLabel(verdicts []string) string {
+	if len(verdicts) == 0 {
+		return "최근 점검 이력 없음"
+	}
+	newestFirst := make([]string, len(verdicts))
+	for i, label := range verdicts {
+		newestFirst[len(verdicts)-1-i] = label
+	}
+	return fmt.Sprintf("최근 점검 이력 %d회, 최신순: %s", len(verdicts), strings.Join(newestFirst, " → "))
+}
+
+func formatLivenessCoverageObservedAt(iso string) (string, string, bool) {
+	ts, err := time.Parse(time.RFC3339Nano, iso)
+	if err != nil || ts.IsZero() {
+		return "", "", false
+	}
+	kst := time.FixedZone("KST", 9*3600)
+	return ts.UTC().Format(time.RFC3339), ts.In(kst).Format("2006-01-02 15:04:05 KST"), true
+}
+
+func livenessCoverageSourceIdentifiers(doc SpecSweepDocument) string {
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(doc.BySource))
+	for _, source := range doc.BySource {
+		id := strings.TrimSpace(source.Source)
+		if id == "" || id == "unknown" || !safeLookupSourcePattern.MatchString(id) || !knownSummarySourceIDs[id] {
+			continue
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return "Registry 스냅샷"
+	}
+	sort.Strings(ids)
+	labels := make([]string, 0, len(ids))
+	for _, id := range ids {
+		labels = append(labels, livenessCoverageSourceLabel(id))
+	}
+	if len(labels) > 3 {
+		return fmt.Sprintf("%s 외 %d개", strings.Join(labels[:3], ", "), len(labels)-3)
+	}
+	return strings.Join(labels, ", ")
+}
+
+func livenessCoverageSourceLabel(id string) string {
+	name := ""
+	switch id {
+	case "data_go_kr":
+		name = "공공데이터포털"
+	case "ecos":
+		name = "한국은행 ECOS"
+	case "kosis":
+		name = "국가통계포털 KOSIS"
+	case "open_assembly":
+		name = "열린국회정보"
+	case "seoul_open_data":
+		name = "서울 열린데이터광장"
+	}
+	if name != "" {
+		return name + "(" + id + ")"
+	}
+	return id
+}
+
+// loadLivenessCoverageFigures reads the spec sweep summary once per page and
+// renders figures only after SpecSweepDashboardFigures accepts the delivery
+// evidence. Missing, legacy, stale, partial, or failed evidence returns nil so
+// the page shows an explanation without guessed numbers or raw errors.
+func (h *PublicStatusHandler) loadLivenessCoverageFigures(r *http.Request, now time.Time) *livenessCoverageFigures {
+	if h.specSweep == nil {
+		return nil
+	}
+	doc, err := h.specSweep.Summary(r.Context())
+	if err != nil {
+		return nil
+	}
+	figures, err := SpecSweepDashboardFigures(doc, now)
+	if err != nil || figures == nil {
+		return nil
+	}
+	observedISO, observedKST, ok := formatLivenessCoverageObservedAt(figures.GeneratedAt)
+	if !ok {
+		return nil
+	}
+	out := &livenessCoverageFigures{
+		ConfirmedNumerator:    figures.Confirmed.Numerator,
+		ConfirmedDenominator:  figures.Confirmed.Denominator,
+		ConfirmedRatePct:      fmt.Sprintf("%.1f", figures.Confirmed.RatePct),
+		RemainingTotal:        figures.RemainingWork.Total,
+		DirectBlocked:         figures.RemainingWork.DirectBlocked,
+		InternalEvidenceFirst: figures.RemainingWork.InternalEvidenceFirst,
+		ProbeAttempts:         figures.Probes.Attempts,
+		PreflightURLDefects:   figures.Probes.PreflightURLDefects,
+		ObservedAtISO:         observedISO,
+		ObservedAtKST:         observedKST,
+		SourceIdentifiers:     livenessCoverageSourceIdentifiers(doc),
+	}
+	return out
+}
+
 func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -253,6 +377,7 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 		TabSpecBrokenURL: buildLivenessURL(LivenessStatusSpecBroken, searchQuery, sortMode, 1),
 		TabHealthyURL:    buildLivenessURL(LivenessStatusOperational, searchQuery, sortMode, 1),
 		TabPendingURL:    buildLivenessURL(LivenessStatusPending, searchQuery, sortMode, 1),
+		Coverage:         h.loadLivenessCoverageFigures(r, now),
 	}
 
 	if h.readiness != nil {
@@ -336,6 +461,7 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 			row.CheckedRel, row.CheckedKST = formatKSTShort(e.LastCheckedAt, now)
 
 			pts := make([]livenessSparkPoint, 0, len(e.History))
+			verdicts := make([]string, 0, len(e.History))
 			for _, hp := range e.History {
 				cls := "sp-ok"
 				if hp.Status == LivenessStatusSpecBroken {
@@ -351,8 +477,10 @@ func (h *PublicStatusHandler) serveLivenessDashboardHTML(w http.ResponseWriter, 
 					Class: cls,
 					Title: fmt.Sprintf("%s · %s (%dms)", kst, verdictLabel, hp.LatencyMS),
 				})
+				verdicts = append(verdicts, verdictLabel)
 			}
 			row.History = pts
+			row.HistoryLabel = livenessHistoryAccessibleLabel(verdicts)
 			rows = append(rows, row)
 		}
 		data.Rows = rows
@@ -377,7 +505,7 @@ const livenessDashboardHTML = `<!doctype html>
     :root {
       --bg: #f6f8fa; --surface: #ffffff; --subtle: #f1f5f9;
       --border: #d0d7de; --divider: #e5e9f0;
-      --ink: #0f172a; --ink2: #475569; --muted: #64748b;
+      --ink: #0f172a; --ink2: #475569; --muted: #526074;
       --blue: #1d4ed8; --blue-bg: #eff6ff; --blue-bd: #bfdbfe;
       --ok: #047857; --ok-bg: #ecfdf5; --ok-bd: #a7f3d0;
       --warn: #b45309; --warn-bg: #fffbeb; --warn-bd: #fde68a;
@@ -386,15 +514,20 @@ const livenessDashboardHTML = `<!doctype html>
       --mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; overflow-wrap: break-word; }
     a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    a:focus, button:focus, input:focus, select:focus { outline: 3px solid var(--blue); outline-offset: 2px; }
+    main:focus { outline: 3px solid var(--blue); outline-offset: -3px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); border: 0; }
+    .skip-link { position: absolute; left: 12px; top: -100px; z-index: 100; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); font-weight: 700; }
+    .skip-link:focus { top: 8px; }
     .topbar { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
     .topbar-inner { max-width: 1280px; margin: 0 auto; padding: 0 20px; min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-    .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
+    .brand { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; min-width: 44px; font-weight: 800; font-size: 15px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
     .brand:hover { text-decoration: none; }
-    .nav { display: flex; align-items: center; gap: 4px; }
-    .nav a { color: var(--ink2); font-weight: 600; font-size: 13.5px; padding: 16px 12px; border-bottom: 2px solid transparent; text-decoration: none; }
+    .nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .nav a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; color: var(--ink2); font-weight: 600; font-size: 13.5px; padding: 16px 12px; border-bottom: 2px solid transparent; text-decoration: none; text-align: center; white-space: normal; }
     .nav a:hover { color: var(--ink); }
     .nav a.active { color: var(--ink); border-bottom-color: var(--blue); font-weight: 700; }
     .pill-ok, .pill-warn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; }
@@ -402,10 +535,23 @@ const livenessDashboardHTML = `<!doctype html>
     .pill-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
     .dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; display: inline-block; }
 
-    .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 0; }
+    .foot-wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px 48px; }
     .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
     .head-row h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
     .head-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    .coverage { margin-bottom: 16px; }
+    .coverage-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
+    .coverage-head h2 { margin: 0; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; }
+    .coverage-scope { margin: 0; font-size: 12px; color: var(--muted); }
+    .coverage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 8px; }
+    .coverage-tile { margin: 0; }
+    .coverage-tile dt, .coverage-tile dd { margin: 0; }
+    .coverage-tile .kpi-val { font-size: 20px; }
+    .coverage-tile .kpi-sub { margin-top: 6px; line-height: 1.45; }
+    .coverage-source { margin: 0; font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .coverage-unavailable { margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; font-size: 13px; color: var(--ink2); }
 
     .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
     .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
@@ -418,36 +564,37 @@ const livenessDashboardHTML = `<!doctype html>
 
     .toolbar { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 650; color: var(--ink2); border: 1px solid var(--border); background: var(--surface); text-decoration: none; }
+    .tab { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; min-height: 44px; min-width: 44px; padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 650; color: var(--ink2); border: 1px solid var(--border); background: var(--surface); text-decoration: none; text-align: center; white-space: normal; }
     .tab:hover { background: var(--subtle); text-decoration: none; color: var(--ink); }
     .tab.active { background: var(--blue-bg); border-color: var(--blue); color: var(--blue); }
     .tab .cnt { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; opacity: .85; }
     .search-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .search-form input[type="search"], .search-form select { height: 34px; border: 1px solid var(--border); border-radius: 6px; padding: 0 10px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); }
+    .search-form input[type="search"], .search-form select { min-height: 44px; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); max-width: 100%; }
     .search-form input[type="search"] { width: 240px; }
-    .search-form button { height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--blue); background: var(--blue); color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+    .search-form select { max-width: 100%; }
+    .search-form button { min-height: 44px; min-width: 44px; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--blue); background: var(--blue); color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; white-space: normal; }
 
     .table-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
     .table-scroll { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; min-width: 920px; }
-    thead th { text-align: left; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--subtle); padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    thead th.num, tbody td.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    thead th { text-align: left; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--subtle); padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: normal; }
+    thead th.num, tbody td.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: normal; }
     tbody td { padding: 10px 12px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr:hover { background: #f8fafc; }
 
-    .st { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; white-space: nowrap; }
+    .st { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; white-space: normal; line-height: 1.35; }
     .st-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-bd); }
     .st-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
     .st-err { background: var(--err-bg); color: var(--err); border-color: var(--err-bd); }
     .st-muted { background: var(--subtle); color: var(--muted); border-color: var(--border); }
 
-    .api-title { font-weight: 700; color: var(--ink); font-size: 13.5px; }
-    .api-id { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-left: 6px; }
-    .api-sub { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .api-title { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; font-weight: 700; color: var(--ink); font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; }
+    .api-id { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-left: 6px; overflow-wrap: anywhere; }
+    .api-sub { font-size: 12px; color: var(--muted); margin-top: 2px; max-width: 420px; white-space: normal; overflow-wrap: anywhere; }
 
     .beta-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; font-family: var(--mono); font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-bd); }
-    .code-pill { font-family: var(--mono); font-size: 11.5px; color: var(--ink2); background: var(--subtle); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+    .code-pill { font-family: var(--mono); font-size: 11.5px; color: var(--ink2); background: var(--subtle); padding: 2px 6px; border-radius: 4px; white-space: normal; overflow-wrap: anywhere; }
     .lat-med { color: var(--warn); font-weight: 700; }
     .lat-slow { color: var(--err); font-weight: 700; }
 
@@ -458,20 +605,26 @@ const livenessDashboardHTML = `<!doctype html>
     .sp-err { background: #ef4444; }
     .sp-wait { background: #cbd5e1; }
 
-    .pager { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--ink2); }
-    .pager-btns { display: flex; gap: 8px; }
-    .pager a { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); font-weight: 600; text-decoration: none; }
+    .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--surface); font-size: 13px; color: var(--ink2); }
+    .pager-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pager a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); font-weight: 600; text-align: center; text-decoration: none; white-space: normal; }
     .pager a:hover { background: var(--subtle); }
 
     .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
-    .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; overflow-wrap: anywhere; }
+    .foot a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; overflow-wrap: anywhere; }
     @media (max-width: 820px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .coverage-grid { grid-template-columns: 1fr; }
       .search-form input[type="search"] { width: 100%; }
+    }
+    @media (max-width: 360px) {
+      .kpi-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/datapan/">
@@ -492,13 +645,42 @@ const livenessDashboardHTML = `<!doctype html>
     </div>
   </header>
 
-  <main class="wrap">
+  <main id="main-content" class="wrap" tabindex="-1">
     <div class="head-row">
       <h1>한국 공공 API 실시간 상태</h1>
       {{if not .Unavailable}}
       <div class="head-meta">최근 점검 {{.GeneratedAtKST}} · 평균 응답 {{.Summary.AvgLatencyMS}}ms · 전체 {{.SweepDurationSec}}초</div>
       {{end}}
     </div>
+
+    <section class="coverage" aria-labelledby="coverage-heading">
+      <div class="coverage-head">
+        <h2 id="coverage-heading">전수 판정</h2>
+        <p class="coverage-scope">전체 카탈로그 메타데이터 기준 · 아래 API 응답 상태와 별개이며 필터나 검색에 따라 바뀌지 않습니다.</p>
+      </div>
+      {{if .Coverage}}
+      <dl class="coverage-grid">
+        <div class="kpi coverage-tile">
+          <dt class="kpi-label">확정</dt>
+          <dd class="kpi-val">{{count .Coverage.ConfirmedNumerator}} / {{count .Coverage.ConfirmedDenominator}}</dd>
+          <dd class="kpi-sub">정상과 정체의 합계 · 추정 제외 · {{.Coverage.ConfirmedRatePct}}%</dd>
+        </div>
+        <div class="kpi coverage-tile">
+          <dt class="kpi-label">차단</dt>
+          <dd class="kpi-val">{{count .Coverage.DirectBlocked}}개</dd>
+          <dd class="kpi-sub">원천 직접 확인 필요 · 남은 작업 {{count .Coverage.RemainingTotal}}개<br>내부 근거부터 보완할 작업 {{count .Coverage.InternalEvidenceFirst}}개</dd>
+        </div>
+        <div class="kpi coverage-tile">
+          <dt class="kpi-label">반증 시도</dt>
+          <dd class="kpi-val">{{count .Coverage.ProbeAttempts}}회</dd>
+          <dd class="kpi-sub">원천에 직접 요청한 횟수 · 반증 발견 여부는 측정하지 않았습니다{{if gt .Coverage.PreflightURLDefects 0}} · 사전 URL 결함 {{count .Coverage.PreflightURLDefects}}건 별도{{end}}</dd>
+        </div>
+      </dl>
+      <p class="coverage-source">자료 출처: Registry + Health · 대상 출처 {{.Coverage.SourceIdentifiers}} · 관측 시각 <time datetime="{{.Coverage.ObservedAtISO}}">{{.Coverage.ObservedAtKST}}</time> · 판정 대상 {{count .Coverage.ConfirmedDenominator}}개</p>
+      {{else}}
+      <p class="coverage-unavailable" role="status">전수 판정 근거를 확인할 수 없습니다. 최근 결과가 없거나 만료·부분 수집·전달 검증 실패 상태여서 수치를 표시하지 않습니다. 완전한 판정이 준비되면 전체 카탈로그 기준으로 갱신됩니다.</p>
+      {{end}}
+    </section>
 
     {{if .Unavailable}}
     <div class="table-card"><div class="empty">실시간 점검 데이터를 수집 중입니다. 잠시 후 새로고침해 주세요.</div></div>
@@ -534,9 +716,9 @@ const livenessDashboardHTML = `<!doctype html>
         <a class="tab {{if eq .StatusFilter "operational"}}active{{end}}" href="{{.TabHealthyURL}}">정상 <span class="cnt">{{count .Summary.Operational}}</span></a>
         {{if gt .Summary.Pending 0}}<a class="tab {{if eq .StatusFilter "pending"}}active{{end}}" href="{{.TabPendingURL}}">대기 <span class="cnt">{{count .Summary.Pending}}</span></a>{{end}}
       </div>
-      <form class="search-form" action="/datapan/" method="get">
+      <form class="search-form" action="/datapan/" method="get" role="search" aria-label="실시간 API 상태 검색 및 정렬">
         {{if ne .StatusFilter "all"}}<input type="hidden" name="status" value="{{.StatusFilter}}">{{end}}
-        <input type="search" name="q" value="{{.SearchQuery}}" placeholder="API명 · 기관명 · ID 검색" maxlength="128">
+        <input type="search" name="q" value="{{.SearchQuery}}" placeholder="API명 · 기관명 · ID 검색" aria-label="API명·기관명·ID 검색" maxlength="128">
         <select name="sort" aria-label="정렬">
           <option value="issues" {{if eq .SortMode "issues"}}selected{{end}}>장애·오류 우선</option>
           <option value="popular" {{if eq .SortMode "popular"}}selected{{end}}>인기순 (활용신청)</option>
@@ -552,6 +734,7 @@ const livenessDashboardHTML = `<!doctype html>
       {{else}}
       <div class="table-scroll">
         <table>
+          <caption class="sr-only">실시간 API 상태 표</caption>
           <thead>
             <tr>
               <th>상태</th>
@@ -575,8 +758,8 @@ const livenessDashboardHTML = `<!doctype html>
               <td class="num {{.LatencyClass}}">{{.LatencyLabel}}</td>
               <td class="num">{{.UptimeLabel}}</td>
               <td>
-                <div class="spark" aria-label="최근 점검 이력">
-                  {{range .History}}<span class="sp {{.Class}}" title="{{.Title}}"></span>{{end}}
+                <div class="spark" role="img" aria-label="{{.HistoryLabel}}">
+                  {{range .History}}<span class="sp {{.Class}}" title="{{.Title}}" aria-hidden="true"></span>{{end}}
                 </div>
               </td>
               <td class="num" title="{{.CheckedKST}}">{{.CheckedRel}}</td>
@@ -596,11 +779,14 @@ const livenessDashboardHTML = `<!doctype html>
     </section>
     {{end}}
 
+  </main>
+
+  <div class="foot-wrap">
     <footer class="foot">
       <span>공공데이터포털(data.go.kr) REST API 전수 무인증 생존·경로 점검 (BETA) · JSON API: <a href="/datapan/v1/liveness">/datapan/v1/liveness</a></span>
       <span>© 2026 Datapan Health</span>
     </footer>
-  </main>
+  </div>
 </body>
 </html>
 `

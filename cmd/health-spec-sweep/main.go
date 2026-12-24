@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1296,6 +1297,16 @@ func runOnce(
 		now, time.Since(started), int(httpCalls.Load()), automationStatus, inputs,
 	)
 
+	gate := health.EvaluateSpecSweepGate(report.Summary, gatePolicy)
+	deliveryErr := health.ValidateSpecSweepDeliveryEvidence(report.Summary, now)
+	inputsComplete := report.Summary.InputCompleteness == nil || report.Summary.InputCompleteness.Status == health.InputStatusComplete
+	// Only a complete, gate-passing sweep with validated delivery evidence may
+	// promote outputs to canonical paths. A failed or partial refresh writes
+	// diagnostics to *.failed so it never replaces previously good outputs.
+	promoteOutputs := inputsComplete && gate.Passed && deliveryErr == nil
+	if !promoteOutputs {
+		report.Summary.DashboardAggregate = nil
+	}
 	summaryJSON, err := json.MarshalIndent(report.Summary, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("marshaling summary: %w", err)
@@ -1303,13 +1314,6 @@ func runOnce(
 	if err := schemas.ValidateHealthSpecSweepV1(summaryJSON); err != nil {
 		return false, fmt.Errorf("summary failed schema validation: %w", err)
 	}
-
-	gate := health.EvaluateSpecSweepGate(report.Summary, gatePolicy)
-	inputsComplete := report.Summary.InputCompleteness == nil || report.Summary.InputCompleteness.Status == health.InputStatusComplete
-	// Only a complete, gate-passing sweep may promote outputs to canonical
-	// paths. A failed or partial refresh writes diagnostics to *.failed so it
-	// never replaces previously good outputs.
-	promoteOutputs := inputsComplete && gate.Passed
 	targetPath := func(path string) string {
 		if strings.TrimSpace(path) == "" {
 			return ""
@@ -1360,6 +1364,14 @@ func runOnce(
 			status = report.Summary.InputCompleteness.Status
 		}
 		fmt.Fprintf(os.Stderr, "INCOMPLETE INPUTS: status=%s\n", status)
+		return false, nil
+	}
+	// Diagnostic mode affects the exit code only, never publication.
+	if !enforceGate && errors.Is(deliveryErr, health.ErrSpecSweepDefaultGate) {
+		return true, nil
+	}
+	if deliveryErr != nil {
+		fmt.Fprintf(os.Stderr, "DELIVERY EVIDENCE INVALID: %v\n", deliveryErr)
 		return false, nil
 	}
 	return true, nil

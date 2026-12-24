@@ -829,6 +829,7 @@ type SpecSweepDocument struct {
 	InputCompleteness     *SpecSweepInputCompleteness   `json:"input_completeness,omitempty"`
 	ProvisionalBreakdown  SpecSweepProvisionalBreakdown `json:"provisional_breakdown"`
 	DirectRecheck         SpecSweepDirectRecheckSummary `json:"direct_recheck"`
+	DashboardAggregate    *SpecSweepDashboardAggregate  `json:"dashboard_aggregate,omitempty"`
 	TotalDatasets         int                           `json:"total_datasets"`
 	JudgedCount           int                           `json:"judged_count"`
 	JudgedPct             float64                       `json:"judged_pct"`
@@ -2054,7 +2055,7 @@ func RunSpecSweepWithInputs(
 	}
 	prov.SweptAt = nowStr
 
-	return SpecSweepReport{
+	report := SpecSweepReport{
 		Summary: SpecSweepDocument{
 			SchemaVersion:        SpecSweepSchemaVersion,
 			GeneratedAt:          nowStr,
@@ -2106,6 +2107,13 @@ func RunSpecSweepWithInputs(
 		Entries:        results,
 		ExceptionQueue: excDoc,
 	}
+	// Derive the dashboard aggregate at generation time from the exact same
+	// in-memory entries so serving never rescans per-dataset NDJSON. If the
+	// evidence cannot be classified consistently, leave it absent (fail closed).
+	if aggregate, aggErr := BuildSpecSweepDashboardAggregate(report.Summary, results); aggErr == nil {
+		report.Summary.DashboardAggregate = &aggregate
+	}
+	return report
 }
 
 // SpecSweepSource provides read-only access to the latest full-catalog spec
@@ -2439,6 +2447,11 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 	if doc.Stale && doc.InputCompleteness != nil && doc.InputCompleteness.Status == InputStatusComplete {
 		doc.InputCompleteness.Status = InputStatusPartial
 	}
+	if doc.DashboardAggregate != nil {
+		if err := ValidateSpecSweepDeliveryEvidence(*doc, now); err != nil {
+			doc.DashboardAggregate = nil
+		}
+	}
 	return nil
 }
 
@@ -2452,6 +2465,7 @@ func cloneSpecSweepDocument(in SpecSweepDocument) SpecSweepDocument {
 		bc := *in.BaselineComparison
 		out.BaselineComparison = &bc
 	}
+	out.DashboardAggregate = cloneSpecSweepDashboardAggregate(in.DashboardAggregate)
 	if in.ProvisionalBreakdown.Reasons != nil {
 		out.ProvisionalBreakdown.Reasons = append([]string{}, in.ProvisionalBreakdown.Reasons...)
 	}
