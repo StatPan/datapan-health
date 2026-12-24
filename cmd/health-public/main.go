@@ -26,6 +26,8 @@ func main() {
 	livenessStatePath := flag.String("liveness-state", os.Getenv("LIVENESS_STATE"), "optional local liveness snapshot JSON file path")
 	livenessURL := flag.String("liveness-url", os.Getenv("LIVENESS_URL"), "private scheduler liveness snapshot URL (defaults to <scheduler>/liveness)")
 	pipelineFreshnessStatePath := flag.String("pipeline-freshness-state", os.Getenv("PIPELINE_FRESHNESS_STATE"), "optional redacted pipeline freshness receipt JSON file path")
+	specSweepStatePath := flag.String("spec-sweep-state", os.Getenv("SPEC_SWEEP_STATE_PATH"), "optional redacted universal spec sweep summary JSON file path")
+	specSweepEntriesPath := flag.String("spec-sweep-entries", os.Getenv("SPEC_SWEEP_ENTRIES_PATH"), "optional per-dataset spec sweep NDJSON file path for lookup")
 	probeOwnedServices := flag.Bool("probe-owned-services", envBool("OWNED_SERVICE_PROBES_ENABLED", false), "probe Datapan's four owned customer-facing services live")
 	probeServicesOnce := flag.Bool("probe-services", false, "run a one-shot probe of Datapan's four owned services, print JSON report, and exit")
 	datasetAPIURL := flag.String("dataset-api-url", env("DATASET_API_URL", health.DefaultDatasetAPIBaseURL), "Datapan dataset API base URL for owned-service probing")
@@ -182,6 +184,9 @@ func main() {
 
 	if strings.TrimSpace(*pipelineFreshnessStatePath) != "" {
 		handler.WithPipelineFreshnessSource(health.NewFilePipelineFreshnessSource(*pipelineFreshnessStatePath))
+	}
+	if strings.TrimSpace(*specSweepStatePath) != "" {
+		handler.WithSpecSweepSource(health.NewFileSpecSweepSource(*specSweepStatePath, *specSweepEntriesPath))
 	}
 	if *probeOwnedServices {
 		ownedSrc, ownedErr := health.NewLiveOwnedServiceStatusSource(health.OwnedServiceProbeConfig{
