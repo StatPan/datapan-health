@@ -618,11 +618,11 @@ expect_workdir_rejected() {
   reset_spy
   run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$workdir" --head "$REQ_HEAD" --scope "s" --acceptance "a"
   if [ "$LAST_RC" -eq "$want" ] && [ "$(spy_count)" -eq 0 ] \
-    && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+    && [ ! -s "$REQ_GH_LOG" ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
     && printf '%s' "$LAST_ERR" | grep -qF -- "$pattern"; then
-    record_pass "$name (exit=$LAST_RC calls=0 launch=0)"
+    record_pass "$name (exit=$LAST_RC calls=0 gh=0 launch=0)"
   else
-    record_fail "$name (want_exit=$want got_exit=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0)) out=$LAST_OUT err=$LAST_ERR"
+    record_fail "$name (want_exit=$want got_exit=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0)) out=$LAST_OUT err=$LAST_ERR"
   fi
   check_no_verdict_words "$name combined stdout+stderr" "$LAST_BOTH"
 }
@@ -1084,6 +1084,115 @@ git clone -q --no-local "$ROOT_DIR" "$OBJ_GITLINK_CLONE"
 mv "$OBJ_GITLINK_CLONE/.git" "$OBJ_GITLINK_CLONE/.git.real"
 ln -s "$ISO_DIR/.git" "$OBJ_GITLINK_CLONE/.git"
 expect_workdir_rejected "request clone .git symlink redirection rejected" 2 "physical .git directory" "$OBJ_GITLINK_CLONE"
+
+# Review regression: physical clone metadata, including the index, must be private to the
+# clone. A clean-status clone whose index links to another clone must fail closed before gh/gira.
+SHARED_INDEX_PEER="$TMP_DIR/shared-index-peer"
+git clone -q --no-local "$ROOT_DIR" "$SHARED_INDEX_PEER"
+SHARED_INDEX_CLONE="$TMP_DIR/shared-index-clone"
+git clone -q --no-local "$ROOT_DIR" "$SHARED_INDEX_CLONE"
+mv "$SHARED_INDEX_CLONE/.git/index" "$SHARED_INDEX_CLONE/.git/index.original"
+ln -s "$SHARED_INDEX_PEER/.git/index" "$SHARED_INDEX_CLONE/.git/index"
+SHARED_INDEX_TARGET="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1], strict=True), end="")' "$SHARED_INDEX_CLONE/.git/index")"
+if [ -L "$SHARED_INDEX_CLONE/.git/index" ] \
+  && [ "$SHARED_INDEX_TARGET" = "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1], strict=True), end="")' "$SHARED_INDEX_PEER/.git/index")" ] \
+  && [ -z "$(git -C "$SHARED_INDEX_CLONE" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture shared metadata index symlink keeps clean status"
+else
+  record_fail "fixture shared metadata index symlink setup target=$SHARED_INDEX_TARGET status=[$(git -C "$SHARED_INDEX_CLONE" status --porcelain --untracked-files=all)]"
+fi
+expect_workdir_rejected "request clone shared metadata index symlink rejected" 2 "share or link Git metadata" "$SHARED_INDEX_CLONE"
+
+HARDLINKED_INDEX_CLONE="$TMP_DIR/hardlinked-index-clone"
+git clone -q --no-local "$ROOT_DIR" "$HARDLINKED_INDEX_CLONE"
+mv "$HARDLINKED_INDEX_CLONE/.git/index" "$HARDLINKED_INDEX_CLONE/.git/index.original"
+ln "$SHARED_INDEX_PEER/.git/index" "$HARDLINKED_INDEX_CLONE/.git/index"
+if [ "$(stat -c '%h' "$HARDLINKED_INDEX_CLONE/.git/index")" -ge 2 ]; then
+  record_pass "fixture hardlinked metadata index shares an inode with another clone"
+else
+  record_fail "fixture hardlinked metadata index nlink=$(stat -c '%h' "$HARDLINKED_INDEX_CLONE/.git/index")"
+fi
+expect_workdir_rejected "request clone hardlinked metadata index rejected" 2 "hardlinked metadata: index" "$HARDLINKED_INDEX_CLONE"
+
+# Review regression: partial/promisor clones must be rejected offline before dispatch.
+PARTIAL_SOURCE="$TMP_DIR/partial-source"
+mkdir -p "$PARTIAL_SOURCE"
+git -C "$PARTIAL_SOURCE" init -q -b main
+git -C "$PARTIAL_SOURCE" config uploadpack.allowFilter true
+printf 'partial fixture instruction\n' > "$PARTIAL_SOURCE/AGENTS.md"
+git -C "$PARTIAL_SOURCE" add AGENTS.md
+git -C "$PARTIAL_SOURCE" -c user.name=probe -c user.email=probe@example.test commit -qm "partial fixture"
+PARTIAL_CLONE="$TMP_DIR/partial-promisor-clone"
+git clone -q --no-local --filter=blob:none "file://$PARTIAL_SOURCE" "$PARTIAL_CLONE"
+if [ "$(git -C "$PARTIAL_CLONE" config --local --get remote.origin.promisor)" = "true" ] \
+  && [ -n "$(find "$PARTIAL_CLONE/.git/objects/pack" -name '*.promisor' -print -quit 2>/dev/null)" ]; then
+  record_pass "fixture partial clone carries promisor configuration and pack marker"
+else
+  record_fail "fixture partial clone setup promisor=[$(git -C "$PARTIAL_CLONE" config --local --get remote.origin.promisor 2>/dev/null)] markers=[$(find "$PARTIAL_CLONE/.git/objects/pack" -name '*.promisor' -print 2>/dev/null)]"
+fi
+expect_workdir_rejected "request partial clone rejected" 2 "partial or promisor clone" "$PARTIAL_CLONE"
+
+PROMISOR_MARKER_CLONE="$TMP_DIR/promisor-marker-clone"
+git clone -q --no-local "$ROOT_DIR" "$PROMISOR_MARKER_CLONE"
+: > "$PROMISOR_MARKER_CLONE/.git/objects/pack/pack-fixture.promisor"
+if [ -f "$PROMISOR_MARKER_CLONE/.git/objects/pack/pack-fixture.promisor" ] \
+  && [ -z "$(git -C "$PROMISOR_MARKER_CLONE" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture promisor pack marker preserves clean status"
+else
+  record_fail "fixture promisor pack marker setup status=[$(git -C "$PROMISOR_MARKER_CLONE" status --porcelain --untracked-files=all)]"
+fi
+expect_workdir_rejected "request promisor pack marker clone rejected" 2 "partial or promisor clone" "$PROMISOR_MARKER_CLONE"
+
+# Review regression: a full-clone check must prove complete local object integrity offline.
+# A committed blob missing from the object database must fail closed before dispatch.
+MISSING_OBJECT_SOURCE="$TMP_DIR/missing-object-source"
+mkdir -p "$MISSING_OBJECT_SOURCE"
+git -C "$MISSING_OBJECT_SOURCE" init -q -b main
+printf 'missing object fixture instruction\n' > "$MISSING_OBJECT_SOURCE/AGENTS.md"
+git -C "$MISSING_OBJECT_SOURCE" add AGENTS.md
+git -C "$MISSING_OBJECT_SOURCE" -c user.name=probe -c user.email=probe@example.test commit -qm "missing object fixture"
+MISSING_OBJECT_CLONE="$TMP_DIR/missing-object-clone"
+git clone -q --no-hardlinks "$MISSING_OBJECT_SOURCE" "$MISSING_OBJECT_CLONE"
+MISSING_OBJECT_BLOB="$(git -C "$MISSING_OBJECT_CLONE" rev-parse 'HEAD:AGENTS.md')"
+MISSING_OBJECT_PATH="$MISSING_OBJECT_CLONE/.git/objects/${MISSING_OBJECT_BLOB:0:2}/${MISSING_OBJECT_BLOB:2}"
+MISSING_OBJECT_RETAINED="$TMP_DIR/retained-missing-blob-$MISSING_OBJECT_BLOB"
+mv "$MISSING_OBJECT_PATH" "$MISSING_OBJECT_RETAINED"
+if [ ! -e "$MISSING_OBJECT_PATH" ] && [ -f "$MISSING_OBJECT_RETAINED" ] \
+  && [ -f "$MISSING_OBJECT_CLONE/AGENTS.md" ] \
+  && [ "$(git -C "$MISSING_OBJECT_CLONE" rev-parse HEAD)" = "$(git -C "$MISSING_OBJECT_SOURCE" rev-parse HEAD)" ]; then
+  record_pass "fixture missing committed blob preserves worktree, index, tree, and HEAD"
+else
+  record_fail "fixture missing committed blob setup exists=$([ -e "$MISSING_OBJECT_PATH" ] && echo yes || echo no) retained=$([ -f "$MISSING_OBJECT_RETAINED" ] && echo yes || echo no) worktree=$([ -f "$MISSING_OBJECT_CLONE/AGENTS.md" ] && echo yes || echo no)"
+fi
+if git -C "$MISSING_OBJECT_CLONE" fsck --full >/dev/null 2>&1; then
+  record_fail "fixture missing committed blob unexpectedly passes git fsck --full"
+else
+  record_pass "fixture missing committed blob fails git fsck --full"
+fi
+expect_workdir_rejected "request clone missing committed object rejected before gh/gira" 1 "could not inspect clone object integrity" "$MISSING_OBJECT_CLONE"
+
+# Positive control: a fresh independent full clone with an intact object database is accepted.
+INTACT_CONTROL_CLONE="$TMP_DIR/intact-control-clone"
+git clone -q --no-local "$ROOT_DIR" "$INTACT_CONTROL_CLONE"
+if git -C "$INTACT_CONTROL_CLONE" fsck --full >/dev/null 2>&1; then
+  record_pass "fixture intact control clone passes git fsck --full"
+else
+  record_fail "fixture intact control clone fsck failed"
+fi
+INTACT_CONTROL_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1], strict=True), end="")' "$INTACT_CONTROL_CLONE")"
+INTACT_CONTROL_WORKDIR_JSON="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]), end="")' "$INTACT_CONTROL_REAL")"
+INTACT_CONTROL_DRYRUN="$TMP_DIR/dry-workdir-intact-control.json"
+make_manifest_variant "$INTACT_CONTROL_DRYRUN" work_dir "$INTACT_CONTROL_WORKDIR_JSON"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GIRA_DRYRUN_JSON="$INTACT_CONTROL_DRYRUN" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$INTACT_CONTROL_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] && [ -s "$REQ_GH_LOG" ] && [ -s "$APPLY_LAUNCH_LOG" ] \
+  && grep -qF -- "--workdir ${INTACT_CONTROL_REAL}" "$SPY_LOG" \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request intact independent full clone positive control accepted and dispatched"
+else
+  record_fail "request intact independent full clone positive control rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
+fi
+check_no_verdict_words "request intact independent full clone positive control combined stdout+stderr" "$LAST_BOTH"
 
 # Inherited Git redirection variables cannot mask shared object storage.
 reset_spy

@@ -19,10 +19,12 @@ done
 #   - request: launch an isolated local reviewer process via `gira run start --role reviewer`.
 #       Requires an explicit --ticket (never inferred from the PR number) and a clean, independent,
 #       non-shallow full clone root --workdir outside the original worktree, with its own physical
-#       .git directory and object store (no symlinked/hardlinked objects), no borrowed object
-#       alternates, no extra/untracked/ignored files, tracked regular file and symlink contents
-#       and modes matching the unfiltered HEAD tree, no Git replacement refs, and no inherited Git
-#       environment overrides. The original worktree and linked
+#       .git directory (no symlinked or hardlinked Git metadata, including the index), a complete
+#       intact local object database verified offline with git fsck --full, and a physical object
+#       store (no symlinked/hardlinked objects), no borrowed object alternates, no partial/promisor
+#       clone configuration or markers, no extra/untracked/ignored files, tracked regular file and
+#       symlink contents and modes matching the unfiltered HEAD tree, no Git replacement refs, and
+#       no inherited Git environment overrides. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
 #       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
@@ -102,9 +104,11 @@ Usage:
   scripts/request-astra-review.sh verify --pr <num> [--repo OWNER/REPO] [--head <40-hex>] [--base-sha <40-hex>] [--base-ref <branch>]
 
   request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
-  (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata or object storage with
-  the original worktree, no extra/ignored files, tracked file and symlink contents/modes matching
-  the unfiltered HEAD tree, no Git replacement refs). The remote PR is resolved with
+  (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata including the index or
+  object storage with the original worktree, complete and intact local Git objects verified
+  offline without partial/promisor clones, no extra/ignored files, tracked file and symlink
+  contents/modes matching the unfiltered HEAD tree, no Git replacement refs). The remote PR is
+  resolved with
   `gh pr view`; Gira dry-run manifest fields must match
   before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
   a trusted recorder posts the receipt separately via `gira run receipt`.
@@ -260,10 +264,71 @@ while stack:
         if stat.S_ISDIR(mode):
             stack.append(entry.path)
             continue
+        if entry.name.endswith(".promisor"):
+            fail(3, "promisor pack marker in object store")
         if not stat.S_ISREG(mode):
             fail(1, "unexpected object store entry type")
         if st.st_nlink > 1:
             fail(2, "hardlinked object file in object store")
+sys.exit(0)
+PY
+}
+
+# Fail closed unless all physical clone metadata (excluding the separately inspected object store)
+# is owned by this clone: no symlinked paths, hardlinked files such as a shared index, or other
+# unsupported entries. Returns 2 for linked metadata, 1 for inspection errors, and prints a detail.
+inspect_git_metadata() {
+  local git_dir="$1"
+  python3 - "$git_dir" <<'PY'
+import os, stat, sys
+
+root = sys.argv[1]
+
+
+def fail(code, detail):
+    print(detail, end="")
+    sys.exit(code)
+
+
+try:
+    root_st = os.lstat(root)
+except OSError:
+    fail(1, "could not inspect Git metadata directory")
+except ValueError:
+    fail(1, "invalid Git metadata directory path")
+
+if stat.S_ISLNK(root_st.st_mode):
+    fail(2, "Git metadata directory is a symlink")
+if not stat.S_ISDIR(root_st.st_mode):
+    fail(1, "Git metadata path is not a directory")
+
+stack = [(root, "")]
+while stack:
+    current, rel_base = stack.pop()
+    try:
+        with os.scandir(current) as iterator:
+            children = list(iterator)
+    except OSError:
+        fail(1, "could not read Git metadata directory")
+    for entry in children:
+        rel = entry.name if not rel_base else rel_base + "/" + entry.name
+        if current == root and entry.name == "objects":
+            # The object store is inspected separately; do not walk it twice.
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            fail(1, "could not inspect Git metadata entry")
+        mode = st.st_mode
+        if stat.S_ISLNK(mode):
+            fail(2, f"symlinked metadata: {rel}")
+        if stat.S_ISDIR(mode):
+            stack.append((entry.path, rel))
+            continue
+        if not stat.S_ISREG(mode):
+            fail(1, f"unexpected Git metadata entry type: {rel}")
+        if st.st_nlink > 1:
+            fail(2, f"hardlinked metadata: {rel}")
 sys.exit(0)
 PY
 }
@@ -515,6 +580,8 @@ PY
 
 ISOLATED_WORKDIR=""
 validate_isolated_workdir() {
+  # Keep every validation command offline, including Git versions predating GIT_NO_LAZY_FETCH.
+  local -x GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
   local raw="$1"
   local work_real orig_real orig_common work_common
   if ! work_real="$(resolve_physical_dir "$raw")"; then
@@ -616,6 +683,30 @@ validate_isolated_workdir() {
     usage
   fi
 
+  local meta_detail meta_rc
+  set +e
+  meta_detail="$(inspect_git_metadata "$work_real/.git")"
+  meta_rc=$?
+  set -e
+  if [ "$meta_rc" -ne 0 ]; then
+    if [ "$meta_rc" -eq 2 ]; then
+      echo "error: --workdir must not share or link Git metadata with another repository (${meta_detail:-linked_metadata})" >&2
+      usage
+    fi
+    echo "error: could not inspect clone Git metadata (${meta_detail:-inspection_failed})" >&2
+    exit 1
+  fi
+
+  # Check effective keys, including included and worktree configuration. Only exit 1 means no match.
+  if git --no-replace-objects -C "$work_real" config --includes --name-only --get-regexp \
+      '^(extensions\.partialclone(filter)?|remote\..*\.(promisor|partialclonefilter))$' >/dev/null 2>&1; then
+    echo "error: --workdir must not be a partial or promisor clone" >&2
+    usage
+  elif [ "$?" -ne 1 ]; then
+    echo "error: could not inspect clone partial clone metadata" >&2
+    exit 1
+  fi
+
   local replace_refs replace_rc
   set +e
   replace_refs="$(git -C "$work_real" for-each-ref --format='%(refname)' refs/replace 2>/dev/null)"
@@ -693,11 +784,20 @@ validate_isolated_workdir() {
   obj_rc=$?
   set -e
   if [ "$obj_rc" -ne 0 ]; then
+    if [ "$obj_rc" -eq 3 ]; then
+      echo "error: --workdir must not be a partial or promisor clone (${obj_detail:-promisor_marker})" >&2
+      usage
+    fi
     if [ "$obj_rc" -eq 2 ]; then
       echo "error: --workdir must not share object storage with another repository (${obj_detail:-shared_object_storage})" >&2
       usage
     fi
     echo "error: could not inspect clone object store (${obj_detail:-inspection_failed})" >&2
+    exit 1
+  fi
+
+  if ! git --no-replace-objects -C "$work_real" fsck --full --no-progress >/dev/null 2>&1; then
+    echo "error: could not inspect clone object integrity (git fsck --full failed)" >&2
     exit 1
   fi
 
