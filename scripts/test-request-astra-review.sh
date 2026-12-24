@@ -474,28 +474,28 @@ expect_exit_and_no_send "request clone with object alternates rejected" 2 "$SCRI
 
 # A failing cleanliness inspection must fail closed, never look like a clean clone.
 REAL_GIT="$(command -v git)"
-BAD_STATUS_BIN="$TMP_DIR/bad-status-bin"
-mkdir -p "$BAD_STATUS_BIN"
-cat <<EOF > "$BAD_STATUS_BIN/git"
+BAD_TREE_BIN="$TMP_DIR/bad-ls-tree-bin"
+mkdir -p "$BAD_TREE_BIN"
+cat <<EOF > "$BAD_TREE_BIN/git"
 #!/usr/bin/env bash
 for arg in "\$@"; do
-  if [ "\$arg" = "status" ]; then
-    echo "mock git status failure" >&2
+  if [ "\$arg" = "ls-tree" ]; then
+    echo "mock git ls-tree failure" >&2
     exit 42
   fi
 done
 exec "$REAL_GIT" "\$@"
 EOF
-chmod +x "$BAD_STATUS_BIN/git"
+chmod +x "$BAD_TREE_BIN/git"
 reset_spy
-run_capture env PATH="$BAD_STATUS_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+run_capture env PATH="$BAD_TREE_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] \
   && printf '%s' "$LAST_ERR" | grep -q "could not inspect clone cleanliness"; then
-  record_pass "request git status error fails closed before gira"
+  record_pass "request git ls-tree error fails closed before gira"
 else
-  record_fail "request git status error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+  record_fail "request git ls-tree error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
 fi
-check_no_verdict_words "request git status error combined stdout+stderr" "$LAST_BOTH"
+check_no_verdict_words "request git ls-tree error combined stdout+stderr" "$LAST_BOTH"
 
 # Regression F2: assume-unchanged/skip-worktree index flags conceal tracked edits.
 ISO_AGENTS_BACKUP="$TMP_DIR/iso-AGENTS.md.orig"
@@ -653,6 +653,155 @@ else
   record_fail "fixture nested ignored directory setup plain=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all)] ignored=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all --ignored=matching)]"
 fi
 expect_workdir_rejected "request clone nested ignored directory rejected" 2 "must be a clean clone" "$IGNORED_DIR_CLONE"
+
+# Review regression: a clone-local clean filter can conceal same-size tracked edits from
+# git status and index flags. Validation must compare raw file content/modes against the
+# unfiltered HEAD tree and must never invoke the clone-specific filter helper.
+FILTER_SAME_SIZE_CLONE="$TMP_DIR/filter-same-size-clone"
+git clone -q --no-local "$ROOT_DIR" "$FILTER_SAME_SIZE_CLONE"
+FILTER_CANONICAL_AGENTS="$TMP_DIR/filter-same-size-canonical-AGENTS.md"
+cp "$FILTER_SAME_SIZE_CLONE/AGENTS.md" "$FILTER_CANONICAL_AGENTS"
+python3 - "$FILTER_SAME_SIZE_CLONE/AGENTS.md" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, "rb") as f:
+    data = f.read()
+probe = b"OFFLINE FILTER PROBE"
+if len(data) < len(probe):
+    sys.exit(1)
+with open(path, "wb") as f:
+    f.write(probe + data[len(probe):])
+PY
+git -C "$FILTER_SAME_SIZE_CLONE" config filter.mask.clean "cat '$FILTER_CANONICAL_AGENTS'"
+printf '%s\n' 'AGENTS.md filter=mask' > "$FILTER_SAME_SIZE_CLONE/.git/info/attributes"
+FILTER_HEAD_BLOB="$(git -C "$FILTER_SAME_SIZE_CLONE" rev-parse HEAD:AGENTS.md)"
+FILTER_RAW_BLOB="$(git -C "$FILTER_SAME_SIZE_CLONE" hash-object --no-filters AGENTS.md)"
+FILTER_FILTERED_BLOB="$(git -C "$FILTER_SAME_SIZE_CLONE" hash-object AGENTS.md)"
+if [ -z "$(git -C "$FILTER_SAME_SIZE_CLONE" status --porcelain --untracked-files=all)" ] \
+  && [ "$(git -C "$FILTER_SAME_SIZE_CLONE" ls-files -v AGENTS.md)" = "H AGENTS.md" ] \
+  && [ "$FILTER_RAW_BLOB" != "$FILTER_HEAD_BLOB" ] \
+  && [ "$FILTER_FILTERED_BLOB" = "$FILTER_HEAD_BLOB" ] \
+  && [ "$(wc -c < "$FILTER_SAME_SIZE_CLONE/AGENTS.md" | tr -d ' ')" = "$(wc -c < "$FILTER_CANONICAL_AGENTS" | tr -d ' ')" ]; then
+  record_pass "fixture same-size clean filter conceals modified tracked file with clean status"
+else
+  record_fail "fixture same-size clean filter setup status=[$(git -C "$FILTER_SAME_SIZE_CLONE" status --porcelain --untracked-files=all)] tag=[$(git -C "$FILTER_SAME_SIZE_CLONE" ls-files -v AGENTS.md)] raw=$FILTER_RAW_BLOB head=$FILTER_HEAD_BLOB filtered=$FILTER_FILTERED_BLOB"
+fi
+FILTER_MARKER_NEG="$TMP_DIR/filter-same-size-invoked.marker"
+FILTER_HELPER="$TMP_DIR/filter-mask-helper.sh"
+cat > "$FILTER_HELPER" <<EOF
+#!/usr/bin/env bash
+printf 'invoked\n' >> "$FILTER_MARKER_NEG"
+cat "$FILTER_CANONICAL_AGENTS"
+EOF
+chmod +x "$FILTER_HELPER"
+git -C "$FILTER_SAME_SIZE_CLONE" config filter.mask.clean "$FILTER_HELPER"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$FILTER_SAME_SIZE_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$REQ_GH_LOG" ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && [ ! -e "$FILTER_MARKER_NEG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "must be a clean clone" \
+  && printf '%s' "$LAST_ERR" | grep -qF "tracked file differs from HEAD: AGENTS.md"; then
+  record_pass "request clone same-size clean filter concealed edit rejected without launch or filter invocation"
+else
+  record_fail "request clone same-size clean filter concealed edit rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) marker=$([ -e "$FILTER_MARKER_NEG" ] && echo present || echo absent) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clone same-size clean filter concealed edit combined stdout+stderr" "$LAST_BOTH"
+
+# Positive control: a clean clone carrying a clone-local filter configuration is accepted,
+# and validation does not invoke its filter helper.
+FILTER_CLEAN_CLONE="$TMP_DIR/filter-clean-clone"
+git clone -q --no-local "$ROOT_DIR" "$FILTER_CLEAN_CLONE"
+FILTER_MARKER_POS="$TMP_DIR/filter-clean-invoked.marker"
+FILTER_HELPER_POS="$TMP_DIR/filter-clean-helper.sh"
+cat > "$FILTER_HELPER_POS" <<EOF
+#!/usr/bin/env bash
+printf 'invoked\n' >> "$FILTER_MARKER_POS"
+cat "$FILTER_CANONICAL_AGENTS"
+EOF
+chmod +x "$FILTER_HELPER_POS"
+git -C "$FILTER_CLEAN_CLONE" config filter.mask.clean "$FILTER_HELPER_POS"
+printf '%s\n' 'AGENTS.md filter=mask' > "$FILTER_CLEAN_CLONE/.git/info/attributes"
+FILTER_CLEAN_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1], strict=True), end="")' "$FILTER_CLEAN_CLONE")"
+FILTER_CLEAN_WORKDIR_JSON="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]), end="")' "$FILTER_CLEAN_REAL")"
+FILTER_CLEAN_DRYRUN="$TMP_DIR/dry-workdir-filter-clean.json"
+make_manifest_variant "$FILTER_CLEAN_DRYRUN" work_dir "$FILTER_CLEAN_WORKDIR_JSON"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GIRA_DRYRUN_JSON="$FILTER_CLEAN_DRYRUN" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$FILTER_CLEAN_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] && [ -s "$REQ_GH_LOG" ] \
+  && [ ! -e "$FILTER_MARKER_POS" ] \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request clean clone with clone-local filter accepted without invoking filter helper"
+else
+  record_fail "request clean clone with clone-local filter rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) marker=$([ -e "$FILTER_MARKER_POS" ] && echo present || echo absent) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clean clone with clone-local filter combined stdout+stderr" "$LAST_BOTH"
+
+# Relevant cleanliness failures: unreadable tracked file, executable mode mismatch, symlink
+# content mismatch, unsupported tracked entry, and unsupported worktree entry all fail closed.
+UNREADABLE_FILE_CLONE="$TMP_DIR/unreadable-tracked-file-clone"
+git clone -q --no-local "$ROOT_DIR" "$UNREADABLE_FILE_CLONE"
+UNREADABLE_FILE_MODE="$(stat -c '%a' "$UNREADABLE_FILE_CLONE/AGENTS.md")"
+chmod 000 "$UNREADABLE_FILE_CLONE/AGENTS.md"
+if [ "$(id -u)" -eq 0 ]; then
+  record_skip "request clone unreadable tracked file fails closed (running as root)"
+else
+  expect_workdir_rejected "request clone unreadable tracked file fails closed" 1 "could not read tracked file: AGENTS.md" "$UNREADABLE_FILE_CLONE"
+fi
+chmod "$UNREADABLE_FILE_MODE" "$UNREADABLE_FILE_CLONE/AGENTS.md"
+
+MODE_MISMATCH_CLONE="$TMP_DIR/mode-mismatch-clone"
+git clone -q --no-local "$ROOT_DIR" "$MODE_MISMATCH_CLONE"
+chmod 755 "$MODE_MISMATCH_CLONE/AGENTS.md"
+expect_workdir_rejected "request clone tracked file mode mismatch rejected" 2 "tracked file mode differs from HEAD: AGENTS.md" "$MODE_MISMATCH_CLONE"
+
+SYMLINK_MISMATCH_CLONE="$TMP_DIR/symlink-mismatch-clone"
+git clone -q --no-local "$ROOT_DIR" "$SYMLINK_MISMATCH_CLONE"
+ln -s AGENTS.md "$SYMLINK_MISMATCH_CLONE/link-probe"
+git -C "$SYMLINK_MISMATCH_CLONE" add link-probe
+git -C "$SYMLINK_MISMATCH_CLONE" -c user.name=probe -c user.email=probe@example.test commit -q -m "add symlink probe"
+ln -sfn README.md "$SYMLINK_MISMATCH_CLONE/link-probe"
+if [ -L "$SYMLINK_MISMATCH_CLONE/link-probe" ] \
+  && [ "$(git -C "$SYMLINK_MISMATCH_CLONE" ls-tree HEAD link-probe | awk '{print $1}')" = "120000" ]; then
+  record_pass "fixture tracked symlink content mismatch prepared"
+else
+  record_fail "fixture tracked symlink content mismatch setup tree=[$(git -C "$SYMLINK_MISMATCH_CLONE" ls-tree HEAD link-probe)]"
+fi
+expect_workdir_rejected "request clone tracked symlink content mismatch rejected" 2 "tracked symlink differs from HEAD: link-probe" "$SYMLINK_MISMATCH_CLONE"
+
+GITLINK_CLONE="$TMP_DIR/unsupported-tracked-entry-clone"
+git clone -q --no-local "$ROOT_DIR" "$GITLINK_CLONE"
+GITLINK_PARENT="$(git -C "$GITLINK_CLONE" rev-parse "${REQ_HEAD}~1")"
+git -C "$GITLINK_CLONE" update-index --add --cacheinfo "160000,${GITLINK_PARENT},gitlink-probe"
+GITLINK_TREE="$(git -C "$GITLINK_CLONE" write-tree)"
+GITLINK_COMMIT="$(printf 'gitlink probe\n' | git -C "$GITLINK_CLONE" -c user.name=probe -c user.email=probe@example.test commit-tree "$GITLINK_TREE" -p "$REQ_HEAD")"
+git -C "$GITLINK_CLONE" reset -q --soft "$GITLINK_COMMIT"
+if git -C "$GITLINK_CLONE" ls-tree HEAD | grep -q $'^160000 commit .*\tgitlink-probe$'; then
+  record_pass "fixture HEAD tree contains unsupported gitlink entry"
+else
+  record_fail "fixture HEAD tree unsupported gitlink setup tree=[$(git -C "$GITLINK_CLONE" ls-tree HEAD gitlink-probe)]"
+fi
+expect_workdir_rejected "request clone unsupported tracked gitlink rejected" 2 "unsupported tracked entry: gitlink-probe" "$GITLINK_CLONE"
+
+UNSUPPORTED_ENTRY_CLONE="$TMP_DIR/unsupported-worktree-entry-clone"
+git clone -q --no-local "$ROOT_DIR" "$UNSUPPORTED_ENTRY_CLONE"
+mkfifo "$UNSUPPORTED_ENTRY_CLONE/unsupported-fifo"
+expect_workdir_rejected "request clone unsupported worktree entry rejected" 2 "unsupported worktree entry: unsupported-fifo" "$UNSUPPORTED_ENTRY_CLONE"
+
+# Preserve the staged-change guarantee: a clone whose raw working tree matches HEAD but whose
+# index carries a staged change must still be rejected.
+STAGED_INDEX_CLONE="$TMP_DIR/staged-index-clone"
+git clone -q --no-local "$ROOT_DIR" "$STAGED_INDEX_CLONE"
+STAGED_AGENTS_SAVE="$TMP_DIR/staged-AGENTS.md.orig"
+cp "$STAGED_INDEX_CLONE/AGENTS.md" "$STAGED_AGENTS_SAVE"
+printf '\n# staged-only index edit probe\n' >> "$STAGED_INDEX_CLONE/AGENTS.md"
+git -C "$STAGED_INDEX_CLONE" add AGENTS.md
+cp "$STAGED_AGENTS_SAVE" "$STAGED_INDEX_CLONE/AGENTS.md"
+if [ "$(git -C "$STAGED_INDEX_CLONE" status --porcelain --untracked-files=all)" = "MM AGENTS.md" ]; then
+  record_pass "fixture staged-only index change hides raw worktree match from HEAD"
+else
+  record_fail "fixture staged-only index change setup status=[$(git -C "$STAGED_INDEX_CLONE" status --porcelain --untracked-files=all)]"
+fi
+expect_workdir_rejected "request clone staged-only index change rejected" 2 "index differs from HEAD: AGENTS.md" "$STAGED_INDEX_CLONE"
 
 # Review regression: replacement refs, loose or packed, must be rejected before gh/gira
 # or launch, and inherited Git environment must not mask the replacement-ref check.

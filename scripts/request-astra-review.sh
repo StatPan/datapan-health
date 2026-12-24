@@ -20,7 +20,8 @@ done
 #       Requires an explicit --ticket (never inferred from the PR number) and a clean, independent,
 #       non-shallow full clone root --workdir outside the original worktree, with its own physical
 #       .git directory and object store (no symlinked/hardlinked objects), no borrowed object
-#       alternates, no ignored untracked files, no Git replacement refs, and no inherited Git
+#       alternates, no extra/untracked/ignored files, tracked regular file and symlink contents
+#       and modes matching the unfiltered HEAD tree, no Git replacement refs, and no inherited Git
 #       environment overrides. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
@@ -102,7 +103,8 @@ Usage:
 
   request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
   (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata or object storage with
-  the original worktree, no ignored files or Git replacement refs). The remote PR is resolved with
+  the original worktree, no extra/ignored files, tracked file and symlink contents/modes matching
+  the unfiltered HEAD tree, no Git replacement refs). The remote PR is resolved with
   `gh pr view`; Gira dry-run manifest fields must match
   before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
   a trusted recorder posts the receipt separately via `gira run receipt`.
@@ -266,6 +268,251 @@ sys.exit(0)
 PY
 }
 
+# Fail closed unless every actual working-tree entry matches the unfiltered HEAD tree.
+# Raw file/symlink bytes and modes are verified directly without git status, index content
+# trust, or clone-local filters, and all extra files (including ignored ones) are rejected.
+# The index is separately required to match HEAD only to preserve staged-change rejection.
+# Returns 2 for a dirty/unsupported worktree, 1 for any inspection error, and prints a
+# stable single-line detail.
+inspect_clean_worktree() {
+  local workdir="$1"
+  python3 - "$workdir" <<'PY'
+import hashlib, os, stat, subprocess, sys
+
+root = os.fsencode(sys.argv[1])
+
+
+def fail(code, detail):
+    print(detail, end="")
+    sys.exit(code)
+
+
+def display(path):
+    text = path.decode("utf-8", "backslashreplace")
+    return (
+        text.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
+try:
+    proc = subprocess.run(
+        [
+            "git",
+            "--no-replace-objects",
+            "-C",
+            os.fsdecode(root),
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            "HEAD",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+except OSError:
+    fail(1, "could not inspect HEAD tree")
+if proc.returncode != 0:
+    fail(1, "could not inspect HEAD tree")
+
+entries = {}
+digest_alg = None
+raw_tree = proc.stdout
+try:
+    records = raw_tree[:-1].split(b"\0") if raw_tree.endswith(b"\0") else None
+except Exception:
+    records = None
+if not raw_tree:
+    records = []
+if records is None:
+    fail(1, "invalid HEAD tree output")
+for record in records:
+    meta, sep, path = record.partition(b"\t")
+    parts = meta.split(b" ")
+    if not sep or not path or len(parts) != 3:
+        fail(1, "invalid HEAD tree entry")
+    mode, obj_type, oid = parts
+    if mode == b"160000" or obj_type == b"commit":
+        fail(2, f"unsupported tracked entry: {display(path)}")
+    if mode not in (b"100644", b"100755", b"120000") or obj_type != b"blob":
+        fail(1, f"invalid HEAD tree entry: {display(path)}")
+    components = path.split(b"/")
+    if path.startswith(b"/") or any(c in (b"", b".", b"..") for c in components):
+        fail(1, f"invalid HEAD tree path: {display(path)}")
+    if len(oid) not in (40, 64) or any(ch not in b"0123456789abcdef" for ch in oid):
+        fail(1, f"invalid HEAD tree object id: {display(path)}")
+    alg = "sha1" if len(oid) == 40 else "sha256"
+    if digest_alg is None:
+        digest_alg = alg
+    elif digest_alg != alg:
+        fail(1, "inconsistent HEAD tree object ids")
+    if path in entries:
+        fail(1, f"duplicate HEAD tree path: {display(path)}")
+    entries[path] = (mode, oid)
+
+try:
+    root_st = os.lstat(root)
+except OSError:
+    fail(1, "could not inspect worktree root")
+if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+    fail(1, "worktree root is not a directory")
+
+
+def blob_digest(file_path, rel, expected_exec):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(file_path, flags)
+    except OSError:
+        fail(1, f"could not read tracked file: {display(rel)}")
+    try:
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            fail(1, f"could not inspect tracked file: {display(rel)}")
+        if not stat.S_ISREG(st.st_mode):
+            fail(2, f"tracked entry type differs from HEAD: {display(rel)}")
+        if bool(st.st_mode & stat.S_IXUSR) != expected_exec:
+            fail(2, f"tracked file mode differs from HEAD: {display(rel)}")
+        hasher = hashlib.new(digest_alg)
+        hasher.update(b"blob %d\0" % st.st_size)
+        total = 0
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                fail(1, f"could not read tracked file: {display(rel)}")
+            if not chunk:
+                break
+            total += len(chunk)
+            hasher.update(chunk)
+        if total != st.st_size:
+            fail(1, f"tracked file changed during inspection: {display(rel)}")
+        return hasher.hexdigest().encode("ascii")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def symlink_digest(file_path, rel):
+    try:
+        target = os.readlink(file_path)
+    except OSError:
+        fail(1, f"could not read tracked symlink: {display(rel)}")
+    hasher = hashlib.new(digest_alg)
+    hasher.update(b"blob %d\0" % len(target))
+    hasher.update(target)
+    return hasher.hexdigest().encode("ascii")
+
+
+seen = set()
+stack = [(root, b"")]
+while stack:
+    current, rel_base = stack.pop()
+    try:
+        with os.scandir(current) as iterator:
+            children = list(iterator)
+    except OSError:
+        label = display(rel_base) if rel_base else "."
+        fail(1, f"could not read worktree directory: {label}")
+    for entry in children:
+        name = entry.name
+        if current == root and name == b".git":
+            continue
+        rel = name if not rel_base else rel_base + b"/" + name
+        full = entry.path
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            fail(1, f"could not inspect worktree entry: {display(rel)}")
+        mode = st.st_mode
+        if stat.S_ISDIR(mode):
+            if rel in entries:
+                fail(2, f"tracked entry type differs from HEAD: {display(rel)}")
+            stack.append((full, rel))
+            continue
+        expected = entries.get(rel)
+        if expected is None:
+            if stat.S_ISLNK(mode) or stat.S_ISREG(mode):
+                fail(2, f"extra file in worktree: {display(rel)}")
+            fail(2, f"unsupported worktree entry: {display(rel)}")
+        expected_mode, expected_oid = expected
+        if stat.S_ISLNK(mode):
+            if expected_mode != b"120000":
+                fail(2, f"tracked entry type differs from HEAD: {display(rel)}")
+            actual_oid = symlink_digest(full, rel)
+        elif stat.S_ISREG(mode):
+            if expected_mode not in (b"100644", b"100755"):
+                fail(2, f"tracked entry type differs from HEAD: {display(rel)}")
+            actual_oid = blob_digest(full, rel, expected_mode == b"100755")
+        else:
+            fail(2, f"unsupported worktree entry: {display(rel)}")
+        if actual_oid != expected_oid:
+            kind = "symlink" if stat.S_ISLNK(mode) else "file"
+            fail(2, f"tracked {kind} differs from HEAD: {display(rel)}")
+        seen.add(rel)
+
+if len(seen) != len(entries):
+    missing = sorted(entries.keys() - seen)
+    fail(2, f"tracked file missing: {display(missing[0])}")
+
+# Preserve the staged-change guarantee without git status or filter invocation: the index
+# must contain exactly the HEAD tree entries, with no staged additions/deletions/changes.
+try:
+    idx_proc = subprocess.run(
+        [
+            "git",
+            "--no-replace-objects",
+            "-C",
+            os.fsdecode(root),
+            "ls-files",
+            "-s",
+            "-z",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+except OSError:
+    fail(1, "could not inspect clone index")
+if idx_proc.returncode != 0:
+    fail(1, "could not inspect clone index")
+raw_index = idx_proc.stdout
+try:
+    index_records = raw_index[:-1].split(b"\0") if raw_index.endswith(b"\0") else None
+except Exception:
+    index_records = None
+if not raw_index:
+    index_records = []
+if index_records is None:
+    fail(1, "invalid clone index output")
+index_entries = {}
+for record in index_records:
+    meta, sep, path = record.partition(b"\t")
+    parts = meta.split(b" ")
+    if not sep or not path or len(parts) != 3:
+        fail(1, "invalid clone index entry")
+    mode, oid, stage = parts
+    if stage != b"0" or mode not in (b"100644", b"100755", b"120000"):
+        fail(2, f"index differs from HEAD: {display(path)}")
+    if path in index_entries:
+        fail(1, f"duplicate clone index path: {display(path)}")
+    index_entries[path] = (mode, oid)
+for path, expected in entries.items():
+    if index_entries.get(path) != expected:
+        fail(2, f"index differs from HEAD: {display(path)}")
+for path in index_entries:
+    if path not in entries:
+        fail(2, f"index differs from HEAD: {display(path)}")
+sys.exit(0)
+PY
+}
+
 ISOLATED_WORKDIR=""
 validate_isolated_workdir() {
   local raw="$1"
@@ -369,20 +616,6 @@ validate_isolated_workdir() {
     usage
   fi
 
-  local status_out status_rc
-  set +e
-  status_out="$(git -C "$work_real" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"
-  status_rc=$?
-  set -e
-  if [ "$status_rc" -ne 0 ]; then
-    echo "error: could not inspect clone cleanliness (git status failed)" >&2
-    exit 1
-  fi
-  if [ -n "$status_out" ]; then
-    echo "error: --workdir must be a clean clone (no modified, staged, untracked, or ignored files)" >&2
-    usage
-  fi
-
   local replace_refs replace_rc
   set +e
   replace_refs="$(git -C "$work_real" for-each-ref --format='%(refname)' refs/replace 2>/dev/null)"
@@ -465,6 +698,20 @@ validate_isolated_workdir() {
       usage
     fi
     echo "error: could not inspect clone object store (${obj_detail:-inspection_failed})" >&2
+    exit 1
+  fi
+
+  local tree_detail tree_rc
+  set +e
+  tree_detail="$(inspect_clean_worktree "$work_real")"
+  tree_rc=$?
+  set -e
+  if [ "$tree_rc" -ne 0 ]; then
+    if [ "$tree_rc" -eq 2 ]; then
+      echo "error: --workdir must be a clean clone (${tree_detail:-dirty_worktree})" >&2
+      usage
+    fi
+    echo "error: could not inspect clone cleanliness (${tree_detail:-inspection_failed})" >&2
     exit 1
   fi
   ISOLATED_WORKDIR="$work_real"
