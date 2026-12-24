@@ -23,7 +23,8 @@ done
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
 #       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
 #       pull_request, head_sha, base_sha, and base_ref against the resolved PR before
-#       `--apply --exec`. The reviewer returns evidence in the local run result only; it does not
+#       `--apply --exec --from-preview FILE`. Never retry without preview binding.
+#       The reviewer returns evidence in the local run result only; it does not
 #       post PR reviews/comments or mutate the repository/remote.
 #       A trusted recorder posts the receipt separately with `gira run receipt` (dry-run then apply).
 #       exit 0 = launched/preview (stdout: single line "REQUEST_SENT ..." or "DRY_RUN ...", never approval)
@@ -296,6 +297,33 @@ validate_isolated_workdir() {
   if [ -n "$status_out" ]; then
     echo "error: --workdir must be a clean clone (no modified, staged, or untracked files)" >&2
     usage
+  fi
+
+  local index_flags index_status entry tag conceal_reason
+  set +e
+  index_flags="$(git -C "$work_real" ls-files -v 2>/dev/null)"
+  index_status=$?
+  set -e
+  if [ "$index_status" -ne 0 ]; then
+    echo "error: could not inspect clone index flags (git ls-files failed)" >&2
+    exit 1
+  fi
+  if [ -n "$index_flags" ]; then
+    while IFS= read -r entry; do
+      if [ -n "$entry" ]; then
+        tag="${entry:0:1}"
+        if [ "$tag" != "H" ]; then
+          case "$tag" in
+            h) conceal_reason="assume-unchanged" ;;
+            S) conceal_reason="skip-worktree" ;;
+            s) conceal_reason="skip-worktree and assume-unchanged" ;;
+            *) conceal_reason="unexpected index tag ${tag}" ;;
+          esac
+          echo "error: --workdir must be a clean clone (index flags conceal tracked state: ${conceal_reason})" >&2
+          usage
+        fi
+      fi
+    done <<< "$index_flags"
   fi
 
   local shallow_val shallow_rc
@@ -673,11 +701,10 @@ if manifest.get("run_id") != request_id:
     print("run_id_mismatch")
     sys.exit(1)
 manifest_work_dir = manifest.get("work_dir")
-if type(manifest_work_dir) is not str or not manifest_work_dir.strip():
+if manifest_work_dir != workdir or not os.path.isabs(workdir):
     print("work_dir_mismatch")
     sys.exit(1)
-manifest_work_dir = manifest_work_dir.strip()
-if not os.path.isabs(manifest_work_dir) or os.path.normpath(manifest_work_dir) != os.path.normpath(workdir):
+if os.path.realpath(manifest_work_dir) != workdir:
     print("work_dir_mismatch")
     sys.exit(1)
 def fold(value):
@@ -715,7 +742,7 @@ PY
     exit 1
   fi
 
-  if "${base_cmd[@]}" --apply --exec --json >/dev/null 2>&1; then
+  if "${base_cmd[@]}" --apply --exec --json --from-preview "$dryrun_tmp" >/dev/null 2>&1; then
     # Strict single-line stdout with zero verdict words.
     printf 'REQUEST_SENT request_id=%s repo=%s pr=%s head=%s\n' "$request_id" "$repo" "$pr_or_branch" "$head_clean"
     exit 0

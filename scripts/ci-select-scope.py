@@ -50,6 +50,7 @@ GOVERNANCE_SCRIPT_EXACT = {
     "scripts/request-astra-review.sh",
     "scripts/test-request-astra-review.sh",
     "scripts/check-stale-base-policy.sh",
+    "scripts/check-stale-base-policy-ci-precondition-test.sh",
 }
 
 GOVERNANCE_SCRIPT_PREFIXES = (

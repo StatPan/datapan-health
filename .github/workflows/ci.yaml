@@ -88,10 +88,12 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          GOBIN="$RUNNER_TEMP/gira-bin" go install github.com/StatPan/gira/cmd/gira@11f2b426d0fb4aeb7a6b9551ddf5beb8eab6692f
+          GOBIN="$RUNNER_TEMP/gira-bin" go install github.com/StatPan/gira/cmd/gira@4e06ad1ef995ec748f50c68e4b8c66309d71f75f
           printf '%s\n' "$RUNNER_TEMP/gira-bin" >> "$GITHUB_PATH"
       - name: Review gate conformance suite
         run: bash scripts/test-request-astra-review.sh
+      - name: Exercise policy input failures offline
+        run: bash scripts/check-stale-base-policy-ci-precondition-test.sh "$RUNNER_TEMP"
       - name: Check stale base review policy drift
         if: github.event_name == 'pull_request'
         env:
@@ -100,6 +102,22 @@ jobs:
         run: |
           set -euo pipefail
           LIVE_BASE_SHA="$(git rev-parse "origin/${BASE_REF}")"
+
+          # Fail closed on unreadable trees or missing mandatory policy blobs
+          # before running the shared canonical OID comparison below.
+          for sha in "$BASE_SHA" "$LIVE_BASE_SHA"; do
+            if ! [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || ! git cat-file tree "${sha}^{tree}" >/dev/null; then
+              echo "error: commit tree unavailable or unreadable: ${sha}" >&2
+              exit 1
+            fi
+            for path in .gira/config.yaml config/independent-review-gate.v1.json; do
+              if ! git cat-file blob "${sha}:${path}" >/dev/null; then
+                echo "error: mandatory policy file absent or unreadable: ${sha}:${path}" >&2
+                exit 1
+              fi
+            done
+          done
+
           bash scripts/check-stale-base-policy.sh --base-sha "$BASE_SHA" --live-base-sha "$LIVE_BASE_SHA"
 
   go-tests:

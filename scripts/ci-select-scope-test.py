@@ -69,7 +69,8 @@ class CISelectScopeTest(unittest.TestCase):
         self.assertFalse(res["run_go_unit"])
 
     def test_review_gate_scripts_classified_as_governance(self) -> None:
-        for path in ("scripts/request-astra-review.sh", "scripts/test-request-astra-review.sh"):
+        for path in ("scripts/request-astra-review.sh", "scripts/test-request-astra-review.sh",
+                     "scripts/check-stale-base-policy.sh", "scripts/check-stale-base-policy-ci-precondition-test.sh"):
             res = MOD.classify([path])
             self.assertFalse(res["run_full"], f"expected scoped CI for {path}")
             self.assertTrue(res["run_governance"])

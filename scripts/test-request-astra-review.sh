@@ -86,7 +86,9 @@ REQ_GH_LOG="$TMP_DIR/request-gh-calls.log"
 REQ_GH_PR_JSON="$TMP_DIR/req-pr.json"
 REQ_GIRA_DRYRUN_JSON="$TMP_DIR/req-dryrun.json"
 DRYRUN_RENDER="$TMP_DIR/render-dryrun.py"
-export SPY_LOG REQ_GH_LOG REQ_GH_PR_JSON REQ_GIRA_DRYRUN_JSON DRYRUN_RENDER
+APPLY_VERIFY="$TMP_DIR/verify-apply-preview.py"
+APPLY_LAUNCH_LOG="$TMP_DIR/apply-launch.log"
+export SPY_LOG REQ_GH_LOG REQ_GH_PR_JSON REQ_GIRA_DRYRUN_JSON DRYRUN_RENDER APPLY_VERIFY APPLY_LAUNCH_LOG
 cat <<'PY' > "$DRYRUN_RENDER"
 import json, sys
 path, *args = sys.argv[1:]
@@ -108,6 +110,87 @@ if isinstance(manifest, dict) and manifest.get("run_id") == "reviewer-run-fixtur
             break
 json.dump(data, sys.stdout)
 PY
+cat <<'PY' > "$APPLY_VERIFY"
+import json, os, sys
+
+def fail(reason):
+    print("apply_preview_" + reason, file=sys.stderr)
+    sys.exit(65)
+
+def fold(value):
+    return value.strip().lower() if isinstance(value, str) else None
+
+args = sys.argv[1:]
+if len(args) < 3 or args[0] != "run" or args[1] != "start":
+    fail("command")
+ticket = args[2]
+flags = set()
+values = {}
+i = 3
+while i < len(args):
+    arg = args[i]
+    if arg in ("--apply", "--exec", "--json"):
+        flags.add(arg)
+        i += 1
+    elif arg in ("--repo", "--role", "--id", "--context", "--workdir", "--from-preview", "--state-root", "--profile", "--executor"):
+        if i + 1 >= len(args):
+            fail("missing_value:" + arg)
+        values[arg] = args[i + 1]
+        i += 2
+    else:
+        fail("unexpected_arg:" + arg)
+if not {"--apply", "--exec", "--json"}.issubset(flags):
+    fail("missing_apply_flags")
+preview_path = values.get("--from-preview")
+if not preview_path or not os.path.isabs(preview_path) or not os.path.isfile(preview_path):
+    fail("missing_from_preview")
+try:
+    with open(preview_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception:
+    fail("invalid_json")
+if not isinstance(data, dict) or data.get("dry_run") is not True:
+    fail("not_dry_run")
+manifest = data.get("manifest")
+if not isinstance(manifest, dict):
+    fail("missing_manifest")
+try:
+    with open(os.environ["REQ_GH_PR_JSON"], "r", encoding="utf-8") as f:
+        pr = json.load(f)
+except Exception:
+    fail("remote_unreadable")
+pr_number = pr.get("number")
+pr_head = pr.get("headRefOid")
+pr_base_sha = pr.get("baseRefOid")
+pr_base_ref = pr.get("baseRefName")
+if type(pr_number) is not int or not isinstance(pr_head, str) or not isinstance(pr_base_sha, str) or not isinstance(pr_base_ref, str):
+    fail("remote_invalid")
+repo = values.get("--repo", "")
+role = values.get("--role", "")
+run_id = values.get("--id", "")
+workdir = values.get("--workdir", "")
+if fold(manifest.get("repo")) != repo.lower():
+    fail("mismatch:repo")
+if type(manifest.get("ticket")) is not int or str(manifest.get("ticket")) != str(ticket):
+    fail("mismatch:ticket")
+if manifest.get("role") != role:
+    fail("mismatch:role")
+if manifest.get("run_id") != run_id:
+    fail("mismatch:run_id")
+if type(manifest.get("pull_request")) is not int or manifest.get("pull_request") != pr_number:
+    fail("mismatch:pull_request")
+if fold(manifest.get("head_sha")) != fold(pr_head):
+    fail("mismatch:head_sha")
+if fold(manifest.get("base_sha")) != fold(pr_base_sha):
+    fail("mismatch:base_sha")
+if manifest.get("base_ref") != pr_base_ref:
+    fail("mismatch:base_ref")
+manifest_workdir = manifest.get("work_dir")
+if not isinstance(manifest_workdir, str) or not os.path.isabs(manifest_workdir) or not os.path.exists(manifest_workdir):
+    fail("mismatch:work_dir")
+if manifest_workdir != workdir or os.path.realpath(manifest_workdir) != os.path.realpath(workdir):
+    fail("mismatch:work_dir")
+PY
 mkdir -p "$SPY_BIN"
 cat <<'EOF' > "$SPY_BIN/gira"
 #!/usr/bin/env bash
@@ -116,6 +199,10 @@ if [[ "$*" == *"--dry-run"* ]]; then
   python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
   exit 0
 fi
+if ! python3 "${APPLY_VERIFY:?}" "$@"; then
+  exit 65
+fi
+printf 'LAUNCHED\n' >> "${APPLY_LAUNCH_LOG:?}"
 exit 0
 EOF
 cat <<'EOF' > "$SPY_BIN/gh"
@@ -192,6 +279,7 @@ PY
 reset_spy() {
   : > "$SPY_LOG"
   : > "$REQ_GH_LOG"
+  : > "$APPLY_LAUNCH_LOG"
 }
 
 spy_count() {
@@ -409,6 +497,93 @@ else
 fi
 check_no_verdict_words "request git status error combined stdout+stderr" "$LAST_BOTH"
 
+# Regression F2: assume-unchanged/skip-worktree index flags conceal tracked edits.
+ISO_AGENTS_BACKUP="$TMP_DIR/iso-AGENTS.md.orig"
+cp "$ISO_DIR/AGENTS.md" "$ISO_AGENTS_BACKUP"
+
+git -C "$ISO_DIR" update-index --assume-unchanged AGENTS.md
+printf '\n# concealed edit probe (assume-unchanged)\n' >> "$ISO_DIR/AGENTS.md"
+if [ -z "$(git -C "$ISO_DIR" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture assume-unchanged hides tracked edit from git status"
+else
+  record_fail "fixture assume-unchanged did not hide tracked edit from git status: $(git -C "$ISO_DIR" status --porcelain --untracked-files=all)"
+fi
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] \
+  && printf '%s' "$LAST_ERR" | grep -q "index flags conceal tracked state: assume-unchanged"; then
+  record_pass "request clone assume-unchanged edit rejected"
+else
+  record_fail "request clone assume-unchanged edit rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clone assume-unchanged edit combined stdout+stderr" "$LAST_BOTH"
+git -C "$ISO_DIR" update-index --no-assume-unchanged AGENTS.md
+cp "$ISO_AGENTS_BACKUP" "$ISO_DIR/AGENTS.md"
+
+if [ -z "$(git -C "$ISO_DIR" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture assume-unchanged cleanup restored clean clone"
+else
+  record_fail "fixture assume-unchanged cleanup left dirty clone: $(git -C "$ISO_DIR" status --porcelain --untracked-files=all)"
+fi
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request clean clone positive control accepted"
+else
+  record_fail "request clean clone positive control rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clean clone positive control combined stdout+stderr" "$LAST_BOTH"
+
+git -C "$ISO_DIR" update-index --skip-worktree AGENTS.md
+printf '\n# concealed edit probe (skip-worktree)\n' >> "$ISO_DIR/AGENTS.md"
+if [ -z "$(git -C "$ISO_DIR" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture skip-worktree hides tracked edit from git status"
+else
+  record_fail "fixture skip-worktree did not hide tracked edit from git status: $(git -C "$ISO_DIR" status --porcelain --untracked-files=all)"
+fi
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] \
+  && printf '%s' "$LAST_ERR" | grep -q "index flags conceal tracked state: skip-worktree"; then
+  record_pass "request clone skip-worktree edit rejected"
+else
+  record_fail "request clone skip-worktree edit rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request clone skip-worktree edit combined stdout+stderr" "$LAST_BOTH"
+git -C "$ISO_DIR" update-index --no-skip-worktree AGENTS.md
+cp "$ISO_AGENTS_BACKUP" "$ISO_DIR/AGENTS.md"
+
+if [ -z "$(git -C "$ISO_DIR" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture skip-worktree cleanup restored clean clone"
+else
+  record_fail "fixture skip-worktree cleanup left dirty clone: $(git -C "$ISO_DIR" status --porcelain --untracked-files=all)"
+fi
+
+# A failing index flag inspection must fail closed, never look like a clean clone.
+BAD_LSFILES_BIN="$TMP_DIR/bad-lsfiles-bin"
+mkdir -p "$BAD_LSFILES_BIN"
+cat <<EOF > "$BAD_LSFILES_BIN/git"
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "ls-files" ]; then
+    echo "mock git ls-files failure" >&2
+    exit 42
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$BAD_LSFILES_BIN/git"
+reset_spy
+run_capture env PATH="$BAD_LSFILES_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] \
+  && printf '%s' "$LAST_ERR" | grep -q "could not inspect clone index flags"; then
+  record_pass "request git ls-files index flag error fails closed before gira"
+else
+  record_fail "request git ls-files index flag error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request git ls-files index flag error combined stdout+stderr" "$LAST_BOTH"
+
 # Every other clone metadata inspection must also fail closed on command error.
 for meta_flag in --show-toplevel --git-common-dir --is-shallow-repository --git-path; do
   META_FAIL_BIN="$TMP_DIR/meta-fail-bin-${meta_flag#--}"
@@ -504,9 +679,10 @@ if [ "$RC1" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "${#REQUEST_CALLS[@]}" -eq 4 ] \
   && [[ "${REQUEST_CALLS[0]}" == *"do NOT post GitHub PR reviews/comments"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"gira run receipt"* ]] \
   && [[ "${REQUEST_CALLS[1]}" == *"run start 190 --repo StatPan/test --role reviewer"* ]] \
-  && [[ "${REQUEST_CALLS[1]}" == *"--apply --exec --json"* ]] \
+  && [[ "${REQUEST_CALLS[1]}" == *"--apply --exec --json --from-preview "* ]] \
   && [[ "${REQUEST_CALLS[2]}" == *"--dry-run --json"* ]] \
-  && [[ "${REQUEST_CALLS[3]}" == *"--apply --exec --json"* ]] \
+  && [[ "${REQUEST_CALLS[3]}" == *"--apply --exec --json --from-preview "* ]] \
+  && [ "$(wc -l < "$APPLY_LAUNCH_LOG" | tr -d ' ')" -eq 2 ] \
   && ! grep -q -- "run start 191" "$SPY_LOG" \
   && grep -q "pr view 191 --repo StatPan/test --json number,headRefOid,baseRefOid,baseRefName,headRefName,state" "$REQ_GH_LOG" \
   && printf '%s' "$OUT1" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$" \
@@ -628,6 +804,46 @@ ln -s "$ISO_DIR" "$ISO_LINK"
 ISO_LINK_JSON="$(printf '"%s"' "$ISO_LINK")"
 expect_manifest_mismatch work_dir_symlink work_dir "$ISO_LINK_JSON" work_dir_mismatch
 
+# Regression F3: a symlink followed by `..` can lexically normalize to the clone
+# while physically resolving elsewhere; only the exact canonical path is valid.
+ISO_PARENT="$(dirname "$ISO_REAL")"
+ISO_BASE="$(basename "$ISO_REAL")"
+TRAVERSAL_ROOT="$TMP_DIR/traversal-root"
+mkdir -p "$TRAVERSAL_ROOT/nested/deeper" "$TRAVERSAL_ROOT/nested/$ISO_BASE"
+TRAVERSAL_LINK="$ISO_PARENT/isolated-parent-link"
+ln -s "$TRAVERSAL_ROOT/nested/deeper" "$TRAVERSAL_LINK"
+TRAVERSAL_WORKDIR="$TRAVERSAL_LINK/../$ISO_BASE"
+TRAVERSAL_JSON="$(printf '"%s"' "$TRAVERSAL_WORKDIR")"
+NORM_TRAVERSAL="$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$TRAVERSAL_WORKDIR")"
+REAL_TRAVERSAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TRAVERSAL_WORKDIR")"
+if [ "$NORM_TRAVERSAL" = "$ISO_REAL" ] && [ "$REAL_TRAVERSAL" != "$ISO_REAL" ]; then
+  record_pass "fixture symlink-plus-dotdot lexically matches but physically differs"
+else
+  record_fail "fixture symlink-plus-dotdot wrong norm=$NORM_TRAVERSAL real=$REAL_TRAVERSAL expected=$ISO_REAL"
+fi
+expect_manifest_mismatch work_dir_symlink_parent_traversal work_dir "$TRAVERSAL_JSON" work_dir_mismatch
+
+SIBLING_DIR="$ISO_PARENT/isolated-sibling"
+mkdir -p "$SIBLING_DIR"
+DOTDOT_WORKDIR="$SIBLING_DIR/../$ISO_BASE"
+DOTDOT_JSON="$(printf '"%s"' "$DOTDOT_WORKDIR")"
+expect_manifest_mismatch work_dir_dotdot_noncanonical work_dir "$DOTDOT_JSON" work_dir_mismatch
+TRAILING_SLASH_JSON="$(printf '"%s/"' "$ISO_REAL")"
+expect_manifest_mismatch work_dir_trailing_slash work_dir "$TRAILING_SLASH_JSON" work_dir_mismatch
+expect_manifest_mismatch work_dir_leading_space work_dir "\" $ISO_REAL\"" work_dir_mismatch
+expect_manifest_mismatch work_dir_trailing_space work_dir "\"$ISO_REAL \"" work_dir_mismatch
+
+# Positive control: the exact physical canonical clone path remains accepted.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request manifest exact canonical work_dir positive control accepted"
+else
+  record_fail "request manifest exact canonical work_dir positive control rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request manifest exact canonical work_dir positive control combined stdout+stderr" "$LAST_BOTH"
+
 BAD_DRYRUN_JSON="$TMP_DIR/dry-bad.json"
 printf '{not-json' > "$BAD_DRYRUN_JSON"
 reset_spy
@@ -672,6 +888,9 @@ if [[ "\$*" == *"--dry-run"* ]]; then
   python3 "\${DRYRUN_RENDER:?}" "\${REQ_GIRA_DRYRUN_JSON:?}" "\$@"
   exit 0
 fi
+if ! python3 "\${APPLY_VERIFY:?}" "\$@"; then
+  exit 65
+fi
 echo "확인됨 확인 안 됨 관측 불가"
 echo "mock apply failure 확인됨 확인 안 됨 관측 불가" >&2
 exit 43
@@ -682,12 +901,95 @@ reset_spy
 run_capture env PATH="$APPLY_FAIL_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_ERR" | grep -q "internal_code=43" \
   && [ "$(wc -l < "$APPLY_FAIL_LOG" | tr -d ' ')" -eq 2 ] \
-  && grep -q -- "--dry-run --json" "$APPLY_FAIL_LOG" && grep -q -- "--apply --exec --json" "$APPLY_FAIL_LOG"; then
+  && grep -q -- "--dry-run --json" "$APPLY_FAIL_LOG" \
+  && grep -q -- "--apply --exec --json --from-preview " "$APPLY_FAIL_LOG"; then
   record_pass "request apply gira failure after validated dry-run returns 1 internal_code=43"
 else
   record_fail "request apply gira failure failed rc=$LAST_RC out=$LAST_OUT err=$LAST_ERR calls=$(cat "$APPLY_FAIL_LOG")"
 fi
 check_no_verdict_words "request apply failure combined stdout+stderr" "$LAST_BOTH"
+
+# Regression F1: --from-preview binds apply to the exact validated dry-run JSON.
+MUTATE_APPLY_BIN="$TMP_DIR/mutate-apply-bin"
+mkdir -p "$MUTATE_APPLY_BIN"
+cat <<'EOF' > "$MUTATE_APPLY_BIN/gira"
+#!/usr/bin/env bash
+echo "$*" >> "${MUTATE_LOG:?}"
+if [[ "$*" == *"--dry-run"* ]]; then
+  python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
+  cp "${MUTATE_PR_JSON:?}" "${REQ_GH_PR_JSON:?}"
+  exit 0
+fi
+python3 "${APPLY_VERIFY:?}" "$@"
+EOF
+chmod +x "$MUTATE_APPLY_BIN/gira"
+
+expect_preview_apply_mismatch() {
+  local name="$1"
+  local pr_variant="$2"
+  local state_file="$TMP_DIR/f1-state-${name}.json"
+  local mutate_log="$TMP_DIR/f1-mutate-${name}.log"
+  cp "$REQ_GH_PR_JSON" "$state_file"
+  : > "$mutate_log"
+  reset_spy
+  run_capture env PATH="$MUTATE_APPLY_BIN:$SPY_BIN:$PATH" \
+    REQ_GH_PR_JSON="$state_file" MUTATE_PR_JSON="$pr_variant" MUTATE_LOG="$mutate_log" \
+    "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  if [ "$LAST_RC" -eq 1 ] && [ "$(wc -l < "$mutate_log" | tr -d ' ')" -eq 2 ] \
+    && grep -q -- "--dry-run --json" "$mutate_log" \
+    && grep -q -- "--apply --exec --json --from-preview " "$mutate_log" \
+    && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+    && printf '%s' "$LAST_ERR" | grep -q "internal_code=65"; then
+    record_pass "request apply from-preview rejects changed PR ${name} before launch"
+  else
+    record_fail "request apply from-preview changed ${name} rc=$LAST_RC launch=$(wc -c < "$APPLY_LAUNCH_LOG") out=$LAST_OUT err=$LAST_ERR log=$(cat "$mutate_log")"
+  fi
+  check_no_verdict_words "request apply from-preview changed ${name} combined stdout+stderr" "$LAST_BOTH"
+}
+
+F1_HEAD_ALT="$TMP_DIR/f1-pr-head.json"
+make_pr_variant "$F1_HEAD_ALT" headRefOid "\"${HEAD_B}\""
+expect_preview_apply_mismatch head_sha "$F1_HEAD_ALT"
+F1_BASE_SHA_ALT="$TMP_DIR/f1-pr-base-sha.json"
+make_pr_variant "$F1_BASE_SHA_ALT" baseRefOid "\"${BASE_B}\""
+expect_preview_apply_mismatch base_sha "$F1_BASE_SHA_ALT"
+F1_BASE_REF_ALT="$TMP_DIR/f1-pr-base-ref.json"
+make_pr_variant "$F1_BASE_REF_ALT" baseRefName '"develop"'
+expect_preview_apply_mismatch base_ref "$F1_BASE_REF_ALT"
+
+UNSUPPORTED_ENGINE_BIN="$TMP_DIR/unsupported-engine-bin"
+UNSUPPORTED_LOG="$TMP_DIR/unsupported-engine-calls.log"
+mkdir -p "$UNSUPPORTED_ENGINE_BIN"
+cat <<'EOF' > "$UNSUPPORTED_ENGINE_BIN/gira"
+#!/usr/bin/env bash
+echo "$*" >> "${UNSUPPORTED_LOG:?}"
+if [[ "$*" == *"--dry-run"* ]]; then
+  python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
+  exit 0
+fi
+if [[ "$*" == *"--from-preview"* ]]; then
+  echo "unsupported flag: --from-preview" >&2
+  exit 2
+fi
+echo "old engine invoked without --from-preview fallback" >&2
+exit 64
+EOF
+chmod +x "$UNSUPPORTED_ENGINE_BIN/gira"
+: > "$UNSUPPORTED_LOG"
+reset_spy
+run_capture env PATH="$UNSUPPORTED_ENGINE_BIN:$SPY_BIN:$PATH" UNSUPPORTED_LOG="$UNSUPPORTED_LOG" \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(wc -l < "$UNSUPPORTED_LOG" | tr -d ' ')" -eq 2 ] \
+  && grep -q -- "--dry-run --json" "$UNSUPPORTED_LOG" \
+  && grep -q -- "--apply --exec --json --from-preview " "$UNSUPPORTED_LOG" \
+  && [ "$(grep -c -- "--apply" "$UNSUPPORTED_LOG")" -eq 1 ] \
+  && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -q "internal_code=2"; then
+  record_pass "request apply unsupported --from-preview engine fails closed with no fallback launch"
+else
+  record_fail "request apply unsupported engine rc=$LAST_RC launch=$(wc -c < "$APPLY_LAUNCH_LOG") out=$LAST_OUT err=$LAST_ERR log=$(cat "$UNSUPPORTED_LOG")"
+fi
+check_no_verdict_words "request apply unsupported engine combined stdout+stderr" "$LAST_BOTH"
 
 # =====================================================================
 # 4. status subcommand state separation (completed != approval)
