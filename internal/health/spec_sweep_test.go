@@ -283,7 +283,7 @@ func TestEvaluateSpecSweepGate(t *testing.T) {
 		FailedSources:   []string{},
 		CanarySummary:   SpecSweepCanarySummary{Total: 10, Operational: 10, Escalated: 0},
 		ReprobeSummary:  SpecSweepReprobeSummary{URLDefect: 0, ProbeBlocked: 0},
-		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, FetchComplete: true},
+		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, Operational: 100, FetchComplete: true},
 		InputCompleteness: &SpecSweepInputCompleteness{
 			Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
 			LivenessGeneratedAtFirst: "2026-12-23T09:00:00Z", LivenessGeneratedAtLast: "2026-12-23T09:00:00Z", LivenessGeneratedAtConsistent: true,
@@ -332,7 +332,7 @@ func TestEvaluateSpecSweepGate(t *testing.T) {
 		}},
 		FailedSources:   []string{},
 		ReprobeSummary:  SpecSweepReprobeSummary{Attempted: 1, URLDefect: 2, ProbeBlocked: 1},
-		LivenessSummary: SpecSweepLivenessSummary{Joined: 10, Expected: 100, Unjoined: 90, FetchComplete: true},
+		LivenessSummary: SpecSweepLivenessSummary{Joined: 10, Expected: 100, Unjoined: 90, Operational: 10, FetchComplete: true},
 		InputCompleteness: &SpecSweepInputCompleteness{
 			Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
 			LivenessGeneratedAtFirst: "2026-12-23T09:00:00Z", LivenessGeneratedAtLast: "2026-12-23T09:00:00Z", LivenessGeneratedAtConsistent: true,
@@ -384,7 +384,7 @@ func consistentGateDoc() SpecSweepDocument {
 		FailedSources:   []string{},
 		CanarySummary:   SpecSweepCanarySummary{Total: 10, Operational: 10, Escalated: 0},
 		ReprobeSummary:  SpecSweepReprobeSummary{URLDefect: 0, ProbeBlocked: 0},
-		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, FetchComplete: true},
+		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, Operational: 100, FetchComplete: true},
 		InputCompleteness: &SpecSweepInputCompleteness{
 			Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
 			LivenessGeneratedAtFirst: "2026-12-23T09:00:00Z", LivenessGeneratedAtLast: "2026-12-23T09:00:00Z", LivenessGeneratedAtConsistent: true,
@@ -422,7 +422,7 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 		Source: "data_go_kr", Total: 12490, Judged: 11865, Healthy: 11865,
 		MissingValue: 625, JudgedPct: 95, Failed: false,
 	}}
-	unrounded.LivenessSummary = SpecSweepLivenessSummary{Joined: 12490, Expected: 12490, Unjoined: 0, FetchComplete: true}
+	unrounded.LivenessSummary = SpecSweepLivenessSummary{Joined: 12490, Expected: 12490, Unjoined: 0, Operational: 12490, FetchComplete: true}
 	res := EvaluateSpecSweepGate(unrounded, policy)
 	checks := strings.Join(res.FailedChecks, ";")
 	if res.Passed || len(res.FailedChecks) != 1 || !strings.Contains(checks, "confirmed_judged_ratio=11865/12490 (94.9960%) < min=95.00%") {
@@ -510,7 +510,7 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	provisionalOnly.FailedSources = []string{}
 	provisionalOnly.CanarySummary = SpecSweepCanarySummary{Total: 1, Operational: 1, Escalated: 0}
 	provisionalOnly.ReprobeSummary = SpecSweepReprobeSummary{}
-	provisionalOnly.LivenessSummary = SpecSweepLivenessSummary{Joined: 1, Expected: 1, Unjoined: 0, FetchComplete: true}
+	provisionalOnly.LivenessSummary = SpecSweepLivenessSummary{Joined: 1, Expected: 1, Unjoined: 0, Operational: 1, FetchComplete: true}
 	provisionalOnly.InputCompleteness = &SpecSweepInputCompleteness{
 		Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
 		LivenessGeneratedAtFirst: "2026-12-23T09:00:00Z", LivenessGeneratedAtLast: "2026-12-23T09:00:00Z", LivenessGeneratedAtConsistent: true,
@@ -833,6 +833,237 @@ func TestGateRejectsImpossibleTotalsAndZeroLiveCoverage(t *testing.T) {
 	}
 }
 
+func threeDatasetSweepSummary(t *testing.T, now time.Time) SpecSweepDocument {
+	t.Helper()
+	inv := SpecSweepInventory{
+		SchemaVersion:        "datapan.health-coverage-inventory.v1",
+		GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Provenance: SpecSweepProvenance{
+			InventoryCommitSHA:   strings.Repeat("c", 40),
+			InventoryGeneratedAt: now.Add(-time.Minute).Format(time.RFC3339),
+			InventoryFilePath:    "data/health-coverage-inventory.json",
+			InventoryFileSHA256:  strings.Repeat("d", 64),
+		},
+		Entries: []DatasetSpecInput{
+			{ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+			{ID: "data_go_kr:2", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+			{ID: "data_go_kr:3", Source: "data_go_kr", UpdateCadence: "hourly", Status: "active", OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
+		},
+	}
+	liveness := map[string]DatasetLiveObservation{
+		"data_go_kr:1": {Present: true, Status: LivenessStatusOperational, Reason: "HTTP_401_AUTH"},
+		"data_go_kr:2": {Present: true, Status: LivenessStatusSpecBroken, Reason: "HTTP_404"},
+		"data_go_kr:3": {Present: true, Status: LivenessStatusDegraded, Reason: "HTTP_500"},
+	}
+	report := RunSpecSweep(inv, nil, liveness, SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled)
+	report.Summary.InputCompleteness = &SpecSweepInputCompleteness{
+		Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true, LivenessPages: 1,
+		LivenessGeneratedAtFirst: now.Format(time.RFC3339), LivenessGeneratedAtLast: now.Format(time.RFC3339),
+		LivenessGeneratedAtConsistent: true, DependenciesRequested: true, DependenciesComplete: true,
+	}
+	return report.Summary
+}
+
+func TestLivenessSummaryConsistencyGateAndServe(t *testing.T) {
+	now := time.Now().UTC()
+	mixedLiveness := func(joined int) SpecSweepLivenessSummary {
+		operational := joined / 3
+		specBroken := (joined - operational) / 2
+		degraded := joined - operational - specBroken
+		return SpecSweepLivenessSummary{
+			Joined: joined, Expected: joined, Unjoined: 0,
+			Operational: operational, SpecBroken: specBroken, Degraded: degraded, Pending: 0,
+			AuthGated: joined / 2, FetchComplete: true,
+		}
+	}
+	maxInt := int(^uint(0) >> 1)
+	cases := []struct {
+		name       string
+		build      func(joined int) SpecSweepLivenessSummary
+		valid      bool
+		schemaSafe bool
+	}{
+		{
+			name:       "valid mixed",
+			build:      mixedLiveness,
+			valid:      true,
+			schemaSafe: true,
+		},
+		{
+			name: "under classified",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				ls.Operational--
+				return ls
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "over classified",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				ls.Operational++
+				return ls
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "zero classified",
+			build: func(joined int) SpecSweepLivenessSummary {
+				return SpecSweepLivenessSummary{Joined: joined, Expected: joined, Unjoined: 0, FetchComplete: true}
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "negative classified",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				removed := ls.Operational + 1
+				ls.Operational = -1
+				ls.Pending = removed
+				return ls
+			},
+			schemaSafe: false,
+		},
+		{
+			name: "overflow classified",
+			build: func(joined int) SpecSweepLivenessSummary {
+				return SpecSweepLivenessSummary{
+					Joined: joined, Expected: joined, Unjoined: 0,
+					Operational: maxInt, SpecBroken: maxInt, Degraded: joined + 2,
+					Pending: 0, AuthGated: 0, FetchComplete: true,
+				}
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "auth gated over nonpending",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				ls.AuthGated = joined + 1
+				return ls
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "all pending",
+			build: func(joined int) SpecSweepLivenessSummary {
+				return SpecSweepLivenessSummary{
+					Joined: joined, Expected: joined, Unjoined: 0, Pending: joined, FetchComplete: true,
+				}
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "expected mismatch",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				ls.Expected = joined + 1
+				ls.Unjoined = 1
+				return ls
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "unjoined mismatch",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined)
+				ls.Unjoined = 1
+				return ls
+			},
+			schemaSafe: true,
+		},
+		{
+			name: "joined over expected",
+			build: func(joined int) SpecSweepLivenessSummary {
+				ls := mixedLiveness(joined + 1)
+				ls.Expected = joined
+				return ls
+			},
+			schemaSafe: true,
+		},
+	}
+
+	rawBase := consistentGateDoc()
+	publicBase := threeDatasetSweepSummary(t, now)
+	if publicBase.TotalDatasets != 3 || publicBase.LivenessSummary.Operational != 1 ||
+		publicBase.LivenessSummary.SpecBroken != 1 || publicBase.LivenessSummary.Degraded != 1 {
+		t.Fatalf("truthful three-dataset fixture drifted: %+v", publicBase.LivenessSummary)
+	}
+	policy := DefaultSpecSweepGatePolicy()
+	policy.MinJudgedRatePct = 0
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("raw gate", func(t *testing.T) {
+				doc := rawBase
+				doc.LivenessSummary = tc.build(doc.TotalDatasets)
+				res := EvaluateSpecSweepGate(doc, policy)
+				if res.Passed != tc.valid {
+					t.Fatalf("gate passed=%v want=%v checks=%v", res.Passed, tc.valid, res.FailedChecks)
+				}
+			})
+			t.Run("public normalize", func(t *testing.T) {
+				doc := cloneSpecSweepDocument(publicBase)
+				doc.LivenessSummary = tc.build(doc.TotalDatasets)
+				if err := normalizeServedSummary(&doc, now); err != nil {
+					t.Fatalf("normalize summary: %v", err)
+				}
+				ic := doc.InputCompleteness
+				if ic == nil {
+					t.Fatal("input completeness missing")
+				}
+				if tc.valid {
+					if ic.Status != InputStatusComplete || !ic.LivenessComplete || !doc.LivenessSummary.FetchComplete {
+						t.Fatalf("valid summary served incomplete: %+v %+v", ic, doc.LivenessSummary)
+					}
+				} else if ic.Status == InputStatusComplete || ic.LivenessComplete || doc.LivenessSummary.FetchComplete {
+					t.Fatalf("inconsistent summary served complete: %+v %+v", ic, doc.LivenessSummary)
+				}
+			})
+			t.Run("public handler", func(t *testing.T) {
+				doc := cloneSpecSweepDocument(publicBase)
+				doc.LivenessSummary = tc.build(doc.TotalDatasets)
+				summaryPath, entriesPath := writeSpecSweepFixtureFiles(t, t.TempDir(), doc, nil)
+				rec := serveCoverageHandler(t, summaryPath, entriesPath, "/datapan/v1/coverage")
+				if !tc.schemaSafe {
+					if rec.Code == http.StatusOK {
+						var served SpecSweepDocument
+						if err := json.Unmarshal(rec.Body.Bytes(), &served); err != nil {
+							t.Fatal(err)
+						}
+						if served.InputCompleteness == nil || served.InputCompleteness.Status == InputStatusComplete ||
+							served.InputCompleteness.LivenessComplete || served.LivenessSummary.FetchComplete {
+							t.Fatalf("schema-admissible inconsistent summary served complete: %s", rec.Body.String())
+						}
+					} else if rec.Code != http.StatusServiceUnavailable {
+						t.Fatalf("unexpected rejected status HTTP=%d body=%s", rec.Code, rec.Body.String())
+					}
+					return
+				}
+				if rec.Code != http.StatusOK || schemas.ValidateHealthSpecSweepV1(rec.Body.Bytes()) != nil {
+					t.Fatalf("public summary response failed: HTTP=%d body=%s", rec.Code, rec.Body.String())
+				}
+				var served SpecSweepDocument
+				if err := json.Unmarshal(rec.Body.Bytes(), &served); err != nil {
+					t.Fatal(err)
+				}
+				if tc.valid {
+					if served.InputCompleteness == nil || served.InputCompleteness.Status != InputStatusComplete ||
+						!served.InputCompleteness.LivenessComplete || !served.LivenessSummary.FetchComplete {
+						t.Fatalf("valid summary served incomplete: %+v %+v", served.InputCompleteness, served.LivenessSummary)
+					}
+				} else if served.InputCompleteness == nil || served.InputCompleteness.Status != InputStatusPartial ||
+					served.InputCompleteness.LivenessComplete || served.LivenessSummary.FetchComplete {
+					t.Fatalf("inconsistent summary served complete: %+v %+v", served.InputCompleteness, served.LivenessSummary)
+				}
+			})
+		})
+	}
+}
+
 func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 	policy := DefaultSpecSweepGatePolicy()
 	live := SpecSweepDocument{
@@ -870,7 +1101,7 @@ func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 			JudgedPct: 93.35, Failed: false,
 		}},
 		FailedSources:   []string{},
-		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 12490, Unjoined: 12390, FetchComplete: true},
+		LivenessSummary: SpecSweepLivenessSummary{Joined: 100, Expected: 12490, Unjoined: 12390, Operational: 100, FetchComplete: true},
 		CanarySummary:   SpecSweepCanarySummary{Total: 10},
 		InputCompleteness: &SpecSweepInputCompleteness{
 			Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: true,
@@ -896,7 +1127,7 @@ func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 		},
 		VerdictCounts:    SpecSweepVerdictCounts{Healthy: 100},
 		CadenceBreakdown: SpecSweepCadenceBreakdown{Declared: 100},
-		LivenessSummary:  SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, FetchComplete: false},
+		LivenessSummary:  SpecSweepLivenessSummary{Joined: 100, Expected: 100, Unjoined: 0, Operational: 100, FetchComplete: false},
 		CanarySummary:    SpecSweepCanarySummary{Total: 10},
 		InputCompleteness: &SpecSweepInputCompleteness{
 			Status: InputStatusComplete, LivenessRequested: true, LivenessComplete: false,

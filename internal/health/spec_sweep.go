@@ -712,8 +712,65 @@ type SpecSweepLivenessSummary struct {
 	AuthGated     int  `json:"auth_gated"`
 }
 
-func (l SpecSweepLivenessSummary) classifiedTotal() int {
-	return l.Operational + l.SpecBroken + l.Degraded + l.Pending
+// livenessSummaryConsistencyFailures verifies the liveness summary's
+// arithmetic without ever summing untrusted ints that could overflow into a
+// false match. Both the raw sweep gate and the public serving boundary use
+// this exact check so expected/total/unjoined and classified/auth-gated counts
+// stay reconciled in every advertised summary.
+func livenessSummaryConsistencyFailures(l SpecSweepLivenessSummary, totalDatasets int, requireObserved bool) []string {
+	failed := make([]string, 0)
+	counts := []struct {
+		name  string
+		value int
+	}{
+		{"liveness_summary.joined", l.Joined},
+		{"liveness_summary.expected", l.Expected},
+		{"liveness_summary.unjoined", l.Unjoined},
+		{"liveness_summary.operational", l.Operational},
+		{"liveness_summary.spec_broken", l.SpecBroken},
+		{"liveness_summary.degraded", l.Degraded},
+		{"liveness_summary.pending", l.Pending},
+		{"liveness_summary.auth_gated", l.AuthGated},
+	}
+	for _, c := range counts {
+		if c.value < 0 {
+			failed = append(failed, fmt.Sprintf("%s=%d is negative", c.name, c.value))
+		}
+	}
+	if len(failed) != 0 {
+		return failed
+	}
+	if l.Expected != totalDatasets {
+		failed = append(failed, fmt.Sprintf("liveness_expected=%d != total_datasets=%d", l.Expected, totalDatasets))
+	}
+	if l.Joined > l.Expected {
+		failed = append(failed, fmt.Sprintf("liveness_joined=%d > expected=%d", l.Joined, l.Expected))
+	} else if l.Unjoined != l.Expected-l.Joined {
+		failed = append(failed, fmt.Sprintf("liveness_unjoined=%d != expected-joined=%d", l.Unjoined, l.Expected-l.Joined))
+	}
+	// Subtract nonnegative classes from the remaining budget so a corrupt
+	// summary cannot wrap an integer sum back to the expected count.
+	remaining := l.Joined
+	for _, count := range []int{l.Operational, l.SpecBroken, l.Degraded} {
+		remaining -= count
+		if remaining < 0 {
+			break
+		}
+	}
+	if remaining != l.Pending {
+		failed = append(failed, fmt.Sprintf("liveness_classified=%d+%d+%d+%d != joined=%d",
+			l.Operational, l.SpecBroken, l.Degraded, l.Pending, l.Joined))
+	} else if l.AuthGated > l.Joined-l.Pending {
+		failed = append(failed, fmt.Sprintf("liveness_auth_gated=%d > nonpending=%d", l.AuthGated, l.Joined-l.Pending))
+	}
+	if requireObserved {
+		if l.Joined == 0 {
+			failed = append(failed, "liveness_joined=0")
+		} else if l.Pending >= l.Joined {
+			failed = append(failed, "liveness_observed=0")
+		}
+	}
+	return failed
 }
 
 // SpecSweepBaselineComparison puts a prior sweep side by side with the current sweep.
@@ -2307,14 +2364,26 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 		doc.DirectRecheck.NoDirectRecheckReason = DirectRecheckReasonNotRecorded
 	}
 	livenessInputStale := false
+	livenessProblems := livenessSummaryConsistencyFailures(doc.LivenessSummary, doc.TotalDatasets,
+		doc.InputCompleteness != nil && doc.InputCompleteness.LivenessRequested)
+	if len(livenessProblems) > 0 {
+		doc.LivenessSummary.FetchComplete = false
+	}
 	if doc.InputCompleteness != nil {
 		ic := doc.InputCompleteness
 		ic.LivenessReason = sanitizeServedInputReason(ic.LivenessReason)
 		ic.DependenciesReason = sanitizeServedInputReason(ic.DependenciesReason)
-		if ic.LivenessRequested && ic.LivenessComplete && doc.LivenessSummary.Joined <= doc.LivenessSummary.Pending {
+		if len(livenessProblems) > 0 {
 			ic.LivenessComplete = false
-			if ic.LivenessReason == "" {
-				ic.LivenessReason = InputReasonNoObservations
+			if ic.LivenessRequested && ic.LivenessReason == "" {
+				if doc.LivenessSummary.Joined == 0 || doc.LivenessSummary.Joined <= doc.LivenessSummary.Pending {
+					ic.LivenessReason = InputReasonNoObservations
+				} else {
+					ic.LivenessReason = InputReasonParseFailed
+				}
+			}
+			if ic.Status == InputStatusComplete {
+				ic.Status = InputStatusPartial
 			}
 		}
 		if ic.DependenciesRequested && ic.DependenciesComplete && doc.CanarySummary.Total == 0 {
@@ -3442,31 +3511,10 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	}
 	ls := doc.LivenessSummary
 	checkInts([]intCheck{
-		{"liveness_summary.joined", ls.Joined},
-		{"liveness_summary.expected", ls.Expected},
-		{"liveness_summary.unjoined", ls.Unjoined},
-		{"liveness_summary.operational", ls.Operational},
-		{"liveness_summary.spec_broken", ls.SpecBroken},
-		{"liveness_summary.degraded", ls.Degraded},
-		{"liveness_summary.pending", ls.Pending},
-		{"liveness_summary.auth_gated", ls.AuthGated},
 		{"canary_summary.total", doc.CanarySummary.Total},
 		{"canary_summary.escalated", doc.CanarySummary.Escalated},
 	})
-	if ls.Joined == 0 {
-		failed = append(failed, "liveness_joined=0")
-	} else if ls.Pending >= ls.Joined {
-		failed = append(failed, "liveness_observed=0")
-	}
-	if ls.Expected != doc.TotalDatasets {
-		failed = append(failed, fmt.Sprintf("liveness_expected=%d != total_datasets=%d", ls.Expected, doc.TotalDatasets))
-	}
-	if ls.Joined > ls.Expected {
-		failed = append(failed, fmt.Sprintf("liveness_joined=%d > expected=%d", ls.Joined, ls.Expected))
-	}
-	if ls.Unjoined != ls.Expected-ls.Joined {
-		failed = append(failed, fmt.Sprintf("liveness_unjoined=%d != expected-joined=%d", ls.Unjoined, ls.Expected-ls.Joined))
-	}
+	failed = append(failed, livenessSummaryConsistencyFailures(ls, doc.TotalDatasets, true)...)
 	if doc.CanarySummary.Total == 0 {
 		failed = append(failed, "canary_total=0")
 	}
