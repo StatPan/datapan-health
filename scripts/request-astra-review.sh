@@ -17,7 +17,8 @@ done
 # Subcommands:
 #   - request: launch an isolated local reviewer process via `gira run start --role reviewer`.
 #       Requires an explicit --ticket (never inferred from the PR number) and a clean, independent,
-#       non-shallow full clone root --workdir outside the original worktree, with no borrowed object
+#       non-shallow full clone root --workdir outside the original worktree, with its own physical
+#       .git directory and object store (no symlinked/hardlinked objects), no borrowed object
 #       alternates and no inherited Git environment overrides. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
@@ -98,8 +99,8 @@ Usage:
   scripts/request-astra-review.sh verify --pr <num> [--repo OWNER/REPO] [--head <40-hex>] [--base-sha <40-hex>] [--base-ref <branch>]
 
   request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
-  (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata with the original
-  worktree). The remote PR is resolved with `gh pr view`; Gira dry-run manifest fields must match
+  (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata or object storage with
+  the original worktree). The remote PR is resolved with `gh pr view`; Gira dry-run manifest fields must match
   before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
   a trusted recorder posts the receipt separately via `gira run receipt`.
   Finish/merge is performed only by `gira ticket finish --expect-head <40-hex>`:
@@ -192,8 +193,74 @@ generate_request_id() {
 
 resolve_physical_dir() {
   local path="$1"
-  [ -d "$path" ] || return 1
-  (cd -- "$path" 2>/dev/null && pwd -P)
+  python3 - "$path" <<'PY'
+import os, stat, sys
+
+path = sys.argv[1]
+try:
+    real = os.path.realpath(path, strict=True)
+    st = os.stat(real)
+except (OSError, TypeError, ValueError):
+    sys.exit(1)
+# Shell command substitution strips trailing newlines, potentially selecting a sibling.
+if not stat.S_ISDIR(st.st_mode) or "\n" in real or "\r" in real:
+    sys.exit(1)
+print(real, end="")
+PY
+}
+
+# Fail closed unless the clone owns a physical object store with no symlinks or hardlinked files.
+# Returns 2 for shared object storage, 1 for any inspection error, and prints a stable detail.
+inspect_object_store() {
+  local objects_dir="$1"
+  python3 - "$objects_dir" <<'PY'
+import os, stat, sys
+
+root = sys.argv[1]
+
+
+def fail(code, detail):
+    print(detail, end="")
+    sys.exit(code)
+
+
+try:
+    root_st = os.lstat(root)
+except OSError:
+    fail(1, "could not inspect objects directory")
+except ValueError:
+    fail(1, "invalid objects directory path")
+
+if stat.S_ISLNK(root_st.st_mode):
+    fail(2, "object directory is a symlink")
+if not stat.S_ISDIR(root_st.st_mode):
+    fail(1, "object store is not a directory")
+
+stack = [root]
+while stack:
+    current = stack.pop()
+    try:
+        with os.scandir(current) as entries:
+            children = list(entries)
+    except OSError:
+        fail(1, "could not read objects directory")
+    for entry in children:
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            fail(1, "could not inspect object store entry")
+        mode = st.st_mode
+        if stat.S_ISLNK(mode):
+            fail(2, "nested symlink in object store")
+        if stat.S_ISDIR(mode):
+            stack.append(entry.path)
+            continue
+        if not stat.S_ISREG(mode):
+            fail(1, "unexpected object store entry type")
+        if st.st_nlink > 1:
+            fail(2, "hardlinked object file in object store")
+sys.exit(0)
+PY
 }
 
 ISOLATED_WORKDIR=""
@@ -236,6 +303,10 @@ validate_isolated_workdir() {
   esac
   if [ ! -e "$work_real/.git" ]; then
     echo "error: --workdir must be a full git clone root, not an export or subdirectory" >&2
+    usage
+  fi
+  if [ -L "$work_real/.git" ] || [ ! -d "$work_real/.git" ]; then
+    echo "error: --workdir must be a full git clone root with a physical .git directory" >&2
     usage
   fi
 
@@ -282,6 +353,16 @@ validate_isolated_workdir() {
   fi
   if [ "$orig_common" = "$work_common" ]; then
     echo "error: --workdir must be a full clone, not a linked worktree sharing the original Git metadata" >&2
+    usage
+  fi
+
+  local expected_common
+  if ! expected_common="$(resolve_physical_dir "$work_real/.git")"; then
+    echo "error: could not resolve clone Git metadata directory" >&2
+    exit 1
+  fi
+  if [ "$work_common" != "$expected_common" ]; then
+    echo "error: --workdir must be a full clone with its own physical Git metadata directory" >&2
     usage
   fi
 
@@ -355,6 +436,20 @@ validate_isolated_workdir() {
       usage
     fi
   done
+
+  local obj_detail obj_rc
+  set +e
+  obj_detail="$(inspect_object_store "$work_real/.git/objects")"
+  obj_rc=$?
+  set -e
+  if [ "$obj_rc" -ne 0 ]; then
+    if [ "$obj_rc" -eq 2 ]; then
+      echo "error: --workdir must not share object storage with another repository (${obj_detail:-shared_object_storage})" >&2
+      usage
+    fi
+    echo "error: could not inspect clone object store (${obj_detail:-inspection_failed})" >&2
+    exit 1
+  fi
   ISOLATED_WORKDIR="$work_real"
 }
 

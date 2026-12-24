@@ -610,6 +610,231 @@ EOF
   check_no_verdict_words "request git metadata failure ${meta_flag} combined stdout+stderr" "$LAST_BOTH"
 done
 
+expect_workdir_rejected() {
+  local name="$1"
+  local want="$2"
+  local pattern="$3"
+  local workdir="$4"
+  reset_spy
+  run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$workdir" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  if [ "$LAST_RC" -eq "$want" ] && [ "$(spy_count)" -eq 0 ] \
+    && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+    && printf '%s' "$LAST_ERR" | grep -qF -- "$pattern"; then
+    record_pass "$name (exit=$LAST_RC calls=0 launch=0)"
+  else
+    record_fail "$name (want_exit=$want got_exit=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0)) out=$LAST_OUT err=$LAST_ERR"
+  fi
+  check_no_verdict_words "$name combined stdout+stderr" "$LAST_BOTH"
+}
+
+# Regression F1: the caller-supplied --workdir must resolve physically (never via Bash
+# logical cd or CDPATH), so a symlink followed by `..` cannot select a different clone.
+F1_ROOT="$TMP_DIR/f1-physical-binding"
+mkdir -p "$F1_ROOT/physical/nested/deeper" "$F1_ROOT/lexical"
+F1_DIRTY_CLONE="$F1_ROOT/physical/nested/clone"
+git clone -q --no-local "$ROOT_DIR" "$F1_DIRTY_CLONE"
+printf 'dirty\n' > "$F1_DIRTY_CLONE/dirty.txt"
+ln -s "$ISO_DIR" "$F1_ROOT/lexical/clone"
+F1_PARENT_LINK="$F1_ROOT/lexical/isolated-parent-link"
+ln -s "$F1_ROOT/physical/nested/deeper" "$F1_PARENT_LINK"
+F1_TRAVERSAL_WORKDIR="$F1_PARENT_LINK/../clone"
+F1_REAL_TARGET="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1], strict=True), end="")' "$F1_TRAVERSAL_WORKDIR")"
+F1_LOGICAL_TARGET="$(cd -- "$F1_TRAVERSAL_WORKDIR" && pwd -P)"
+if [ "$F1_REAL_TARGET" = "$F1_DIRTY_CLONE" ] && [ "$F1_LOGICAL_TARGET" = "$ISO_REAL" ] && [ "$F1_REAL_TARGET" != "$ISO_REAL" ]; then
+  record_pass "fixture caller symlink-plus-dotdot physical and logical targets differ"
+else
+  record_fail "fixture caller symlink-plus-dotdot wrong real=$F1_REAL_TARGET logical=$F1_LOGICAL_TARGET dirty=$F1_DIRTY_CLONE iso=$ISO_REAL"
+fi
+expect_workdir_rejected "request caller workdir symlink-plus-dotdot physically dirty rejected" 2 "must be a clean clone" "$F1_TRAVERSAL_WORKDIR"
+
+# A trailing newline must not collapse a distinct physical directory onto the clean clone.
+mkdir "${ISO_REAL}"$'\n'
+ln -s "${ISO_REAL}"$'\n' "$F1_ROOT/newline-alias"
+expect_workdir_rejected "request physical path ending in newline rejected" 2 "must be an existing directory" "$F1_ROOT/newline-alias"
+
+# Positive caller control: symlink-plus-dotdot resolving physically to the clean clone is accepted
+# and the canonical physical path is what reaches the reviewer launcher.
+F1_ISO_PARENT="$(dirname "$ISO_REAL")"
+F1_ISO_BASE="$(basename "$ISO_REAL")"
+mkdir -p "$F1_ISO_PARENT/f1pos-deeper"
+ln -s "$F1_ISO_PARENT/f1pos-deeper" "$F1_ROOT/lexical/pos-parent-link"
+ln -s "$ISO_DIR" "$F1_ROOT/lexical/$F1_ISO_BASE"
+F1_POS_WORKDIR="$F1_ROOT/lexical/pos-parent-link/../$F1_ISO_BASE"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$F1_POS_WORKDIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && grep -qF -- "--workdir ${ISO_REAL}" "$SPY_LOG" \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request caller workdir symlink-plus-dotdot physical clean clone positive control"
+else
+  record_fail "request caller workdir symlink-plus-dotdot positive rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
+fi
+check_no_verdict_words "request caller workdir symlink-plus-dotdot positive control combined stdout+stderr" "$LAST_BOTH"
+
+# Positive caller control: a direct symlink alias resolves to the same physical clean clone.
+CLONE_ALIAS="$TMP_DIR/isolated-clone-alias"
+ln -s "$ISO_DIR" "$CLONE_ALIAS"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$CLONE_ALIAS" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && grep -qF -- "--workdir ${ISO_REAL}" "$SPY_LOG" \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request caller workdir symlink alias canonicalized to physical clean clone"
+else
+  record_fail "request caller workdir symlink alias rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
+fi
+check_no_verdict_words "request caller workdir symlink alias combined stdout+stderr" "$LAST_BOTH"
+
+# Positive caller control: real --no-local clone whose path contains spaces.
+SPACES_CLONE="$TMP_DIR/isolated clone with spaces"
+git clone -q --no-local "$ROOT_DIR" "$SPACES_CLONE"
+SPACES_REAL="$(cd "$SPACES_CLONE" && pwd -P)"
+SPACES_WORKDIR_JSON="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]), end="")' "$SPACES_REAL")"
+SPACES_DRYRUN="$TMP_DIR/dry-workdir-spaces.json"
+make_manifest_variant "$SPACES_DRYRUN" work_dir "$SPACES_WORKDIR_JSON"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" REQ_GIRA_DRYRUN_JSON="$SPACES_DRYRUN" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$SPACES_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+  && grep -qF -- "--workdir ${SPACES_REAL}" "$SPY_LOG" \
+  && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request caller workdir with spaces positive control"
+else
+  record_fail "request caller workdir with spaces rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
+fi
+check_no_verdict_words "request caller workdir with spaces combined stdout+stderr" "$LAST_BOTH"
+
+# Regression F1 CDPATH: relative --workdir must resolve from the caller cwd, never CDPATH.
+CDPATH_FIXTURE="$TMP_DIR/f1-cdpath"
+mkdir -p "$CDPATH_FIXTURE"
+CDPATH_ORIG="$CDPATH_FIXTURE/orig"
+git clone -q --no-local "$ROOT_DIR" "$CDPATH_ORIG"
+CDPATH_DIR="$CDPATH_FIXTURE/cdpath"
+mkdir -p "$CDPATH_DIR"
+ln -s "$F1_DIRTY_CLONE" "$CDPATH_ORIG/cdpath-neg"
+ln -s "$ISO_DIR" "$CDPATH_DIR/cdpath-neg"
+ln -s "$ISO_DIR" "$CDPATH_ORIG/cdpath-pos"
+ln -s "$F1_DIRTY_CLONE" "$CDPATH_DIR/cdpath-pos"
+
+pushd "$CDPATH_ORIG" >/dev/null
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" CDPATH="$CDPATH_DIR" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "cdpath-neg" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+CDPATH_NEG_RC="$LAST_RC"
+CDPATH_NEG_CALLS="$(spy_count)"
+CDPATH_NEG_LAUNCH="$(wc -c < "$APPLY_LAUNCH_LOG" | tr -d ' ')"
+CDPATH_NEG_ERR="$LAST_ERR"
+CDPATH_NEG_BOTH="$LAST_BOTH"
+popd >/dev/null
+if [ "$CDPATH_NEG_RC" -eq 2 ] && [ "$CDPATH_NEG_CALLS" -eq 0 ] && [ "$CDPATH_NEG_LAUNCH" -eq 0 ] \
+  && printf '%s' "$CDPATH_NEG_ERR" | grep -qF "must be a clean clone"; then
+  record_pass "request caller workdir ignores CDPATH and rejects physically dirty clone"
+else
+  record_fail "request caller workdir CDPATH negative rc=$CDPATH_NEG_RC calls=$CDPATH_NEG_CALLS launch=$CDPATH_NEG_LAUNCH err=$CDPATH_NEG_ERR"
+fi
+check_no_verdict_words "request caller workdir CDPATH negative combined stdout+stderr" "$CDPATH_NEG_BOTH"
+
+pushd "$CDPATH_ORIG" >/dev/null
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" CDPATH="$CDPATH_DIR" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "cdpath-pos" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+CDPATH_POS_RC="$LAST_RC"
+CDPATH_POS_CALLS="$(spy_count)"
+CDPATH_POS_OUT="$LAST_OUT"
+CDPATH_POS_ERR="$LAST_ERR"
+CDPATH_POS_BOTH="$LAST_BOTH"
+CDPATH_POS_LOG="$(cat "$SPY_LOG")"
+popd >/dev/null
+if [ "$CDPATH_POS_RC" -eq 0 ] && [ "$CDPATH_POS_CALLS" -eq 2 ] \
+  && [[ "$CDPATH_POS_LOG" == *"--workdir ${ISO_REAL}"* ]] \
+  && printf '%s' "$CDPATH_POS_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+  record_pass "request caller workdir ignores CDPATH and accepts physically clean clone"
+else
+  record_fail "request caller workdir CDPATH positive rc=$CDPATH_POS_RC calls=$CDPATH_POS_CALLS out=$CDPATH_POS_OUT err=$CDPATH_POS_ERR log=$CDPATH_POS_LOG"
+fi
+check_no_verdict_words "request caller workdir CDPATH positive combined stdout+stderr" "$CDPATH_POS_BOTH"
+
+# Regression F2: clone object storage must be physically independent (no shared
+# .git/objects via symlinks, nested symlinks, hardlinks, or Git metadata redirection).
+OBJ_ROOT_LINK_CLONE="$TMP_DIR/objects-root-link-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_ROOT_LINK_CLONE"
+mv "$OBJ_ROOT_LINK_CLONE/.git/objects" "$OBJ_ROOT_LINK_CLONE/.git/objects.real"
+ln -s "$ROOT_DIR/.git/objects" "$OBJ_ROOT_LINK_CLONE/.git/objects"
+if [ -L "$OBJ_ROOT_LINK_CLONE/.git/objects" ] && [ -d "$ROOT_DIR/.git/objects" ]; then
+  record_pass "fixture clone .git/objects symlink to original object store"
+else
+  record_fail "fixture clone .git/objects symlink missing"
+fi
+expect_workdir_rejected "request clone .git/objects symlink to original rejected" 2 "must not share object storage" "$OBJ_ROOT_LINK_CLONE"
+
+OBJ_NESTED_CLONE="$TMP_DIR/objects-nested-link-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_NESTED_CLONE"
+mv "$OBJ_NESTED_CLONE/.git/objects/pack" "$OBJ_NESTED_CLONE/.git/objects.real-pack"
+ln -s "$ISO_DIR/.git/objects/pack" "$OBJ_NESTED_CLONE/.git/objects/pack"
+if [ -L "$OBJ_NESTED_CLONE/.git/objects/pack" ]; then
+  record_pass "fixture nested objects/pack symlink to shared pack"
+else
+  record_fail "fixture nested objects/pack symlink missing"
+fi
+expect_workdir_rejected "request clone nested objects/pack symlink rejected" 2 "nested symlink in object store" "$OBJ_NESTED_CLONE"
+
+HL_BARE="$TMP_DIR/hardlink-source-bare"
+git clone -q --bare --no-local "$ROOT_DIR" "$HL_BARE"
+OBJ_HARDLINK_CLONE="$TMP_DIR/objects-hardlink-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_HARDLINK_CLONE"
+mv "$OBJ_HARDLINK_CLONE/.git/objects/pack" "$OBJ_HARDLINK_CLONE/.git/objects.real-pack"
+mkdir -p "$OBJ_HARDLINK_CLONE/.git/objects/pack"
+HL_LINKED=0
+for hl_file in "$HL_BARE"/objects/pack/pack-*; do
+  [ -f "$hl_file" ] || continue
+  ln "$hl_file" "$OBJ_HARDLINK_CLONE/.git/objects/pack/$(basename "$hl_file")"
+  HL_LINKED=$((HL_LINKED + 1))
+done
+if [ "$HL_LINKED" -ge 2 ]; then
+  record_pass "fixture hardlinked pack objects from another clone"
+else
+  record_fail "fixture hardlinked pack objects missing (linked=$HL_LINKED)"
+fi
+expect_workdir_rejected "request clone hardlinked pack objects rejected" 2 "hardlinked object file in object store" "$OBJ_HARDLINK_CLONE"
+
+OBJ_UNREADABLE_CLONE="$TMP_DIR/objects-unreadable-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_UNREADABLE_CLONE"
+mkdir -p "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable"
+chmod 000 "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable"
+if [ "$(id -u)" -eq 0 ]; then
+  record_skip "request clone unreadable object store inspection fails closed (running as root)"
+else
+  expect_workdir_rejected "request clone unreadable object store inspection fails closed" 1 "could not inspect clone object store" "$OBJ_UNREADABLE_CLONE"
+fi
+chmod 755 "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable"
+mkfifo "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable/entry-fifo"
+expect_workdir_rejected "request clone unexpected object store entry fails closed" 1 "could not inspect clone object store" "$OBJ_UNREADABLE_CLONE"
+
+OBJ_COMMONDIR_CLONE="$TMP_DIR/objects-commondir-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_COMMONDIR_CLONE"
+printf '%s\n' "$ISO_DIR/.git" > "$OBJ_COMMONDIR_CLONE/.git/commondir"
+expect_workdir_rejected "request clone commondir metadata redirection rejected" 2 "own physical Git metadata directory" "$OBJ_COMMONDIR_CLONE"
+
+OBJ_GITLINK_CLONE="$TMP_DIR/objects-gitlink-clone"
+git clone -q --no-local "$ROOT_DIR" "$OBJ_GITLINK_CLONE"
+mv "$OBJ_GITLINK_CLONE/.git" "$OBJ_GITLINK_CLONE/.git.real"
+ln -s "$ISO_DIR/.git" "$OBJ_GITLINK_CLONE/.git"
+expect_workdir_rejected "request clone .git symlink redirection rejected" 2 "physical .git directory" "$OBJ_GITLINK_CLONE"
+
+# Inherited Git redirection variables cannot mask shared object storage.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" \
+  GIT_DIR="$ROOT_DIR/.git" \
+  GIT_WORK_TREE="$ROOT_DIR" \
+  GIT_COMMON_DIR="$ROOT_DIR/.git" \
+  GIT_OBJECT_DIRECTORY="$ROOT_DIR/.git/objects" \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$ROOT_DIR/.git/objects" \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$OBJ_ROOT_LINK_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "must not share object storage"; then
+  record_pass "request inherited Git redirection cannot hide shared object storage"
+else
+  record_fail "request inherited Git redirection shared object storage rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request inherited Git redirection shared object storage combined stdout+stderr" "$LAST_BOTH"
+
 expect_exit_and_no_send "request --dry-run original workdir rejected" 2 "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request positional requires explicit --ticket" 2 "$SCRIPT" request 191 "s" "a" --workdir "$ISO_DIR"
 expect_exit_and_no_send "request positional requires --workdir" 2 "$SCRIPT" request 191 "s" "a" --ticket 190
