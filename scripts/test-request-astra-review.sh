@@ -627,6 +627,124 @@ expect_workdir_rejected() {
   check_no_verdict_words "$name combined stdout+stderr" "$LAST_BOTH"
 }
 
+# Review regression: ignored untracked files and nested ignored directories must not pass
+# the clean-clone gate, and rejection must not call gh/gira or launch a reviewer.
+IGNORED_FILE_CLONE="$TMP_DIR/ignored-untracked-file-clone"
+git clone -q --no-local "$ROOT_DIR" "$IGNORED_FILE_CLONE"
+printf '%s\n' 'scripts/AGENTS.md' >> "$IGNORED_FILE_CLONE/.git/info/exclude"
+printf 'ignored instructions\n' > "$IGNORED_FILE_CLONE/scripts/AGENTS.md"
+if [ -z "$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all)" ] \
+  && [ -n "$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all --ignored=matching)" ]; then
+  record_pass "fixture ignored untracked file hidden from plain git status"
+else
+  record_fail "fixture ignored untracked file setup plain=[$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all)] ignored=[$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all --ignored=matching)]"
+fi
+expect_workdir_rejected "request clone ignored untracked file rejected" 2 "must be a clean clone" "$IGNORED_FILE_CLONE"
+
+IGNORED_DIR_CLONE="$TMP_DIR/ignored-nested-dir-clone"
+git clone -q --no-local "$ROOT_DIR" "$IGNORED_DIR_CLONE"
+mkdir -p "$IGNORED_DIR_CLONE/docs/generated/nested"
+printf '%s\n' 'docs/generated/' >> "$IGNORED_DIR_CLONE/.git/info/exclude"
+printf 'ignored nested output\n' > "$IGNORED_DIR_CLONE/docs/generated/nested/file.md"
+if [ -z "$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all)" ] \
+  && [ -n "$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all --ignored=matching)" ]; then
+  record_pass "fixture nested ignored directory hidden from plain git status"
+else
+  record_fail "fixture nested ignored directory setup plain=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all)] ignored=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all --ignored=matching)]"
+fi
+expect_workdir_rejected "request clone nested ignored directory rejected" 2 "must be a clean clone" "$IGNORED_DIR_CLONE"
+
+# Review regression: replacement refs, loose or packed, must be rejected before gh/gira
+# or launch, and inherited Git environment must not mask the replacement-ref check.
+REPLACE_LOOSE_CLONE="$TMP_DIR/replacement-ref-loose-clone"
+git clone -q --no-local "$ROOT_DIR" "$REPLACE_LOOSE_CLONE"
+REPLACE_BASE="$(git -C "$REPLACE_LOOSE_CLONE" rev-parse "${REQ_HEAD}~1")"
+git -C "$REPLACE_LOOSE_CLONE" checkout -q --detach "$REPLACE_BASE"
+git -C "$REPLACE_LOOSE_CLONE" replace "$REQ_HEAD" "$REPLACE_BASE"
+git -C "$REPLACE_LOOSE_CLONE" checkout -q --detach "$REQ_HEAD"
+if [ -z "$(git -C "$REPLACE_LOOSE_CLONE" status --porcelain --untracked-files=all)" ] \
+  && [ "$(git -C "$REPLACE_LOOSE_CLONE" rev-parse 'HEAD^{tree}')" != "$(git --no-replace-objects -C "$REPLACE_LOOSE_CLONE" rev-parse 'HEAD^{tree}')" ] \
+  && [ "$(git -C "$REPLACE_LOOSE_CLONE" for-each-ref --format='%(refname)' refs/replace)" = "refs/replace/${REQ_HEAD}" ]; then
+  record_pass "fixture loose replacement ref hides reviewed tree with clean status"
+else
+  record_fail "fixture loose replacement ref setup status=[$(git -C "$REPLACE_LOOSE_CLONE" status --porcelain --untracked-files=all)] refs=[$(git -C "$REPLACE_LOOSE_CLONE" for-each-ref --format='%(refname)' refs/replace)]"
+fi
+expect_workdir_rejected "request clone with loose Git replacement ref rejected" 2 "Git replacement refs" "$REPLACE_LOOSE_CLONE"
+
+REPLACE_PACKED_CLONE="$TMP_DIR/replacement-ref-packed-clone"
+git clone -q --no-local "$ROOT_DIR" "$REPLACE_PACKED_CLONE"
+git -C "$REPLACE_PACKED_CLONE" checkout -q --detach "$REPLACE_BASE"
+git -C "$REPLACE_PACKED_CLONE" replace "$REQ_HEAD" "$REPLACE_BASE"
+git -C "$REPLACE_PACKED_CLONE" checkout -q --detach "$REQ_HEAD"
+git -C "$REPLACE_PACKED_CLONE" pack-refs --all --prune
+if [ ! -e "$REPLACE_PACKED_CLONE/.git/refs/replace/$REQ_HEAD" ] \
+  && [ -f "$REPLACE_PACKED_CLONE/.git/packed-refs" ] \
+  && grep -qF "refs/replace/${REQ_HEAD}" "$REPLACE_PACKED_CLONE/.git/packed-refs" \
+  && [ "$(git -C "$REPLACE_PACKED_CLONE" for-each-ref --format='%(refname)' refs/replace)" = "refs/replace/${REQ_HEAD}" ] \
+  && [ -z "$(git -C "$REPLACE_PACKED_CLONE" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture packed replacement ref hides reviewed tree with clean status"
+else
+  record_fail "fixture packed replacement ref setup loose=[$(test -e "$REPLACE_PACKED_CLONE/.git/refs/replace/$REQ_HEAD" && echo present || echo absent)] refs=[$(git -C "$REPLACE_PACKED_CLONE" for-each-ref --format='%(refname)' refs/replace)] status=[$(git -C "$REPLACE_PACKED_CLONE" status --porcelain --untracked-files=all)]"
+fi
+expect_workdir_rejected "request clone with packed Git replacement ref rejected" 2 "Git replacement refs" "$REPLACE_PACKED_CLONE"
+
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" GIT_NO_REPLACE_OBJECTS=1 GIT_REPLACE_REF_BASE=refs/alt/ \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$REPLACE_LOOSE_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "Git replacement refs"; then
+  record_pass "request inherited Git replacement environment cannot mask replacement refs"
+else
+  record_fail "request inherited Git replacement environment rc=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request inherited Git replacement environment combined stdout+stderr" "$LAST_BOTH"
+
+REPLACE_ENV_CLONE="$TMP_DIR/replacement-ref-env-clone"
+git clone -q --no-local "$ROOT_DIR" "$REPLACE_ENV_CLONE"
+git -C "$REPLACE_ENV_CLONE" checkout -q --detach "$REPLACE_BASE"
+git -C "$REPLACE_ENV_CLONE" update-ref "refs/alt/${REQ_HEAD}" "$REPLACE_BASE"
+GIT_REPLACE_REF_BASE=refs/alt/ git -C "$REPLACE_ENV_CLONE" checkout -q --detach "$REQ_HEAD"
+if [ -z "$(GIT_REPLACE_REF_BASE=refs/alt/ git -C "$REPLACE_ENV_CLONE" status --porcelain --untracked-files=all)" ] \
+  && [ -n "$(git -C "$REPLACE_ENV_CLONE" status --porcelain --untracked-files=all)" ]; then
+  record_pass "fixture inherited GIT_REPLACE_REF_BASE selected replacement tree"
+else
+  record_fail "fixture inherited GIT_REPLACE_REF_BASE setup env=[$(GIT_REPLACE_REF_BASE=refs/alt/ git -C "$REPLACE_ENV_CLONE" status --porcelain --untracked-files=all)] real=[$(git -C "$REPLACE_ENV_CLONE" status --porcelain --untracked-files=all)]"
+fi
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" GIT_REPLACE_REF_BASE=refs/alt/ \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$REPLACE_ENV_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "must be a clean clone"; then
+  record_pass "request ignores inherited GIT_REPLACE_REF_BASE namespace redirection"
+else
+  record_fail "request inherited GIT_REPLACE_REF_BASE rc=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request inherited GIT_REPLACE_REF_BASE combined stdout+stderr" "$LAST_BOTH"
+
+# A failing replacement-ref inspection must fail closed, never look like a clean clone.
+BAD_REPLACE_BIN="$TMP_DIR/bad-replace-refs-bin"
+mkdir -p "$BAD_REPLACE_BIN"
+cat <<EOF > "$BAD_REPLACE_BIN/git"
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "for-each-ref" ]; then
+    echo "mock git for-each-ref failure" >&2
+    exit 42
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$BAD_REPLACE_BIN/git"
+reset_spy
+run_capture env PATH="$BAD_REPLACE_BIN:$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "could not inspect clone replacement refs"; then
+  record_pass "request replacement ref inspection error fails closed before gira"
+else
+  record_fail "request replacement ref inspection error rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request replacement ref inspection error combined stdout+stderr" "$LAST_BOTH"
+
 # Regression F1: the caller-supplied --workdir must resolve physically (never via Bash
 # logical cd or CDPATH), so a symlink followed by `..` cannot select a different clone.
 F1_ROOT="$TMP_DIR/f1-physical-binding"

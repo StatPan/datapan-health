@@ -5,6 +5,7 @@ set -euo pipefail
 # or another object store.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_NAMESPACE GIT_SHALLOW_FILE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+  GIT_REPLACE_REF_BASE GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE GIT_QUARANTINE_PATH \
   GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_PARAMETERS \
   GIT_EXEC_PATH GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
 for git_env_name in $(compgen -e); do
@@ -19,7 +20,8 @@ done
 #       Requires an explicit --ticket (never inferred from the PR number) and a clean, independent,
 #       non-shallow full clone root --workdir outside the original worktree, with its own physical
 #       .git directory and object store (no symlinked/hardlinked objects), no borrowed object
-#       alternates and no inherited Git environment overrides. The original worktree and linked
+#       alternates, no ignored untracked files, no Git replacement refs, and no inherited Git
+#       environment overrides. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
 #       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
@@ -100,7 +102,8 @@ Usage:
 
   request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
   (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata or object storage with
-  the original worktree). The remote PR is resolved with `gh pr view`; Gira dry-run manifest fields must match
+  the original worktree, no ignored files or Git replacement refs). The remote PR is resolved with
+  `gh pr view`; Gira dry-run manifest fields must match
   before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
   a trusted recorder posts the receipt separately via `gira run receipt`.
   Finish/merge is performed only by `gira ticket finish --expect-head <40-hex>`:
@@ -368,7 +371,7 @@ validate_isolated_workdir() {
 
   local status_out status_rc
   set +e
-  status_out="$(git -C "$work_real" status --porcelain --untracked-files=all 2>/dev/null)"
+  status_out="$(git -C "$work_real" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)"
   status_rc=$?
   set -e
   if [ "$status_rc" -ne 0 ]; then
@@ -376,7 +379,21 @@ validate_isolated_workdir() {
     exit 1
   fi
   if [ -n "$status_out" ]; then
-    echo "error: --workdir must be a clean clone (no modified, staged, or untracked files)" >&2
+    echo "error: --workdir must be a clean clone (no modified, staged, untracked, or ignored files)" >&2
+    usage
+  fi
+
+  local replace_refs replace_rc
+  set +e
+  replace_refs="$(git -C "$work_real" for-each-ref --format='%(refname)' refs/replace 2>/dev/null)"
+  replace_rc=$?
+  set -e
+  if [ "$replace_rc" -ne 0 ]; then
+    echo "error: could not inspect clone replacement refs (git for-each-ref failed)" >&2
+    exit 1
+  fi
+  if [ -n "$replace_refs" ]; then
+    echo "error: --workdir must be a clean clone (Git replacement refs are not allowed)" >&2
     usage
   fi
 
