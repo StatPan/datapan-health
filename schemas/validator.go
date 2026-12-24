@@ -75,6 +75,12 @@ var pipelineFreshnessStatusV1Schema []byte
 //go:embed datapan.pipeline-release-gate.v1.schema.json
 var pipelineReleaseGateV1Schema []byte
 
+//go:embed datapan.health-spec-sweep.v1.schema.json
+var healthSpecSweepV1Schema []byte
+
+//go:embed datapan.health-coverage-lookup.v1.schema.json
+var healthCoverageLookupV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -136,6 +142,12 @@ var (
 	pipelineReleaseGateV1Once          sync.Once
 	pipelineReleaseGateV1              *jsonschema.Schema
 	pipelineReleaseGateV1Err           error
+	healthSpecSweepV1Once              sync.Once
+	healthSpecSweepV1                  *jsonschema.Schema
+	healthSpecSweepV1Err               error
+	healthCoverageLookupV1Once         sync.Once
+	healthCoverageLookupV1             *jsonschema.Schema
+	healthCoverageLookupV1Err          error
 )
 
 var (
@@ -306,6 +318,24 @@ func ValidatePipelineReleaseGateV1(data []byte) error {
 		pipelineReleaseGateV1, pipelineReleaseGateV1Err = compile(pipelineReleaseGateV1Schema, "https://schemas.datapan.dev/datapan.pipeline-release-gate.v1.schema.json")
 	})
 	return validate(data, pipelineReleaseGateV1, pipelineReleaseGateV1Err, "pipeline release gate v1")
+}
+
+// ValidateHealthSpecSweepV1 validates the redacted /datapan/v1/coverage
+// universal spec-driven sweep summary document.
+func ValidateHealthSpecSweepV1(data []byte) error {
+	healthSpecSweepV1Once.Do(func() {
+		healthSpecSweepV1, healthSpecSweepV1Err = compile(healthSpecSweepV1Schema, "https://schemas.datapan.dev/datapan.health-spec-sweep.v1.schema.json")
+	})
+	return validate(data, healthSpecSweepV1, healthSpecSweepV1Err, "health spec sweep v1")
+}
+
+// ValidateHealthCoverageLookupV1 validates the /datapan/v1/coverage/lookup
+// per-dataset verdict response.
+func ValidateHealthCoverageLookupV1(data []byte) error {
+	healthCoverageLookupV1Once.Do(func() {
+		healthCoverageLookupV1, healthCoverageLookupV1Err = compile(healthCoverageLookupV1Schema, "https://schemas.datapan.dev/datapan.health-coverage-lookup.v1.schema.json")
+	})
+	return validate(data, healthCoverageLookupV1, healthCoverageLookupV1Err, "health coverage lookup v1")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned

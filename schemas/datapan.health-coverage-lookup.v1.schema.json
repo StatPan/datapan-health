@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-coverage-lookup.v1.schema.json",
+  "title": "Datapan Health per-dataset spec-sweep verdict lookup v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "sweep_generated_at",
+    "results"
+  ],
+  "properties": {
+    "schema_version": { "const": "datapan.health-coverage-lookup.v1" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "sweep_generated_at": { "type": ["string", "null"], "format": "date-time" },
+    "sweep_stale": { "type": "boolean" },
+    "sweep_stale_reason": { "type": "string", "maxLength": 128 },
+    "results": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/lookupEntry" }
+    }
+  },
+  "$defs": {
+    "lookupEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_id",
+        "source",
+        "verdict",
+        "label_ko",
+        "freshness_verified",
+        "primary_reason",
+        "stalled_basis",
+        "missing_cause",
+        "reprobe_class",
+        "primary_defect",
+        "defect_codes",
+        "cadence_source",
+        "cadence_hours",
+        "stall_threshold_hours",
+        "last_updated_at"
+      ],
+      "properties": {
+        "dataset_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "source": { "type": "string", "maxLength": 64 },
+        "verdict": { "enum": ["healthy", "stalled", "missing_value"] },
+        "label_ko": { "enum": ["정상", "정체", "값 없음"] },
+        "freshness_verified": { "type": "boolean" },
+        "provisional": { "type": "boolean" },
+        "confirmed": { "type": "boolean", "description": "True only for confirmed healthy/stalled verdicts; provisional or missing values are never confirmed." },
+        "evidence_state": { "enum": ["confirmed", "provisional", "missing_value"] },
+        "primary_reason": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stalled_basis": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "declared_cadence",
+            "inferred_cadence",
+            "fallback_365d",
+            "degraded_not_reprobed",
+            "spec_broken_unconfirmed",
+            "connection_failure",
+            "source_deleted",
+            "schema_mismatch"
+          ]
+        },
+        "missing_cause": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "no_operation_spec",
+            "source_candidate_no_metadata",
+            "missing_updated_at",
+            "sweep_not_loaded"
+          ]
+        },
+        "reprobe_class": {
+          "enum": [
+            "none",
+            "key_required",
+            "request_build_defect",
+            "business_error",
+            "endpoint_html_redirect",
+            "schema_mismatch",
+            "probe_blocked",
+            "url_defect",
+            "dns_error",
+            "no_response"
+          ]
+        },
+        "primary_defect": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "source_deleted",
+            "no_spec",
+            "missing_cadence",
+            "missing_updated_at",
+            "missing_schema",
+            "missing_key",
+            "endpoint_unreachable",
+            "schema_mismatch"
+          ]
+        },
+        "defect_codes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "enum": [
+              "source_deleted",
+              "no_spec",
+              "missing_cadence",
+              "missing_updated_at",
+              "missing_schema",
+              "missing_key",
+              "endpoint_unreachable",
+              "schema_mismatch"
+            ]
+          }
+        },
+        "cadence_source": { "enum": ["declared", "inferred", "default_fallback_365d", "none"] },
+        "cadence_hours": { "type": ["number", "null"], "minimum": 0 },
+        "stall_threshold_hours": { "type": ["number", "null"], "minimum": 0 },
+        "last_updated_at": { "type": ["string", "null"], "maxLength": 64 }
+      }
+    }
+  }
+}
