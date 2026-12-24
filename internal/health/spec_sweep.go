@@ -325,6 +325,17 @@ type DatasetSpecEnrichment struct {
 	SourceDeleted     bool
 }
 
+// ValidLivenessStatus reports whether status is admitted by the pinned
+// datapan.health-liveness-list.v1 entry status enum.
+func ValidLivenessStatus(status string) bool {
+	switch status {
+	case LivenessStatusOperational, LivenessStatusSpecBroken, LivenessStatusDegraded, LivenessStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
 // DatasetLiveObservation holds live reachability/gate observations joined by
 // dataset ID plus optional re-probe result and provider metadata.
 type DatasetLiveObservation struct {
@@ -1173,7 +1184,8 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 	}
 
 	obsAuthReason := strings.ToUpper(strings.TrimSpace(obs.Reason))
-	if (enrich.AuthKnown && enrich.AuthRequired) || (obs.Present && (obsAuthReason == "HTTP_401_AUTH" || obsAuthReason == "HTTP_403_AUTH")) || reprobeClass == ReprobeClassKeyRequired {
+	executedLiveness := obs.Present && ValidLivenessStatus(obs.Status) && obs.Status != LivenessStatusPending
+	if (enrich.AuthKnown && enrich.AuthRequired) || (executedLiveness && (obsAuthReason == "HTTP_401_AUTH" || obsAuthReason == "HTTP_403_AUTH")) || reprobeClass == ReprobeClassKeyRequired {
 		addDefect(SpecDefectMissingKey)
 	}
 
@@ -1415,6 +1427,7 @@ func RunSpecSweepWithInputs(
 	var cadenceBreakdown SpecSweepCadenceBreakdown
 	var allDefects SpecSweepDefectCounts
 	var liveSummary SpecSweepLivenessSummary
+	invalidLivenessStatus := false
 	var reprobeSummary SpecSweepReprobeSummary
 	confirmedJudged := 0
 	provisionalJudged := 0
@@ -1519,19 +1532,23 @@ func RunSpecSweepWithInputs(
 			obs = liveness[strings.TrimPrefix(entry.ID, "data_go_kr:")]
 		}
 		if obs.Present {
-			liveSummary.Joined++
-			switch obs.Status {
-			case LivenessStatusOperational:
-				liveSummary.Operational++
-			case LivenessStatusSpecBroken:
-				liveSummary.SpecBroken++
-			case LivenessStatusDegraded:
-				liveSummary.Degraded++
-			case LivenessStatusPending:
-				liveSummary.Pending++
-			}
-			if isAuthGateReason(obs.Reason) {
-				liveSummary.AuthGated++
+			if !ValidLivenessStatus(obs.Status) {
+				invalidLivenessStatus = true
+			} else {
+				liveSummary.Joined++
+				switch obs.Status {
+				case LivenessStatusOperational:
+					liveSummary.Operational++
+				case LivenessStatusSpecBroken:
+					liveSummary.SpecBroken++
+				case LivenessStatusDegraded:
+					liveSummary.Degraded++
+				case LivenessStatusPending:
+					liveSummary.Pending++
+				}
+				if obs.Status != LivenessStatusPending && isAuthGateReason(obs.Reason) {
+					liveSummary.AuthGated++
+				}
 			}
 		}
 		if obs.ReprobeAttempted {
@@ -1839,7 +1856,11 @@ func RunSpecSweepWithInputs(
 	} else if generatedAtFirst != "" && generatedAtLast != "" && generatedAtFirst != generatedAtLast {
 		generatedAtConsistent = false
 	}
-	if inputs.LivenessRequested && livenessComplete && total > 0 && liveSummary.Joined == 0 {
+	if inputs.LivenessRequested && livenessComplete && invalidLivenessStatus {
+		livenessComplete = false
+		livenessReason = InputReasonParseFailed
+	}
+	if inputs.LivenessRequested && livenessComplete && total > 0 && liveSummary.Joined <= liveSummary.Pending {
 		livenessComplete = false
 		livenessReason = InputReasonNoObservations
 	}
@@ -2290,7 +2311,7 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 		ic := doc.InputCompleteness
 		ic.LivenessReason = sanitizeServedInputReason(ic.LivenessReason)
 		ic.DependenciesReason = sanitizeServedInputReason(ic.DependenciesReason)
-		if ic.LivenessRequested && ic.LivenessComplete && doc.LivenessSummary.Joined == 0 {
+		if ic.LivenessRequested && ic.LivenessComplete && doc.LivenessSummary.Joined <= doc.LivenessSummary.Pending {
 			ic.LivenessComplete = false
 			if ic.LivenessReason == "" {
 				ic.LivenessReason = InputReasonNoObservations
@@ -2303,10 +2324,12 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 			}
 		}
 		// Page generation requires an instant, unlike date-only dataset updates.
+		// Accept the same bounded source clock skew as the CLI input gate, while
+		// still requiring equal first/last page times and rejecting stale pages.
 		pageTime := func(raw string) string {
 			value := strings.TrimSpace(raw)
 			parsed, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil || parsed.IsZero() || parsed.After(nowUTC) {
+			if err != nil || parsed.IsZero() || parsed.After(nowUTC.Add(5*time.Minute)) {
 				return ""
 			}
 			return value
@@ -3432,6 +3455,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	})
 	if ls.Joined == 0 {
 		failed = append(failed, "liveness_joined=0")
+	} else if ls.Pending >= ls.Joined {
+		failed = append(failed, "liveness_observed=0")
 	}
 	if ls.Expected != doc.TotalDatasets {
 		failed = append(failed, fmt.Sprintf("liveness_expected=%d != total_datasets=%d", ls.Expected, doc.TotalDatasets))

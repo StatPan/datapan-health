@@ -1733,6 +1733,215 @@ func TestRunOnceRequiresValidLivenessObservationTimesAcrossPages(t *testing.T) {
 	}
 }
 
+func TestFetchLivenessRejectsInvalidStatusEnum(t *testing.T) {
+	generatedAt := freshTimestamp(time.Minute)
+	checkedAt := freshTimestamp(2 * time.Minute)
+	validStatuses := []string{
+		health.LivenessStatusOperational,
+		health.LivenessStatusSpecBroken,
+		health.LivenessStatusDegraded,
+		health.LivenessStatusPending,
+	}
+	ids := []string{"data_go_kr:1", "data_go_kr:2", "data_go_kr:3", "data_go_kr:4"}
+	t.Run("schema statuses", func(t *testing.T) {
+		entries := make([]map[string]any, 0, len(validStatuses))
+		for i, status := range validStatuses {
+			entry := livenessEntry(ids[i])
+			entry["status"] = status
+			entry["last_checked_at"] = checkedAt
+			entries = append(entries, entry)
+		}
+		body := livenessPageJSON(generatedAt, 0, len(entries), false, nil, entries)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		var calls atomic.Int64
+		var exceptions []health.ExceptionQueueItem
+		res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+		if !res.Complete || res.Err != nil || res.Reason != "" {
+			t.Fatalf("schema-valid liveness statuses rejected: %+v", res)
+		}
+		for i, id := range ids {
+			obs := res.Observations[id]
+			if !obs.Present || obs.Status != validStatuses[i] {
+				t.Fatalf("liveness status %q not preserved: %+v", validStatuses[i], obs)
+			}
+		}
+	})
+
+	invalidCases := []string{"", "unknown", "healthy", "PENDING", " operational", "operational "}
+	for i, status := range invalidCases {
+		t.Run("invalid status "+status, func(t *testing.T) {
+			valid := livenessEntry(ids[0])
+			valid["last_checked_at"] = checkedAt
+			invalid := livenessEntry(ids[1])
+			invalid["status"] = status
+			invalid["last_checked_at"] = checkedAt
+			body := livenessPageJSON(generatedAt, 0, 2, false, nil, []map[string]any{invalid, valid})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil || len(res.Observations) != 0 {
+				t.Fatalf("invalid liveness status %d accepted/failed wrong: %+v", i, res)
+			}
+			if !strings.Contains(res.Err.Error(), "invalid status") {
+				t.Fatalf("invalid status %d error=%q does not identify status admission", i, res.Err.Error())
+			}
+		})
+	}
+}
+
+func TestFetchLivenessAcceptsSchemaValidPendingWithoutObservation(t *testing.T) {
+	now := time.Now().UTC()
+	generatedAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
+	observedAt := now.Add(-2 * time.Minute).Format(time.RFC3339Nano)
+
+	entry := func(id, status string, lastChecked any) map[string]any {
+		item := livenessEntry(id)
+		item["status"] = status
+		item["last_checked_at"] = lastChecked
+		return item
+	}
+	body := livenessPageJSON(generatedAt, 0, 3, false, nil, []map[string]any{
+		entry("data_go_kr:1", health.LivenessStatusOperational, observedAt),
+		entry("data_go_kr:2", health.LivenessStatusPending, ""),
+		entry("data_go_kr:3", health.LivenessStatusDegraded, observedAt),
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	var calls atomic.Int64
+	var exceptions []health.ExceptionQueueItem
+	res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+	if !res.Complete || res.Err != nil || res.Reason != "" || res.Pages != 1 {
+		t.Fatalf("schema-valid pending page rejected: %+v", res)
+	}
+	if len(exceptions) != 0 {
+		t.Fatalf("schema-valid pending page produced exceptions: %+v", exceptions)
+	}
+	if obs := res.Observations["data_go_kr:1"]; !obs.Present || obs.Status != health.LivenessStatusOperational {
+		t.Fatalf("valid operational peer lost: %+v", obs)
+	}
+	if obs := res.Observations["data_go_kr:2"]; !obs.Present || obs.Status != health.LivenessStatusPending {
+		t.Fatalf("pending observation not preserved distinctly: %+v", obs)
+	}
+	if obs := res.Observations["data_go_kr:3"]; !obs.Present || obs.Status != health.LivenessStatusDegraded {
+		t.Fatalf("valid degraded peer lost: %+v", obs)
+	}
+
+	controls := []struct {
+		name  string
+		entry map[string]any
+	}{
+		{name: "missing clock", entry: func() map[string]any {
+			item := livenessEntry("data_go_kr:2")
+			item["status"] = health.LivenessStatusPending
+			return item
+		}()},
+		{name: "null clock", entry: entry("data_go_kr:2", health.LivenessStatusPending, nil)},
+		{name: "whitespace-only clock", entry: entry("data_go_kr:2", health.LivenessStatusPending, "   ")},
+		{name: "malformed clock", entry: entry("data_go_kr:2", health.LivenessStatusPending, "not-a-timestamp")},
+		{name: "non-string clock", entry: entry("data_go_kr:2", health.LivenessStatusPending, 1700000000)},
+		{name: "stale clock", entry: entry("data_go_kr:2", health.LivenessStatusPending, now.Add(-25*time.Hour).Format(time.RFC3339Nano))},
+		{name: "future clock beyond skew", entry: entry("data_go_kr:2", health.LivenessStatusPending, now.Add(6*time.Minute).Format(time.RFC3339Nano))},
+		{name: "clock after page generation", entry: entry("data_go_kr:2", health.LivenessStatusPending, now.Add(-30*time.Second).Format(time.RFC3339Nano))},
+	}
+	for _, tc := range controls {
+		t.Run(tc.name, func(t *testing.T) {
+			valid := entry("data_go_kr:1", health.LivenessStatusOperational, observedAt)
+			page := livenessPageJSON(generatedAt, 0, 2, false, nil, []map[string]any{tc.entry, valid})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(page))
+			}))
+			defer server.Close()
+			var calls atomic.Int64
+			var exceptions []health.ExceptionQueueItem
+			res := fetchLiveness(server.Client(), server.URL, health.RetryPolicy{MaxRetries: 0}, &calls, &exceptions)
+			if res.Complete || res.Reason != health.InputReasonParseFailed || res.Err == nil || len(res.Observations) != 0 {
+				t.Fatalf("invalid pending clock accepted/failed wrong: %+v", res)
+			}
+		})
+	}
+}
+
+func TestRunOncePreservesPendingDistinctionWithValidPeers(t *testing.T) {
+	ids := []string{"data_go_kr:1", "data_go_kr:2", "data_go_kr:3"}
+	now := time.Now().UTC()
+	generatedAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
+	observedAt := now.Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	entries := make([]map[string]any, 0, len(ids))
+	for i, id := range ids {
+		item := livenessEntry(id)
+		item["last_checked_at"] = observedAt
+		if i == 1 {
+			item["status"] = health.LivenessStatusPending
+			item["last_checked_at"] = ""
+		}
+		entries = append(entries, item)
+	}
+	page := livenessPageJSON(generatedAt, 0, len(entries), false, nil, entries)
+	livenessServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(page))
+	}))
+	defer livenessServer.Close()
+	dependenciesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validDependencyDocument()))
+	}))
+	defer dependenciesServer.Close()
+
+	dir := t.TempDir()
+	inventoryPath := writeDatasetInventory(t, dir, now, ids...)
+	outPath := filepath.Join(dir, "summary.json")
+	entriesPath := filepath.Join(dir, "entries.ndjson")
+	excPath := filepath.Join(dir, "queue.json")
+	gatePath := filepath.Join(dir, "gate.json")
+	passed, err := runOnce(
+		inventoryPath, "", "", "", "", livenessServer.URL, dependenciesServer.URL,
+		outPath, entriesPath, excPath, gatePath, "",
+		false, 1, time.Second, 5,
+		health.RetryPolicy{MaxRetries: 0}, true, health.DefaultSpecSweepGatePolicy(), health.SpecAutomationScheduled,
+	)
+	if err != nil || !passed {
+		t.Fatalf("pending page with valid peers failed: passed=%v err=%v", passed, err)
+	}
+	summaryBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemas.ValidateHealthSpecSweepV1(summaryBytes); err != nil {
+		t.Fatalf("summary schema invalid: %v", err)
+	}
+	var doc health.SpecSweepDocument
+	if err := json.Unmarshal(summaryBytes, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.InputCompleteness == nil || doc.InputCompleteness.Status != health.InputStatusComplete || !doc.InputCompleteness.LivenessComplete {
+		t.Fatalf("fetched pending page completeness wrong: %+v", doc.InputCompleteness)
+	}
+	ls := doc.LivenessSummary
+	if ls.Joined != len(ids) || ls.Expected != len(ids) || ls.Unjoined != 0 ||
+		ls.Operational != 2 || ls.Pending != 1 || ls.Degraded != 0 || ls.SpecBroken != 0 || !ls.FetchComplete {
+		t.Fatalf("pending observation misclassified: %+v", ls)
+	}
+	gateBytes, err := os.ReadFile(gatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gate health.SpecSweepGateResult
+	if err := json.Unmarshal(gateBytes, &gate); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.Passed {
+		t.Fatalf("pending observation page gate failed: %+v", gate)
+	}
+}
+
 func TestCrossStateDiagnosticAliasPreservesCanonicalOutputs(t *testing.T) {
 	dir := t.TempDir()
 	inventoryPath := writeSingleDatasetInventory(t, dir, time.Now().UTC())

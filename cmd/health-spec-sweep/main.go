@@ -300,22 +300,31 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 		if id == "" {
 			return livenessPageInfo{}, fmt.Errorf("liveness entry missing dataset_id")
 		}
+		status := e.Status
+		if !health.ValidLivenessStatus(status) {
+			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid status", id)
+		}
 		if e.LastCheckedAt == nil {
 			return livenessPageInfo{}, fmt.Errorf("liveness entry %q missing last_checked_at", id)
 		}
 		lastChecked := strings.TrimSpace(*e.LastCheckedAt)
-		if lastChecked == "" {
-			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has blank last_checked_at", id)
-		}
-		parsedLastChecked, timestampOK := parseContractTimestamp(lastChecked)
-		if !timestampOK {
-			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has malformed last_checked_at", id)
-		}
-		if !isFreshContractTimestamp(lastChecked, checkedAt) {
-			return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid or stale last_checked_at", id)
-		}
-		if pageGeneratedOK && parsedLastChecked.After(pageGeneratedAt) {
-			return livenessPageInfo{}, fmt.Errorf("liveness entry %q last_checked_at is after page generated_at", id)
+		// Schema-valid pending entries published before a first probe have an
+		// empty observation clock. Keep them pending without treating them as
+		// an executed observation; all supplied clocks still obey chronology.
+		if !(status == health.LivenessStatusPending && *e.LastCheckedAt == "") {
+			if lastChecked == "" {
+				return livenessPageInfo{}, fmt.Errorf("liveness entry %q has blank last_checked_at", id)
+			}
+			parsedLastChecked, timestampOK := parseContractTimestamp(lastChecked)
+			if !timestampOK {
+				return livenessPageInfo{}, fmt.Errorf("liveness entry %q has malformed last_checked_at", id)
+			}
+			if !isFreshContractTimestamp(lastChecked, checkedAt) {
+				return livenessPageInfo{}, fmt.Errorf("liveness entry %q has invalid or stale last_checked_at", id)
+			}
+			if pageGeneratedOK && parsedLastChecked.After(pageGeneratedAt) {
+				return livenessPageInfo{}, fmt.Errorf("liveness entry %q last_checked_at is after page generated_at", id)
+			}
 		}
 		if seen != nil {
 			if seen[id] {
@@ -325,7 +334,7 @@ func parseLivenessEntriesPage(body []byte, expectedOffset int, seen map[string]b
 		}
 		obs := health.DatasetLiveObservation{
 			Present:    true,
-			Status:     strings.TrimSpace(e.Status),
+			Status:     status,
 			HTTPStatus: e.HTTPStatus,
 			Reason:     strings.TrimSpace(e.Reason),
 			RawSummary: string(rawEntry),

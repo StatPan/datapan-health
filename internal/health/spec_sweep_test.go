@@ -1985,6 +1985,163 @@ func TestDateOnlyUpdateAtUTCMidnight(t *testing.T) {
 	}
 }
 
+func TestSweepRejectsInvalidLivenessStatus(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	inv := SpecSweepInventory{
+		SchemaVersion:        "datapan.health-coverage-inventory.v1",
+		GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Entries: []DatasetSpecInput{{
+			ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "daily", Status: "active",
+			OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
+		}},
+	}
+	inputs := SpecSweepInputs{
+		LivenessRequested: true, LivenessComplete: true, LivenessPages: 1,
+		LivenessGeneratedAtFirst: now.Format(time.RFC3339), LivenessGeneratedAtLast: now.Format(time.RFC3339),
+		DependenciesRequested: true, DependenciesComplete: true,
+	}
+	report := RunSpecSweepWithInputs(inv, nil,
+		map[string]DatasetLiveObservation{"data_go_kr:1": {Present: true, Status: "unknown"}},
+		SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled, inputs)
+	ic := report.Summary.InputCompleteness
+	if ic == nil || ic.Status != InputStatusPartial || ic.LivenessComplete || ic.LivenessReason != InputReasonParseFailed {
+		t.Fatalf("invalid liveness status not rejected: %+v", ic)
+	}
+	ls := report.Summary.LivenessSummary
+	if ls.Joined != 0 || ls.Operational != 0 || ls.Expected != 1 || ls.Unjoined != 1 || ls.FetchComplete {
+		t.Fatalf("invalid liveness status counted as joined: %+v", ls)
+	}
+	if gate := EvaluateSpecSweepGate(report.Summary, DefaultSpecSweepGatePolicy()); gate.Passed {
+		t.Fatalf("invalid liveness status passed gate: %+v", gate)
+	}
+}
+
+func TestPendingObservationIsNotExecutedEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	inv := SpecSweepInventory{
+		SchemaVersion:        "datapan.health-coverage-inventory.v1",
+		GeneratedAt:          now.Add(-time.Minute).Format(time.RFC3339),
+		SourceRegistrySHA256: strings.Repeat("a", 64),
+		Entries: []DatasetSpecInput{{
+			ID: "data_go_kr:1", Source: "data_go_kr", UpdateCadence: "daily", Status: "active",
+			OperationsCount: 1, LastUpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
+		}},
+	}
+	inputs := SpecSweepInputs{
+		LivenessRequested: true, LivenessComplete: true, LivenessPages: 1,
+		LivenessGeneratedAtFirst: now.Format(time.RFC3339), LivenessGeneratedAtLast: now.Format(time.RFC3339),
+		DependenciesRequested: true, DependenciesComplete: true,
+	}
+	report := RunSpecSweepWithInputs(inv, nil,
+		map[string]DatasetLiveObservation{"data_go_kr:1": {Present: true, Status: LivenessStatusPending, Reason: "HTTP_401_AUTH"}},
+		SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled, inputs)
+	if ic := report.Summary.InputCompleteness; ic == nil || ic.LivenessComplete || ic.LivenessReason != InputReasonNoObservations {
+		t.Error("all-pending feed must not establish observed liveness")
+	}
+	doc := consistentGateDoc()
+	doc.LivenessSummary.Pending = doc.LivenessSummary.Joined
+	doc.LivenessSummary.Operational = 0
+	if EvaluateSpecSweepGate(doc, DefaultSpecSweepGatePolicy()).Passed {
+		t.Error("all-pending snapshot passed gate")
+	}
+	ls := report.Summary.LivenessSummary
+	if ls.Joined != 1 || ls.Pending != 1 || ls.Operational != 0 || ls.Degraded != 0 || ls.SpecBroken != 0 || ls.AuthGated != 0 {
+		t.Fatalf("pending observation counted as executed evidence: %+v", ls)
+	}
+	if report.Summary.DefectCounts.MissingKey != 0 {
+		t.Fatalf("pending observation implied missing key defect: %+v", report.Summary.DefectCounts)
+	}
+}
+
+func TestSummaryServeAllowsCLIClockSkewWithoutWeakeningChronology(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	fixture := func() SpecSweepDocument {
+		doc, _ := buildFreshSweepSummary(t, now)
+		doc.GeneratedAt = now.Format(time.RFC3339)
+		doc.Provenance.SweptAt = doc.GeneratedAt
+		return doc
+	}
+
+	accepted := []struct {
+		name   string
+		offset time.Duration
+	}{
+		{name: "within past", offset: -time.Minute},
+		{name: "four minutes ahead", offset: 4 * time.Minute},
+		{name: "five minute inclusive bound", offset: 5 * time.Minute},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := fixture()
+			stamp := now.Add(tc.offset).Format(time.RFC3339Nano)
+			doc.InputCompleteness.LivenessPages = 2
+			doc.InputCompleteness.LivenessGeneratedAtFirst = stamp
+			doc.InputCompleteness.LivenessGeneratedAtLast = stamp
+			doc.InputCompleteness.LivenessGeneratedAtConsistent = true
+			if err := normalizeServedSummary(&doc, now); err != nil {
+				t.Fatal(err)
+			}
+			ic := doc.InputCompleteness
+			if ic.Status != InputStatusComplete || !ic.LivenessComplete || !ic.LivenessGeneratedAtConsistent ||
+				ic.LivenessGeneratedAtFirst != stamp || ic.LivenessGeneratedAtLast != stamp ||
+				!doc.LivenessSummary.FetchComplete || doc.Stale {
+				t.Fatalf("CLI-accepted page skew rejected by public coverage: %+v stale=%v", ic, doc.Stale)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name                string
+		first, last         string
+		wantFirst, wantLast string
+	}{
+		{
+			name:      "beyond five minute bound",
+			first:     now.Add(5*time.Minute + time.Nanosecond).Format(time.RFC3339Nano),
+			last:      now.Add(5*time.Minute + time.Nanosecond).Format(time.RFC3339Nano),
+			wantFirst: "",
+			wantLast:  "",
+		},
+		{
+			name:      "mixed within and beyond bound",
+			first:     now.Add(4 * time.Minute).Format(time.RFC3339Nano),
+			last:      now.Add(5*time.Minute + time.Nanosecond).Format(time.RFC3339Nano),
+			wantFirst: now.Add(4 * time.Minute).Format(time.RFC3339Nano),
+			wantLast:  "",
+		},
+		{
+			name:      "mismatched timestamps within bound",
+			first:     now.Add(3 * time.Minute).Format(time.RFC3339Nano),
+			last:      now.Add(4 * time.Minute).Format(time.RFC3339Nano),
+			wantFirst: now.Add(3 * time.Minute).Format(time.RFC3339Nano),
+			wantLast:  now.Add(4 * time.Minute).Format(time.RFC3339Nano),
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := fixture()
+			doc.InputCompleteness.LivenessPages = 2
+			doc.InputCompleteness.LivenessGeneratedAtFirst = tc.first
+			doc.InputCompleteness.LivenessGeneratedAtLast = tc.last
+			doc.InputCompleteness.LivenessGeneratedAtConsistent = true
+			if err := normalizeServedSummary(&doc, now); err != nil {
+				t.Fatal(err)
+			}
+			ic := doc.InputCompleteness
+			if ic.Status != InputStatusPartial || ic.LivenessComplete || ic.LivenessGeneratedAtConsistent || doc.LivenessSummary.FetchComplete {
+				t.Fatalf("invalid chronological page times served complete: %+v", ic)
+			}
+			if ic.LivenessGeneratedAtFirst != tc.wantFirst || ic.LivenessGeneratedAtLast != tc.wantLast {
+				t.Fatalf("chronological page timestamps normalized wrong: got (%q, %q) want (%q, %q)",
+					ic.LivenessGeneratedAtFirst, ic.LivenessGeneratedAtLast, tc.wantFirst, tc.wantLast)
+			}
+		})
+	}
+}
+
 func TestFutureUpdatedAtBoundariesMatchLookup(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	missing := MissingCauseMissingUpdatedAt
