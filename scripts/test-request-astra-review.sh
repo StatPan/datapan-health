@@ -19,6 +19,22 @@ FAIL=0
 SKIP=0
 TMP_DIR="$(mktemp -d)"
 printf 'Review test artifacts: %s\n' "$TMP_DIR" >&2
+REAL_GIRA="$(command -v gira || true)"
+export REAL_GIRA
+TEST_XDG_CONFIG_HOME="$TMP_DIR/xdg-config"
+mkdir -p "$TEST_XDG_CONFIG_HOME"
+export TEST_XDG_CONFIG_HOME
+GIRA_BACKEND="$TMP_DIR/gira-backend"
+cat <<'EOF' > "$GIRA_BACKEND"
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -z "${XDG_CONFIG_HOME+x}" ]; then
+  export XDG_CONFIG_HOME="${TEST_XDG_CONFIG_HOME:?}"
+fi
+exec "${REAL_GIRA:?}" "$@"
+EOF
+chmod +x "$GIRA_BACKEND"
+export GIRA_BACKEND
 ISO_DIR="$TMP_DIR/isolated-clone"
 git clone -q --no-local "$ROOT_DIR" "$ISO_DIR"
 ISO_REAL="$(cd "$ISO_DIR" && pwd -P)"
@@ -194,6 +210,9 @@ PY
 mkdir -p "$SPY_BIN"
 cat <<'EOF' > "$SPY_BIN/gira"
 #!/usr/bin/env bash
+if [[ "${1-}" == "config" && "${2-}" == "storage" ]]; then
+  exec "${GIRA_BACKEND:?}" "$@"
+fi
 echo "$*" >> "$SPY_LOG"
 if [[ "$*" == *"--dry-run"* ]]; then
   python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
@@ -217,8 +236,10 @@ EOF
 chmod +x "$SPY_BIN/gira" "$SPY_BIN/gh"
 
 python3 - "$REQ_GH_PR_JSON" "$REQ_GIRA_DRYRUN_JSON" "$REQ_HEAD" "$BASE_A" "$ISO_REAL" <<'PY'
-import json, sys
+import json, os, sys
 pr_path, dry_path, head, base, workdir = sys.argv[1:6]
+state_root = os.path.join(os.path.dirname(dry_path), "gira-state-out")
+run_dir = os.path.join(state_root, "runs", "reviewer-run-fixture")
 with open(pr_path, "w", encoding="utf-8") as f:
     json.dump({
         "number": 191,
@@ -248,6 +269,11 @@ with open(dry_path, "w", encoding="utf-8") as f:
             "head_sha": head,
             "base_ref": "main",
             "base_sha": base,
+            "manifest_path": os.path.join(run_dir, "manifest.json"),
+            "prompt_path": os.path.join(run_dir, "prompt.json"),
+            "event_log_path": os.path.join(run_dir, "events.jsonl"),
+            "stderr_log_path": os.path.join(run_dir, "stderr.log"),
+            "result_path": os.path.join(run_dir, "result.md"),
         },
     }, f)
 PY
@@ -1018,6 +1044,209 @@ else
 fi
 check_no_verdict_words "request caller workdir CDPATH positive combined stdout+stderr" "$CDPATH_POS_BOTH"
 
+# Regression #190 F2: legacy .git/info/grafts metadata can rewrite Git ancestry
+# while leaving HEAD, tree bytes, and clean status intact; it must fail closed
+# before any gh/gira call or reviewer launch, and clean controls stay accepted.
+GRAFT_CLONE="$TMP_DIR/legacy-graft-clone"
+git clone -q --no-local "$ROOT_DIR" "$GRAFT_CLONE"
+printf '%s\n' "$REQ_HEAD" > "$GRAFT_CLONE/.git/info/grafts"
+if [ -f "$GRAFT_CLONE/.git/info/grafts" ]; then
+  record_pass "fixture legacy .git/info/grafts prepared"
+else
+  record_fail "fixture legacy .git/info/grafts setup failed"
+fi
+expect_workdir_rejected "request clone legacy .git/info/grafts rejected" 1 "legacy .git/info/grafts" "$GRAFT_CLONE"
+
+GRAFT_SYMLINK_CLONE="$TMP_DIR/legacy-graft-symlink-clone"
+git clone -q --no-local "$ROOT_DIR" "$GRAFT_SYMLINK_CLONE"
+ln -s missing-graft-target "$GRAFT_SYMLINK_CLONE/.git/info/grafts"
+expect_workdir_rejected "request clone symlinked legacy graft path rejected" 1 "legacy .git/info/grafts" "$GRAFT_SYMLINK_CLONE"
+
+GRAFT_UNREADABLE_CLONE="$TMP_DIR/legacy-graft-unreadable-clone"
+git clone -q --no-local "$ROOT_DIR" "$GRAFT_UNREADABLE_CLONE"
+GRAFT_INFO_MODE="$(stat -c '%a' "$GRAFT_UNREADABLE_CLONE/.git/info")"
+chmod 000 "$GRAFT_UNREADABLE_CLONE/.git/info"
+if [ "$(id -u)" -eq 0 ]; then
+  record_skip "request clone uninspectable legacy graft path fails closed (running as root)"
+else
+  expect_workdir_rejected "request clone uninspectable legacy graft path fails closed" 1 "could not inspect clone legacy .git/info/grafts" "$GRAFT_UNREADABLE_CLONE"
+fi
+chmod "$GRAFT_INFO_MODE" "$GRAFT_UNREADABLE_CLONE/.git/info"
+
+# Regression #190 F1: effective Gira state/output paths (explicit, default/configured,
+# relative, and symlink-parent forms) must physically stay outside both checkouts and
+# their Git metadata before any dispatch; safe outside controls remain accepted.
+expect_state_path_rejected() {
+  local name="$1"
+  local want="$2"
+  local pattern="$3"
+  local workdir="$4"
+  local state_root="$5"
+  local want_calls="$6"
+  shift 6
+  local -a state_args=(
+    "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190
+    --workdir "$workdir" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  )
+  if [ "$state_root" != "__OMIT__" ]; then
+    state_args+=(--state-root "$state_root")
+  fi
+  reset_spy
+  run_capture env PATH="$SPY_BIN:$PATH" "$@" "${state_args[@]}"
+  local calls gh_empty=1
+  calls="$(spy_count)"
+  if [ "$want_calls" -eq 0 ] && [ -s "$REQ_GH_LOG" ]; then
+    gh_empty=0
+  fi
+  if [ "$LAST_RC" -eq "$want" ] && [ "$calls" -eq "$want_calls" ] \
+    && [ "$gh_empty" -eq 1 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+    && printf '%s' "$LAST_ERR" | grep -qF -- "$pattern"; then
+    record_pass "$name (exit=$LAST_RC calls=$calls launch=0)"
+  else
+    record_fail "$name (want_exit=$want got_exit=$LAST_RC calls=$calls want_calls=$want_calls gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0)) out=$LAST_OUT err=$LAST_ERR"
+  fi
+  check_no_verdict_words "$name combined stdout+stderr" "$LAST_BOTH"
+}
+
+run_request_expect_sent() {
+  local name="$1"
+  local workdir="$2"
+  local state_root="$3"
+  shift 3
+  local -a state_args=(
+    "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190
+    --workdir "$workdir" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+  )
+  if [ "$state_root" != "__OMIT__" ]; then
+    state_args+=(--state-root "$state_root")
+  fi
+  reset_spy
+  run_capture env PATH="$SPY_BIN:$PATH" "$@" "${state_args[@]}"
+  if [ "$LAST_RC" -eq 0 ] && [ "$(spy_count)" -eq 2 ] \
+    && [ "$(wc -l < "$APPLY_LAUNCH_LOG" | tr -d ' ')" -eq 1 ] \
+    && printf '%s' "$LAST_OUT" | grep -qE "^REQUEST_SENT request_id=reviewer-run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} repo=StatPan/test pr=191 head=${REQ_HEAD}$"; then
+    record_pass "$name"
+  else
+    record_fail "$name rc=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
+  fi
+  check_no_verdict_words "$name combined stdout+stderr" "$LAST_BOTH"
+}
+
+STATE_OUTSIDE="$TMP_DIR/safe-gira-state"
+expect_state_path_rejected "request explicit state root inside reviewer clone rejected" 1 "must stay outside" "$ISO_DIR" "$ISO_DIR/review-state" 0
+expect_state_path_rejected "request explicit state root inside caller checkout rejected" 1 "must stay outside" "$ISO_DIR" "$ROOT_DIR/review-state" 0
+expect_state_path_rejected "request explicit state root inside reviewer Git metadata rejected" 1 "must stay outside" "$ISO_DIR" "$ISO_DIR/.git/review-state" 0
+expect_state_path_rejected "request explicit state root inside caller Git metadata rejected" 1 "must stay outside" "$ISO_DIR" "$ROOT_DIR/.git/review-state" 0
+expect_state_path_rejected "request explicit relative state root inside caller rejected" 1 "must stay outside" "$ISO_DIR" "./review-state-relative" 0
+expect_state_path_rejected "request default XDG state root inside reviewer clone rejected" 1 "must stay outside" "$ISO_DIR" "__OMIT__" 0 XDG_CONFIG_HOME="$ISO_DIR/xdg-config"
+expect_state_path_rejected "request default HOME state root inside caller checkout rejected" 1 "must stay outside" "$ISO_DIR" "__OMIT__" 0 XDG_CONFIG_HOME= HOME="$ROOT_DIR/fake-home"
+
+STATE_CFG_INSIDE="$TMP_DIR/state-config-inside"
+mkdir -p "$STATE_CFG_INSIDE/gira"
+cat > "$STATE_CFG_INSIDE/gira/config.yaml" <<EOF
+default_owner: StatPan
+paths:
+  state_root: "$ISO_DIR/config-state"
+EOF
+expect_state_path_rejected "request global configured state root inside reviewer clone rejected" 1 "must stay outside" "$ISO_DIR" "__OMIT__" 0 XDG_CONFIG_HOME="$STATE_CFG_INSIDE"
+
+STATE_CFG_RELATIVE="$TMP_DIR/state-config-relative"
+mkdir -p "$STATE_CFG_RELATIVE/gira"
+printf 'paths:\n  state_root: review-state-relative\n' > "$STATE_CFG_RELATIVE/gira/config.yaml"
+expect_state_path_rejected "request global relative state root inside caller rejected" 1 "must stay outside" "$ISO_DIR" "__OMIT__" 0 XDG_CONFIG_HOME="$STATE_CFG_RELATIVE"
+
+STATE_CFG_BAD="$TMP_DIR/state-config-bad"
+mkdir -p "$STATE_CFG_BAD/gira"
+printf 'paths:\n\tstate_root: /tmp/uninspectable\n' > "$STATE_CFG_BAD/gira/config.yaml"
+expect_state_path_rejected "request malformed global state config fails closed" 1 "could not inspect Gira default state root configuration" "$ISO_DIR" "__OMIT__" 0 XDG_CONFIG_HOME="$STATE_CFG_BAD"
+
+ln -s "$ISO_DIR" "$TMP_DIR/state-link-reviewer"
+expect_state_path_rejected "request symlink parent state root into reviewer clone rejected" 1 "must stay outside" "$ISO_DIR" "$TMP_DIR/state-link-reviewer/nested/state" 0
+ln -s "$ROOT_DIR/.git" "$TMP_DIR/state-link-caller-git"
+expect_state_path_rejected "request symlink parent state root into caller Git metadata rejected" 1 "must stay outside" "$ISO_DIR" "$TMP_DIR/state-link-caller-git/state" 0
+
+STATE_RUNS_LINK="$TMP_DIR/state-runs-link-outside"
+mkdir -p "$STATE_RUNS_LINK"
+ln -s "$ISO_DIR" "$STATE_RUNS_LINK/runs"
+expect_state_path_rejected "request symlinked runs output directory into reviewer clone rejected" 1 "must stay outside" "$ISO_DIR" "$STATE_RUNS_LINK" 0
+
+ln -s state-loop-b "$TMP_DIR/state-loop-a"
+ln -s state-loop-a "$TMP_DIR/state-loop-b"
+expect_state_path_rejected "request state root symlink loop fails closed" 1 "could not resolve Gira state path" "$ISO_DIR" "$TMP_DIR/state-loop-a/state" 0
+
+STATE_DENIED="$TMP_DIR/state-denied-parent"
+mkdir -p "$STATE_DENIED"
+chmod 000 "$STATE_DENIED"
+if [ "$(id -u)" -eq 0 ]; then
+  record_skip "request uninspectable state root parent fails closed (running as root)"
+else
+  expect_state_path_rejected "request uninspectable state root parent fails closed" 1 "could not resolve Gira state path" "$ISO_DIR" "$STATE_DENIED/state" 0
+fi
+chmod 700 "$STATE_DENIED"
+
+ln -s missing-state-target "$TMP_DIR/state-dangling"
+expect_state_path_rejected "request dangling state root symlink fails closed" 1 "could not resolve Gira state path" "$ISO_DIR" "$TMP_DIR/state-dangling" 0
+
+STATE_PREEXIST="$TMP_DIR/state-preexisting-run"
+mkdir -p "$STATE_PREEXIST/runs/reviewer-run-preexisting"
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ISO_DIR" --head "$REQ_HEAD" --request-id reviewer-run-preexisting --state-root "$STATE_PREEXIST" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 1 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$REQ_GH_LOG" ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "Gira run directory already exists"; then
+  record_pass "request preexisting run directory rejected before dispatch (exit=$LAST_RC calls=0)"
+else
+  record_fail "request preexisting run directory rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request preexisting run directory combined stdout+stderr" "$LAST_BOTH"
+
+STATE_MANIFEST_INSIDE_JSON="$(printf '"%s"' "$ISO_DIR/review-manifest-probe.json")"
+STATE_MANIFEST_DRYRUN="$TMP_DIR/dry-state-manifest-inside.json"
+make_manifest_variant "$STATE_MANIFEST_DRYRUN" manifest_path "$STATE_MANIFEST_INSIDE_JSON"
+expect_state_path_rejected "request dry-run manifest path inside reviewer clone rejected before apply" 1 "must stay outside" "$ISO_DIR" "$STATE_OUTSIDE" 1 REQ_GIRA_DRYRUN_JSON="$STATE_MANIFEST_DRYRUN"
+
+STATE_MISSING_FIELD_DRYRUN="$TMP_DIR/dry-state-missing-field.json"
+python3 -B -I - "$REQ_GIRA_DRYRUN_JSON" "$STATE_MISSING_FIELD_DRYRUN" <<'PY'
+import json, sys
+src, out = sys.argv[1:3]
+with open(src, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+del data["manifest"]["prompt_path"]
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(data, handle)
+PY
+expect_state_path_rejected "request dry-run preview missing artifact field rejected before apply" 1 "missing or invalid Gira dry-run run artifact path: prompt_path" "$ISO_DIR" "$STATE_OUTSIDE" 1 REQ_GIRA_DRYRUN_JSON="$STATE_MISSING_FIELD_DRYRUN"
+
+mkdir -p "$STATE_OUTSIDE"
+run_request_expect_sent "request explicit state root outside checkouts accepted" "$ISO_DIR" "$STATE_OUTSIDE"
+
+STATE_CFG_OUTSIDE="$TMP_DIR/state-config-outside"
+mkdir -p "$STATE_CFG_OUTSIDE/gira"
+cat > "$STATE_CFG_OUTSIDE/gira/config.yaml" <<EOF
+paths:
+  state_root: "$TMP_DIR/configured-outside-state"
+EOF
+run_request_expect_sent "request global configured state root outside checkouts accepted" "$ISO_DIR" "__OMIT__" XDG_CONFIG_HOME="$STATE_CFG_OUTSIDE"
+
+STATE_OUTSIDE_LINK_TARGET="$TMP_DIR/safe-gira-state-symlink-target"
+mkdir -p "$STATE_OUTSIDE_LINK_TARGET"
+ln -s "$STATE_OUTSIDE_LINK_TARGET" "$TMP_DIR/state-link-outside"
+run_request_expect_sent "request state root via outside symlink parent accepted" "$ISO_DIR" "$TMP_DIR/state-link-outside/state"
+
+STATE_RELATIVE_OUTSIDE="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], os.getcwd()), end="")' "$TMP_DIR/relative-outside-state")"
+run_request_expect_sent "request relative state root outside checkouts accepted" "$ISO_DIR" "$STATE_RELATIVE_OUTSIDE"
+
+STATE_TILDE_HOME="$TMP_DIR/state-tilde-home"
+mkdir -p "$STATE_TILDE_HOME"
+# Pass a literal tilde so the helper, not this shell, expands it against the fixture HOME.
+# shellcheck disable=SC2088
+run_request_expect_sent "request tilde state root expands outside checkouts accepted" "$ISO_DIR" "~/safe-tilde-state" HOME="$STATE_TILDE_HOME"
+STATE_TILDE_REAL="$(python3 -B -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]), end="")' "$STATE_TILDE_HOME/safe-tilde-state")"
+if [ "$(grep -cF -- "--state-root $STATE_TILDE_REAL " "$SPY_LOG")" -eq 2 ]; then
+  record_pass "request pinned resolved state root on both preview and apply"
+else
+  record_fail "request pinned state root missing on preview/apply: expected=$STATE_TILDE_REAL log=$(cat "$SPY_LOG")"
+fi
+
 # Regression F2: clone object storage must be physically independent (no shared
 # .git/objects via symlinks, nested symlinks, hardlinks, or Git metadata redirection).
 OBJ_ROOT_LINK_CLONE="$TMP_DIR/objects-root-link-clone"
@@ -1461,6 +1690,9 @@ FAIL_LOG="$TMP_DIR/fail-calls.log"
 mkdir -p "$FAIL_BIN"
 cat <<EOF > "$FAIL_BIN/gira"
 #!/usr/bin/env bash
+if [[ "\${1-}" == "config" && "\${2-}" == "storage" ]]; then
+  exec "\${GIRA_BACKEND:?}" "\$@"
+fi
 echo "\$*" >> "$FAIL_LOG"
 echo "확인됨 확인 안 됨 관측 불가"
 echo "mock runner failure 확인됨 확인 안 됨 관측 불가" >&2
@@ -1484,6 +1716,9 @@ APPLY_FAIL_LOG="$TMP_DIR/apply-fail-calls.log"
 mkdir -p "$APPLY_FAIL_BIN"
 cat <<EOF > "$APPLY_FAIL_BIN/gira"
 #!/usr/bin/env bash
+if [[ "\${1-}" == "config" && "\${2-}" == "storage" ]]; then
+  exec "\${GIRA_BACKEND:?}" "\$@"
+fi
 echo "\$*" >> "$APPLY_FAIL_LOG"
 if [[ "\$*" == *"--dry-run"* ]]; then
   python3 "\${DRYRUN_RENDER:?}" "\${REQ_GIRA_DRYRUN_JSON:?}" "\$@"
@@ -1515,6 +1750,9 @@ MUTATE_APPLY_BIN="$TMP_DIR/mutate-apply-bin"
 mkdir -p "$MUTATE_APPLY_BIN"
 cat <<'EOF' > "$MUTATE_APPLY_BIN/gira"
 #!/usr/bin/env bash
+if [[ "${1-}" == "config" && "${2-}" == "storage" ]]; then
+  exec "${GIRA_BACKEND:?}" "$@"
+fi
 echo "$*" >> "${MUTATE_LOG:?}"
 if [[ "$*" == *"--dry-run"* ]]; then
   python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"
@@ -1563,6 +1801,9 @@ UNSUPPORTED_LOG="$TMP_DIR/unsupported-engine-calls.log"
 mkdir -p "$UNSUPPORTED_ENGINE_BIN"
 cat <<'EOF' > "$UNSUPPORTED_ENGINE_BIN/gira"
 #!/usr/bin/env bash
+if [[ "${1-}" == "config" && "${2-}" == "storage" ]]; then
+  exec "${GIRA_BACKEND:?}" "$@"
+fi
 echo "$*" >> "${UNSUPPORTED_LOG:?}"
 if [[ "$*" == *"--dry-run"* ]]; then
   python3 "${DRYRUN_RENDER:?}" "${REQ_GIRA_DRYRUN_JSON:?}" "$@"

@@ -22,9 +22,12 @@ done
 #       .git directory (no symlinked or hardlinked Git metadata, including the index), a complete
 #       intact local object database verified offline with git fsck --full, and a physical object
 #       store (no symlinked/hardlinked objects), no borrowed object alternates, no partial/promisor
-#       clone configuration or markers, no extra/untracked/ignored files, tracked regular file and
-#       symlink contents and modes matching the unfiltered HEAD tree, no Git replacement refs, and
-#       no inherited Git environment overrides. The original worktree and linked
+#       clone configuration or markers, no legacy .git/info/grafts metadata, no extra/untracked/
+#       ignored files, tracked regular file and symlink contents and modes matching the unfiltered
+#       HEAD tree, no Git replacement refs, and no inherited Git environment overrides. Effective
+#       Gira state/output paths (default or --state-root, physically resolved including relative
+#       and symlink paths, plus reported dry-run artifact paths) must stay outside the caller and
+#       reviewer checkouts and their Git metadata. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
 #       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
 #       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
@@ -106,9 +109,11 @@ Usage:
   request requires an explicit issue ticket (`--ticket`) and a clean, independent full clone root
   (`--workdir`, exact remote PR HEAD, outside and not sharing Git metadata including the index or
   object storage with the original worktree, complete and intact local Git objects verified
-  offline without partial/promisor clones, no extra/ignored files, tracked file and symlink
-  contents/modes matching the unfiltered HEAD tree, no Git replacement refs). The remote PR is
-  resolved with
+  offline without partial/promisor clones, no legacy .git/info/grafts metadata, no extra/ignored
+  files, tracked file and symlink contents/modes matching the unfiltered HEAD tree, no Git
+  replacement refs). Effective Gira state/output paths (default or --state-root, physically
+  resolved including relative and symlink paths) must stay outside the caller and reviewer
+  checkouts and their Git metadata. The remote PR is resolved with
   `gh pr view`; Gira dry-run manifest fields must match
   before launch. The reviewer returns evidence only (no posting, commits, pushes, or mutations);
   a trusted recorder posts the receipt separately via `gira run receipt`.
@@ -578,12 +583,190 @@ sys.exit(0)
 PY
 }
 
+# Reject legacy Git graft metadata in the reviewer clone before any dispatch.
+# Missing graft paths are allowed; any present entry or inspection error fails closed.
+inspect_legacy_grafts() {
+  local git_dir="$1"
+  python3 - "$git_dir" <<'PY'
+import errno, os, sys
+
+path = os.path.join(sys.argv[1], "info", "grafts")
+try:
+    os.lstat(path)
+except OSError as exc:
+    if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+        sys.exit(0)
+    print("could not inspect clone legacy .git/info/grafts", end="")
+    sys.exit(1)
+print("legacy .git/info/grafts are not allowed", end="")
+sys.exit(1)
+PY
+}
+
+# Validate Gira effective state/output paths outside both checkouts and Git metadata.
+# Resolve an explicit trimmed --state-root (~/relative once) or Gira's `config storage
+# --json` runtime_state_root surface, pin it via --state-root for preview and apply, and
+# strictly check ancestors/run dirs plus the five required dry-run manifest artifact paths.
+inspect_gira_state_paths() {
+  local mode="$1"
+  local state_root_arg="$2"
+  local run_id="$3"
+  local manifest_file="$4"
+  shift 4
+  python3 - "$mode" "$state_root_arg" "$run_id" "$manifest_file" "$@" <<'PY'
+import errno, json, os, subprocess, sys
+ARTIFACTS = ("manifest_path", "prompt_path", "event_log_path", "stderr_log_path", "result_path")
+STATE_FILES = ("manifest.json", "prompt.json", "events.jsonl", "stderr.log", "result.md")
+CONFIG_ERR = "could not inspect Gira default state root configuration"
+OUTSIDE_ERR = "Gira state/output path must stay outside caller and reviewer checkouts and Git metadata"
+
+class Invalid(Exception):
+    pass
+
+def esc(text):
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+def bad(path):
+    return Invalid(f"could not resolve Gira state path {esc(path)}")
+
+def default_state_root():
+    try:
+        proc = subprocess.run(["gira", "config", "storage", "--json"], capture_output=True, text=True, check=False)
+        report = json.loads(proc.stdout) if proc.returncode == 0 else None
+        surfaces = report.get("surfaces") if isinstance(report, dict) and not report.get("warnings") else None
+        hits = [s for s in surfaces if isinstance(s, dict) and s.get("name") == "runtime_state_root"] if isinstance(surfaces, list) else []
+        path = hits[0].get("path") if len(hits) == 1 else None
+    except (OSError, TypeError, ValueError) as exc:
+        raise Invalid(CONFIG_ERR) from exc
+    if not isinstance(path, str) or not os.path.isabs(path) or "\n" in path or "\r" in path:
+        raise Invalid(CONFIG_ERR)
+    return path
+
+def explicit_root(value, env):
+    value = value.strip()
+    if not value:
+        raise bad(value)
+    if value == "~" or value.startswith("~/"):
+        home = env.get("HOME", "")
+        if not os.path.isabs(home):
+            raise bad(value)
+        value = home + value[1:]
+    if not os.path.isabs(value):
+        value = os.path.join(os.getcwd(), value)
+    value = os.path.normpath(value)
+    if "\n" in value or "\r" in value:
+        raise bad(value)
+    return value
+
+def resolve_strict(path):
+    probe, tail = path, []
+    while True:
+        try:
+            os.lstat(probe)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR):
+                raise bad(path) from exc
+            parent, name = os.path.split(probe)
+            if not name or parent == probe:
+                raise bad(path) from exc
+            tail.append(name)
+            probe = parent
+            continue
+        try:
+            resolved = os.path.realpath(probe, strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise bad(path) from exc
+        if os.path.isdir(resolved) and not os.access(resolved, os.R_OK | os.X_OK):
+            raise Invalid(f"could not resolve Gira state path {esc(path)} (unreadable)")
+        if tail and not os.path.isdir(resolved):
+            raise bad(path)
+        if tail:
+            resolved = os.path.normpath(os.path.join(resolved, *reversed(tail)))
+        if "\n" in resolved or "\r" in resolved:
+            raise bad(path)
+        return resolved, not tail
+
+def reject_inside(path, protected):
+    for root in protected:
+        if root == "/" or path == root or path.startswith(root + "/"):
+            raise Invalid(OUTSIDE_ERR)
+
+def validate_root(root_arg, run_id, protected, env):
+    raw = explicit_root(root_arg, env) if root_arg != "" else default_state_root()
+    raw = os.path.normpath(raw)
+    root, existed = resolve_strict(raw)
+    reject_inside(root, protected)
+    if existed and not os.path.isdir(root):
+        raise Invalid(f"Gira state path is not a directory: {esc(raw)}")
+    runs = os.path.join(root, "runs")
+    run_dir = os.path.join(runs, run_id)
+    for index, directory in enumerate((runs, run_dir)):
+        resolved, existed = resolve_strict(directory)
+        reject_inside(resolved, protected)
+        if existed and not os.path.isdir(resolved):
+            raise Invalid(f"Gira state path is not a directory: {esc(directory)}")
+        if index == 1 and existed:
+            raise Invalid(f"Gira run directory already exists: {esc(resolved)}")
+    for name in STATE_FILES:
+        resolved, _ = resolve_strict(os.path.join(run_dir, name))
+        reject_inside(resolved, protected)
+    return root
+
+def validate_manifest(manifest_file, protected):
+    try:
+        with open(manifest_file, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception as exc:
+        raise Invalid("could not inspect Gira dry-run run artifact paths") from exc
+    manifest = data.get("manifest") if isinstance(data, dict) else None
+    if not isinstance(manifest, dict):
+        raise Invalid("could not inspect Gira dry-run run artifact paths")
+    for field in ARTIFACTS:
+        if field not in manifest:
+            raise Invalid(f"missing or invalid Gira dry-run run artifact path: {field}")
+        value = manifest[field]
+        if not isinstance(value, str) or not os.path.isabs(value) or "\n" in value or "\r" in value:
+            raise Invalid(f"invalid Gira dry-run run artifact path: {field}")
+        resolved, _ = resolve_strict(os.path.normpath(value))
+        reject_inside(resolved, protected)
+
+def main(argv):
+    if len(argv) < 4:
+        print("invalid_state_validator_arguments", end="")
+        return 1
+    mode, root_arg, run_id, manifest_file = argv[0:4]
+    protected = [os.path.normpath(value) for value in argv[4:] if value]
+    if not protected:
+        print("could not inspect caller and reviewer Git roots", end="")
+        return 1
+    try:
+        if mode == "root":
+            print(validate_root(root_arg, run_id, protected, os.environ), end="")
+        elif mode == "manifest":
+            validate_manifest(manifest_file, protected)
+        else:
+            raise Invalid("invalid Gira state validation mode")
+    except Invalid as exc:
+        print(str(exc), end="")
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PY
+}
+
+CALLER_CHECKOUT_REAL=""
+CALLER_GIT_DIR_REAL=""
+CALLER_GIT_COMMON_REAL=""
+REVIEWER_CHECKOUT_REAL=""
+REVIEWER_GIT_DIR_REAL=""
 ISOLATED_WORKDIR=""
 validate_isolated_workdir() {
   # Keep every validation command offline, including Git versions predating GIT_NO_LAZY_FETCH.
   local -x GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
   local raw="$1"
-  local work_real orig_real orig_common work_common
+  local work_real orig_real orig_common work_common orig_git work_git
   if ! work_real="$(resolve_physical_dir "$raw")"; then
     echo "error: --workdir must be an existing directory" >&2
     usage
@@ -646,11 +829,16 @@ validate_isolated_workdir() {
   fi
 
   local orig_common_raw work_common_raw orig_common_rc work_common_rc
+  local orig_git_raw work_git_raw orig_git_rc work_git_rc
   set +e
   orig_common_raw="$(git -C "$orig_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   orig_common_rc=$?
   work_common_raw="$(git -C "$work_real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   work_common_rc=$?
+  orig_git_raw="$(git -C "$orig_real" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
+  orig_git_rc=$?
+  work_git_raw="$(git -C "$work_real" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
+  work_git_rc=$?
   set -e
   if [ "$orig_common_rc" -ne 0 ] || [ -z "$orig_common_raw" ]; then
     echo "error: could not inspect original worktree Git common metadata (git rev-parse --git-common-dir failed)" >&2
@@ -660,12 +848,28 @@ validate_isolated_workdir() {
     echo "error: could not inspect clone Git common metadata (git rev-parse --git-common-dir failed)" >&2
     exit 1
   fi
+  if [ "$orig_git_rc" -ne 0 ] || [ -z "$orig_git_raw" ]; then
+    echo "error: could not inspect original worktree Git metadata (git rev-parse --git-dir failed)" >&2
+    exit 1
+  fi
+  if [ "$work_git_rc" -ne 0 ] || [ -z "$work_git_raw" ]; then
+    echo "error: could not inspect clone Git metadata (git rev-parse --git-dir failed)" >&2
+    exit 1
+  fi
   if ! orig_common="$(resolve_physical_dir "$orig_common_raw")"; then
     echo "error: could not resolve original worktree Git common metadata" >&2
     exit 1
   fi
   if ! work_common="$(resolve_physical_dir "$work_common_raw")"; then
     echo "error: could not resolve clone Git common metadata" >&2
+    exit 1
+  fi
+  if ! orig_git="$(resolve_physical_dir "$orig_git_raw")"; then
+    echo "error: could not resolve original worktree Git metadata" >&2
+    exit 1
+  fi
+  if ! work_git="$(resolve_physical_dir "$work_git_raw")"; then
+    echo "error: could not resolve clone Git metadata" >&2
     exit 1
   fi
   if [ "$orig_common" = "$work_common" ]; then
@@ -681,6 +885,16 @@ validate_isolated_workdir() {
   if [ "$work_common" != "$expected_common" ]; then
     echo "error: --workdir must be a full clone with its own physical Git metadata directory" >&2
     usage
+  fi
+
+  local graft_detail graft_rc
+  set +e
+  graft_detail="$(inspect_legacy_grafts "$expected_common")"
+  graft_rc=$?
+  set -e
+  if [ "$graft_rc" -ne 0 ]; then
+    echo "error: --workdir rejected (${graft_detail:-legacy_grafts})" >&2
+    exit 1
   fi
 
   local meta_detail meta_rc
@@ -814,10 +1028,17 @@ validate_isolated_workdir() {
     echo "error: could not inspect clone cleanliness (${tree_detail:-inspection_failed})" >&2
     exit 1
   fi
+  CALLER_CHECKOUT_REAL="$orig_real"
+  CALLER_GIT_DIR_REAL="$orig_git"
+  CALLER_GIT_COMMON_REAL="$orig_common"
+  REVIEWER_CHECKOUT_REAL="$work_real"
+  REVIEWER_GIT_DIR_REAL="$work_git"
   ISOLATED_WORKDIR="$work_real"
 }
 
 cmd_request() {
+  # Even config inspection can otherwise write an upgrade notice into an unchecked XDG root.
+  local -x GIRA_DISABLE_UPDATE_NOTICE=1
   local repo=""
   local pr_or_branch=""
   local ticket=""
@@ -1029,6 +1250,24 @@ cmd_request() {
     exit 1
   fi
 
+  local -a protected_git_roots=(
+    "$CALLER_CHECKOUT_REAL"
+    "$CALLER_GIT_DIR_REAL"
+    "$CALLER_GIT_COMMON_REAL"
+    "$REVIEWER_CHECKOUT_REAL"
+    "$REVIEWER_GIT_DIR_REAL"
+  )
+  local state_result state_rc
+  set +e
+  state_result="$(inspect_gira_state_paths root "$state_root" "$request_id" "" "${protected_git_roots[@]}")"
+  state_rc=$?
+  set -e
+  if [ "$state_rc" -ne 0 ]; then
+    echo "error: ${state_result:-Gira state/output path validation failed}" >&2
+    exit 1
+  fi
+  state_root="$state_result"
+
   local head_clean
   head_clean="$(printf '%s' "$head_sha" | tr '[:upper:]' '[:lower:]')"
 
@@ -1121,10 +1360,7 @@ PY
     "$repo" "$pr_or_branch" "$pr_number" "$head_clean" "$remote_base_ref" "$remote_base_sha" "$request_id" "$scope_clean" "$acceptance_clean")"
 
   local -a base_cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context")
-  if [ -n "$state_root" ]; then
-    base_cmd+=(--state-root "$state_root")
-  fi
-  base_cmd+=(--workdir "$ISOLATED_WORKDIR")
+  base_cmd+=(--state-root "$state_root" --workdir "$ISOLATED_WORKDIR")
 
   make_tmp
   local dryrun_tmp="$TMP_LAST"
@@ -1198,6 +1434,15 @@ PY
   set -e
   if [ "$manifest_rc" -ne 0 ]; then
     echo "error: reviewer dry-run manifest validation failed (${manifest_err:-invalid}) repo=${repo} pr=${pr_or_branch} request_id=${request_id} internal_code=1" >&2
+    exit 1
+  fi
+
+  set +e
+  state_detail="$(inspect_gira_state_paths manifest "" "$request_id" "$dryrun_tmp" "${protected_git_roots[@]}")"
+  state_rc=$?
+  set -e
+  if [ "$state_rc" -ne 0 ]; then
+    echo "error: ${state_detail:-Gira state/output path validation failed} repo=${repo} pr=${pr_or_branch} request_id=${request_id}" >&2
     exit 1
   fi
 
