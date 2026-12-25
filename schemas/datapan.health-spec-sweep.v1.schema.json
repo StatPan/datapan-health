@@ -38,12 +38,14 @@
     "generated_at": { "type": "string", "format": "date-time" },
     "inventory_generated_at": { "type": "string", "maxLength": 64 },
     "source_registry_sha256": { "type": "string", "maxLength": 128 },
+    "entries_sha256": { "type": "string", "maxLength": 128 },
     "provenance": { "$ref": "#/$defs/sweepProvenance" },
     "stale": { "type": "boolean" },
     "stale_reason": { "type": "string", "maxLength": 128 },
     "input_completeness": { "$ref": "#/$defs/inputCompleteness" },
     "provisional_breakdown": { "$ref": "#/$defs/provisionalBreakdown" },
     "direct_recheck": { "$ref": "#/$defs/directRecheck" },
+    "dashboard_aggregate": { "$ref": "#/$defs/dashboardAggregate" },
     "total_datasets": { "type": "integer", "minimum": 0 },
     "judged_count": { "type": "integer", "minimum": 0 },
     "judged_pct": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -172,6 +174,54 @@
         "no_direct_recheck_reason": { "type": "string", "maxLength": 128 },
         "metadata_fallback_count": { "type": "integer", "minimum": 0 },
         "missing_authorization_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "dashboardAggregate": {
+      "description": "Generation-time dashboard aggregate derived from the same sweep summary; absent for legacy or unavailable evidence. Counterexamples are always null with discovery_status not_measured because no verdict-contradiction comparison exists.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generated_at",
+        "source_registry_sha256",
+        "confirmed",
+        "remaining_work",
+        "probes"
+      ],
+      "properties": {
+        "generated_at": { "type": "string", "format": "date-time" },
+        "source_registry_sha256": { "type": "string", "maxLength": 128 },
+        "confirmed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["numerator", "denominator", "rate_pct", "provisional_excluded"],
+          "properties": {
+            "numerator": { "type": "integer", "minimum": 0 },
+            "denominator": { "type": "integer", "minimum": 0 },
+            "rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "provisional_excluded": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "remaining_work": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "direct_blocked", "internal_evidence_first"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "direct_blocked": { "type": "integer", "minimum": 0 },
+            "internal_evidence_first": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "probes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempts", "counterexamples", "discovery_status", "preflight_url_defects"],
+          "properties": {
+            "attempts": { "type": "integer", "minimum": 0 },
+            "counterexamples": { "type": "null" },
+            "discovery_status": { "const": "not_measured" },
+            "preflight_url_defects": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "separatedMetrics": {

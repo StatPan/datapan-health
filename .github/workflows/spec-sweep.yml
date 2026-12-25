@@ -51,12 +51,19 @@ jobs:
           test "$actual" = "$expected"
           pointer_oid="$(git -C .registry show HEAD:data/data-go-kr.registry.json | sed -n 's/^oid sha256://p')"
           test "$pointer_oid" = "$expected"
+      - name: Prepare fresh private sweep output directory
+        shell: bash
+        run: |
+          work="$(mktemp -d "${RUNNER_TEMP}/spec-sweep.XXXXXX")"
+          chmod 700 "$work"
+          printf 'SPEC_SWEEP_WORK=%s\n' "$work" >> "$GITHUB_ENV"
       - name: Run full-catalog spec sweep against pinned status inputs
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/spec-sweep"
-          # Do not run degraded upstream provider re-probes from scheduled CI.
-          # Only Health-owned status endpoints are joined here.
+          work="$SPEC_SWEEP_WORK"
+          # Private scratch: only a complete, gate-passing, delivery-valid sweep
+          # promotes canonical outputs. Provider re-probes are disabled and raw
+          # entries stay in this directory for verification only.
           go run ./cmd/health-spec-sweep \
             -inventory .registry/data/health-coverage-inventory.json \
             -registry-raw .registry/data/data-go-kr.registry.json \
@@ -68,21 +75,41 @@ jobs:
             -retry-interval 1s \
             -canary-escalate-threshold 5 \
             -automation-status scheduled \
+            -reprobe-degraded=false \
             -enforce-gate \
-            -out "$RUNNER_TEMP/spec-sweep/summary.json" \
-            -out-exception-queue "$RUNNER_TEMP/spec-sweep/exception-queue.json" \
-            -out-gate "$RUNNER_TEMP/spec-sweep/gate.json"
-      - name: Upload redacted sweep summary, exception queue, and gate verdict
-        if: always()
+            -out "$work/summary.json" \
+            -out-entries "$work/entries.ndjson" \
+            -out-exception-queue "$work/exception-queue.json" \
+            -out-gate "$work/gate.json"
+      - name: Package success-only dashboard candidate
+        shell: bash
+        run: |
+          go run ./cmd/health-spec-sweep-candidate \
+            --work-dir "$SPEC_SWEEP_WORK" \
+            --candidate-dir "$SPEC_SWEEP_WORK/dashboard-candidate" \
+            --inventory .registry/data/health-coverage-inventory.json \
+            --registry-raw .registry/data/data-go-kr.registry.json \
+            --expected-registry-commit "$REGISTRY_PIN" \
+            --expected-inventory-source-path data/health-coverage-inventory.json
+      - name: Upload success-only dashboard candidate
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spec-sweep-dashboard-candidate
+          path: ${{ env.SPEC_SWEEP_WORK }}/dashboard-candidate/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload always diagnostics (no raw entries)
+        if: always() && env.SPEC_SWEEP_WORK != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spec-sweep-report
           path: |
-            ${{ runner.temp }}/spec-sweep/summary.json
-            ${{ runner.temp }}/spec-sweep/summary.json.failed
-            ${{ runner.temp }}/spec-sweep/exception-queue.json
-            ${{ runner.temp }}/spec-sweep/exception-queue.json.failed
-            ${{ runner.temp }}/spec-sweep/gate.json
-            ${{ runner.temp }}/spec-sweep/gate.json.failed
+            ${{ env.SPEC_SWEEP_WORK }}/summary.json
+            ${{ env.SPEC_SWEEP_WORK }}/summary.json.failed
+            ${{ env.SPEC_SWEEP_WORK }}/exception-queue.json
+            ${{ env.SPEC_SWEEP_WORK }}/exception-queue.json.failed
+            ${{ env.SPEC_SWEEP_WORK }}/gate.json
+            ${{ env.SPEC_SWEEP_WORK }}/gate.json.failed
           retention-days: 14
           if-no-files-found: warn
