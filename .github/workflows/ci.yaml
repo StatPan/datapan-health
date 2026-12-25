@@ -74,6 +74,52 @@ jobs:
       - run: make runtime-publication-contract
       - run: sh scripts/check-go-build-info-test.sh
 
+  review-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: Install pinned Gira for offline conformance tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/gira-bin" go install github.com/StatPan/gira/cmd/gira@4e06ad1ef995ec748f50c68e4b8c66309d71f75f
+          printf '%s\n' "$RUNNER_TEMP/gira-bin" >> "$GITHUB_PATH"
+      - name: Review gate conformance suite
+        run: bash scripts/test-request-astra-review.sh
+      - name: Exercise policy input failures offline
+        run: bash scripts/check-stale-base-policy-ci-precondition-test.sh "$RUNNER_TEMP"
+      - name: Check stale base review policy drift
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          LIVE_BASE_SHA="$(git rev-parse "origin/${BASE_REF}")"
+
+          # Fail closed on unreadable trees or missing mandatory policy blobs
+          # before running the shared canonical OID comparison below.
+          for sha in "$BASE_SHA" "$LIVE_BASE_SHA"; do
+            if ! [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || ! git cat-file tree "${sha}^{tree}" >/dev/null; then
+              echo "error: commit tree unavailable or unreadable: ${sha}" >&2
+              exit 1
+            fi
+            for path in .gira/config.yaml config/independent-review-gate.v1.json; do
+              if ! git cat-file blob "${sha}:${path}" >/dev/null; then
+                echo "error: mandatory policy file absent or unreadable: ${sha}:${path}" >&2
+                exit 1
+              fi
+            done
+          done
+
+          bash scripts/check-stale-base-policy.sh --base-sha "$BASE_SHA" --live-base-sha "$LIVE_BASE_SHA"
+
   go-tests:
     needs: changes
     if: needs.changes.outputs.run_go_unit == 'true' || needs.changes.outputs.run_archive_smoke == 'true' || needs.changes.outputs.run_visual == 'true'
@@ -153,7 +199,7 @@ jobs:
   # leave the `go` status check stuck in pending.
   go:
     if: always()
-    needs: [changes, governance, go-tests, docker-smoke, diagnostics]
+    needs: [changes, review-gate, governance, go-tests, docker-smoke, diagnostics]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate selective CI gate
@@ -162,6 +208,7 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RUN_FULL: ${{ needs.changes.outputs.run_full }}
           RES_CHANGES: ${{ needs.changes.result }}
+          RES_REVIEW_GATE: ${{ needs.review-gate.result }}
           RES_GOVERNANCE: ${{ needs.governance.result }}
           RES_GO_TESTS: ${{ needs.go-tests.result }}
           RES_DOCKER: ${{ needs.docker-smoke.result }}
@@ -172,6 +219,7 @@ jobs:
             echo "### Selective CI Gate (\`go\`)"
             echo "- reason: \`${REASON:-unknown}\` (docs_only=\`${DOCS_ONLY:-unknown}\`, run_full=\`${RUN_FULL:-unknown}\`)"
             echo "- changes: \`${RES_CHANGES}\`"
+            echo "- review-gate: \`${RES_REVIEW_GATE}\`"
             echo "- governance: \`${RES_GOVERNANCE}\`"
             echo "- go-tests: \`${RES_GO_TESTS}\`"
             echo "- docker-smoke: \`${RES_DOCKER}\`"
@@ -180,6 +228,10 @@ jobs:
 
           if [ "$RES_CHANGES" != "success" ]; then
             echo "changes job failed: $RES_CHANGES" >&2
+            exit 1
+          fi
+          if [ "$RES_REVIEW_GATE" != "success" ]; then
+            echo "review-gate job failed: $RES_REVIEW_GATE" >&2
             exit 1
           fi
           for pair in \
