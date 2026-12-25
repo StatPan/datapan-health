@@ -98,14 +98,35 @@ jobs:
         run: python3 -B scripts/ops/test_independent_review_gate.py
       - name: Review base binding conformance suite
         run: python3 -B scripts/test_review_base_binding.py
+
+  review-gate-base:
+    name: Review gate base
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - name: Check live base equality and head ancestry
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-review-base-binding.sh \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --base-ref "$BASE_REF"
       - name: Check stale base review policy drift
-        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          LIVE_BASE_SHA="$(git rev-parse "origin/${BASE_REF}")"
+          LIVE_BASE_SHA="$(git rev-parse --verify "refs/remotes/origin/${BASE_REF}^{commit}")"
 
           # Fail closed on unreadable trees or missing mandatory policy blobs
           # before running the shared canonical OID comparison below.
@@ -123,6 +144,45 @@ jobs:
           done
 
           bash scripts/check-stale-base-policy.sh --base-sha "$BASE_SHA" --live-base-sha "$LIVE_BASE_SHA"
+
+  review-gate-verify:
+    name: Review gate verify
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - name: Extract trusted verifier from the PR base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "invalid PR base SHA" >&2
+            exit 1
+          fi
+          git cat-file -e "${BASE_SHA}^{commit}"
+          git show "${BASE_SHA}:scripts/ops/independent_review_gate.py" \
+            > "$RUNNER_TEMP/trusted_independent_review_gate.py"
+          test -s "$RUNNER_TEMP/trusted_independent_review_gate.py"
+      - name: Require an independent review receipt for this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! command -v gh >/dev/null 2>&1; then
+            echo "gh CLI is required to read the pull request" >&2
+            exit 1
+          fi
+          python3 -B "$RUNNER_TEMP/trusted_independent_review_gate.py" verify \
+            --pr "${{ github.event.pull_request.number }}" \
+            --repo "${{ github.repository }}" \
+            --expect-head "${{ github.event.pull_request.head.sha }}"
 
   go-tests:
     needs: changes
@@ -203,16 +263,19 @@ jobs:
   # leave the `go` status check stuck in pending.
   go:
     if: always()
-    needs: [changes, review-gate, governance, go-tests, docker-smoke, diagnostics]
+    needs: [changes, review-gate, review-gate-base, review-gate-verify, governance, go-tests, docker-smoke, diagnostics]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate selective CI gate
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REASON: ${{ needs.changes.outputs.reason }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RUN_FULL: ${{ needs.changes.outputs.run_full }}
           RES_CHANGES: ${{ needs.changes.result }}
           RES_REVIEW_GATE: ${{ needs.review-gate.result }}
+          RES_REVIEW_GATE_BASE: ${{ needs.review-gate-base.result }}
+          RES_REVIEW_GATE_VERIFY: ${{ needs.review-gate-verify.result }}
           RES_GOVERNANCE: ${{ needs.governance.result }}
           RES_GO_TESTS: ${{ needs.go-tests.result }}
           RES_DOCKER: ${{ needs.docker-smoke.result }}
@@ -224,6 +287,8 @@ jobs:
             echo "- reason: \`${REASON:-unknown}\` (docs_only=\`${DOCS_ONLY:-unknown}\`, run_full=\`${RUN_FULL:-unknown}\`)"
             echo "- changes: \`${RES_CHANGES}\`"
             echo "- review-gate: \`${RES_REVIEW_GATE}\`"
+            echo "- review-gate-base: \`${RES_REVIEW_GATE_BASE}\`"
+            echo "- review-gate-verify: \`${RES_REVIEW_GATE_VERIFY}\`"
             echo "- governance: \`${RES_GOVERNANCE}\`"
             echo "- go-tests: \`${RES_GO_TESTS}\`"
             echo "- docker-smoke: \`${RES_DOCKER}\`"
@@ -237,6 +302,21 @@ jobs:
           if [ "$RES_REVIEW_GATE" != "success" ]; then
             echo "review-gate job failed: $RES_REVIEW_GATE" >&2
             exit 1
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$RES_REVIEW_GATE_BASE" != "success" ]; then
+              echo "review-gate-base job failed: $RES_REVIEW_GATE_BASE" >&2
+              exit 1
+            fi
+            if [ "$RES_REVIEW_GATE_VERIFY" != "success" ]; then
+              echo "review-gate-verify job failed: $RES_REVIEW_GATE_VERIFY" >&2
+              exit 1
+            fi
+          else
+            if [ "$RES_REVIEW_GATE_BASE" != "skipped" ] || [ "$RES_REVIEW_GATE_VERIFY" != "skipped" ]; then
+              echo "pull-request-only review gates must be skipped outside pull_request events: base=$RES_REVIEW_GATE_BASE verify=$RES_REVIEW_GATE_VERIFY" >&2
+              exit 1
+            fi
           fi
           for pair in \
             "governance:$RES_GOVERNANCE" \
