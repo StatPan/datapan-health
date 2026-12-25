@@ -1384,7 +1384,7 @@ func main() {
 	retryInterval := flag.Duration("retry-interval", time.Second, "delay between mechanical HTTP retries")
 	enforceGate := flag.Bool("enforce-gate", false, "exit 1 when the spec-sweep gate thresholds fail")
 	defaultGate := health.DefaultSpecSweepGatePolicy()
-	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum unrounded confirmed judged ratio percentage required to pass gate, in [0,100] (provisional outcomes excluded; non-finite or out-of-range values rejected)")
+	gateMinJudged := flag.Float64("gate-min-judged-pct", defaultGate.MinJudgedRatePct, "minimum unrounded confirmed ratio percentage over the gate-judged population required to pass gate, in [0,100] (unregistered_not_target and provisional estimates excluded; non-finite or out-of-range values rejected)")
 	gateMaxURLDefects := flag.Int("gate-max-url-defects", defaultGate.MaxURLDefects, "maximum url_defect count allowed to pass gate")
 	gateMaxProbeBlocked := flag.Int("gate-max-probe-blocked", defaultGate.MaxProbeBlocked, "maximum probe_blocked count allowed to pass gate")
 	gateMaxConnFailures := flag.Int("gate-max-connection-failures", defaultGate.MaxConnectionFailures, "maximum confirmed connection_failure stalled count allowed to pass gate")

@@ -727,8 +727,13 @@ func TestFailedRefreshPreservesLastGoodOutputsAndWritesDiagnostic(t *testing.T) 
 			t.Errorf("enforce=%v: success=%v err=%v", enforce, ok, err)
 		}
 		gate, err := os.ReadFile(failedOutputPath(gatePath))
-		if err != nil || !strings.Contains(string(gate), "confirmed_judged_ratio=0/1") {
-			t.Fatal("missing threshold diagnostic")
+		if err != nil {
+			t.Fatalf("missing threshold diagnostic: %v", err)
+		}
+		var diagGate health.SpecSweepGateResult
+		if err := json.Unmarshal(gate, &diagGate); err != nil ||
+			!strings.Contains(strings.Join(diagGate.FailedChecks, ";"), "gate_judged_population=0 <= 0") {
+			t.Fatalf("missing threshold diagnostic: %s", gate)
 		}
 		diagnostic, err := os.ReadFile(failedOutputPath(outPath))
 		if err != nil || strings.Contains(string(diagnostic), `"dashboard_aggregate"`) {

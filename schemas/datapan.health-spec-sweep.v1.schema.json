@@ -47,6 +47,12 @@
     "direct_recheck": { "$ref": "#/$defs/directRecheck" },
     "dashboard_aggregate": { "$ref": "#/$defs/dashboardAggregate" },
     "total_datasets": { "type": "integer", "minimum": 0 },
+    "unregistered_not_target": { "type": "integer", "minimum": 0, "description": "Datasets with no registered operation spec; separate from health verdicts and excluded from the gate-judged population." },
+    "provisional_estimate": { "type": "integer", "minimum": 0, "description": "Inferred/fallback provisional estimates; never mixed into confirmed counts or the gate-judged population." },
+    "direct_blocked": { "type": "integer", "minimum": 0, "description": "Provisional degraded/spec-broken items requiring direct verification; included in the gate-judged population denominator." },
+    "gate_judged_population": { "type": "integer", "minimum": 0, "description": "catalog total minus unregistered_not_target minus provisional_estimate." },
+    "gate_confirmed_ratio": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confirmed share (percentage) of gate_judged_population, compared unrounded against the 95% gate." },
+    "full_catalog_confirmed_ratio": { "type": "number", "minimum": 0, "maximum": 100, "description": "Confirmed share (percentage) of the full catalog, reported separately from the gate ratio." },
     "judged_count": { "type": "integer", "minimum": 0 },
     "judged_pct": { "type": "number", "minimum": 0, "maximum": 100 },
     "metrics": { "$ref": "#/$defs/separatedMetrics" },
@@ -194,6 +200,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["numerator", "denominator", "rate_pct", "provisional_excluded"],
+          "description": "Confirmed healthy+stalled over gate_judged_population; provisional_excluded counts inferred/fallback provisional estimates only.",
           "properties": {
             "numerator": { "type": "integer", "minimum": 0 },
             "denominator": { "type": "integer", "minimum": 0 },
@@ -204,13 +211,19 @@
         "remaining_work": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["total", "direct_blocked", "internal_evidence_first"],
+          "required": ["total", "direct_blocked"],
+          "description": "Direct-blocked work plus separately tracked provisional estimates; unregistered/not-target items are reported separately.",
           "properties": {
             "total": { "type": "integer", "minimum": 0 },
             "direct_blocked": { "type": "integer", "minimum": 0 },
-            "internal_evidence_first": { "type": "integer", "minimum": 0 }
+            "provisional_estimate": { "type": "integer", "minimum": 0 },
+            "internal_evidence_first": { "type": "integer", "minimum": 0, "deprecated": true, "description": "Legacy field retained only so old persisted summaries remain schema-valid; new aggregates never emit it." }
           }
         },
+        "unregistered_not_target": { "type": "integer", "minimum": 0 },
+        "gate_judged_population": { "type": "integer", "minimum": 0 },
+        "gate_confirmed_ratio": { "type": "number", "minimum": 0, "maximum": 100 },
+        "full_catalog_confirmed_ratio": { "type": "number", "minimum": 0, "maximum": 100 },
         "probes": {
           "type": "object",
           "additionalProperties": false,
@@ -281,6 +294,7 @@
         "healthy": { "type": "integer", "minimum": 0, "description": "Confirmed healthy datasets only." },
         "stalled": { "type": "integer", "minimum": 0, "description": "Confirmed stalled datasets only." },
         "missing_value": { "type": "integer", "minimum": 0 },
+        "unregistered_not_target": { "type": "integer", "minimum": 0, "description": "No-operation-spec datasets; separate status, never missing_value or a health verdict." },
         "provisional_healthy": { "type": "integer", "minimum": 0, "description": "Provisional healthy datasets reported separately." },
         "provisional_stalled": { "type": "integer", "minimum": 0, "description": "Provisional stalled datasets reported separately." }
       }
@@ -379,6 +393,7 @@
         "healthy": { "type": "integer", "minimum": 0, "description": "Confirmed healthy only." },
         "stalled": { "type": "integer", "minimum": 0, "description": "Confirmed stalled only." },
         "missing_value": { "type": "integer", "minimum": 0 },
+        "unregistered_not_target": { "type": "integer", "minimum": 0 },
         "provisional_judged": { "type": "integer", "minimum": 0 },
         "provisional_healthy": { "type": "integer", "minimum": 0 },
         "provisional_stalled": { "type": "integer", "minimum": 0 },

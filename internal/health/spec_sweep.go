@@ -27,9 +27,10 @@ const (
 	CoverageLookupSchemaVersion = "datapan.health-coverage-lookup.v1"
 	ExceptionQueueSchemaVersion = "datapan.health-exception-queue.v1"
 
-	SpecVerdictHealthy      = "healthy"
-	SpecVerdictStalled      = "stalled"
-	SpecVerdictMissingValue = "missing_value"
+	SpecVerdictHealthy               = "healthy"
+	SpecVerdictStalled               = "stalled"
+	SpecVerdictMissingValue          = "missing_value"
+	SpecVerdictUnregisteredNotTarget = "unregistered_not_target"
 
 	StalledBasisDeclaredCadence       = "declared_cadence"
 	StalledBasisInferredCadence       = "inferred_cadence"
@@ -458,11 +459,12 @@ type SpecSweepInputs struct {
 // separately named provisional verdicts. Unqualified healthy/stalled are
 // confirmed-only; provisional outcomes remain explicit and never mixed in.
 type SpecSweepVerdictCounts struct {
-	Healthy            int `json:"healthy"`
-	Stalled            int `json:"stalled"`
-	MissingValue       int `json:"missing_value"`
-	ProvisionalHealthy int `json:"provisional_healthy"`
-	ProvisionalStalled int `json:"provisional_stalled"`
+	Healthy               int `json:"healthy"`
+	Stalled               int `json:"stalled"`
+	MissingValue          int `json:"missing_value"`
+	UnregisteredNotTarget int `json:"unregistered_not_target"`
+	ProvisionalHealthy    int `json:"provisional_healthy"`
+	ProvisionalStalled    int `json:"provisional_stalled"`
 }
 
 // SpecSweepStalledBasis breaks down confirmed stalled datasets by their exact
@@ -572,17 +574,18 @@ func (c *SpecSweepDefectCounts) add(code string) {
 // SpecSweepSourceSummary captures confirmed coverage/verdict distribution per
 // source plus explicitly named provisional counts.
 type SpecSweepSourceSummary struct {
-	Source             string  `json:"source"`
-	Total              int     `json:"total"`
-	Judged             int     `json:"judged"`
-	Healthy            int     `json:"healthy"`
-	Stalled            int     `json:"stalled"`
-	MissingValue       int     `json:"missing_value"`
-	ProvisionalJudged  int     `json:"provisional_judged"`
-	ProvisionalHealthy int     `json:"provisional_healthy"`
-	ProvisionalStalled int     `json:"provisional_stalled"`
-	JudgedPct          float64 `json:"judged_pct"`
-	Failed             bool    `json:"failed"`
+	Source                string  `json:"source"`
+	Total                 int     `json:"total"`
+	Judged                int     `json:"judged"`
+	Healthy               int     `json:"healthy"`
+	Stalled               int     `json:"stalled"`
+	MissingValue          int     `json:"missing_value"`
+	UnregisteredNotTarget int     `json:"unregistered_not_target"`
+	ProvisionalJudged     int     `json:"provisional_judged"`
+	ProvisionalHealthy    int     `json:"provisional_healthy"`
+	ProvisionalStalled    int     `json:"provisional_stalled"`
+	JudgedPct             float64 `json:"judged_pct"`
+	Failed                bool    `json:"failed"`
 }
 
 // ProviderIncident groups upstream failures sharing the same host & error type
@@ -823,40 +826,46 @@ type DatasetSweepResult struct {
 // SpecSweepDocument is the redacted public summary returned by
 // `GET /datapan/v1/coverage` and emitted by `cmd/health-spec-sweep`.
 type SpecSweepDocument struct {
-	SchemaVersion         string                        `json:"schema_version"`
-	GeneratedAt           string                        `json:"generated_at"`
-	InventoryGeneratedAt  string                        `json:"inventory_generated_at"`
-	SourceRegistrySHA256  string                        `json:"source_registry_sha256"`
-	EntriesSHA256         string                        `json:"entries_sha256,omitempty"`
-	Provenance            SpecSweepProvenance           `json:"provenance"`
-	Stale                 bool                          `json:"stale,omitempty"`
-	StaleReason           string                        `json:"stale_reason,omitempty"`
-	InputCompleteness     *SpecSweepInputCompleteness   `json:"input_completeness,omitempty"`
-	ProvisionalBreakdown  SpecSweepProvisionalBreakdown `json:"provisional_breakdown"`
-	DirectRecheck         SpecSweepDirectRecheckSummary `json:"direct_recheck"`
-	DashboardAggregate    *SpecSweepDashboardAggregate  `json:"dashboard_aggregate,omitempty"`
-	TotalDatasets         int                           `json:"total_datasets"`
-	JudgedCount           int                           `json:"judged_count"`
-	JudgedPct             float64                       `json:"judged_pct"`
-	Metrics               SpecSweepMetrics              `json:"metrics"`
-	FallbackCadenceDays   int                           `json:"fallback_cadence_days"`
-	RetryPolicy           RetryPolicy                   `json:"retry_policy"`
-	VerdictCounts         SpecSweepVerdictCounts        `json:"verdict_counts"`
-	StalledBasis          SpecSweepStalledBasis         `json:"stalled_basis"`
-	MissingValueCauses    SpecSweepMissingCauses        `json:"missing_value_causes"`
-	CadenceBreakdown      SpecSweepCadenceBreakdown     `json:"cadence_breakdown"`
-	DefectCounts          SpecSweepDefectCounts         `json:"defect_counts"`
-	BySource              []SpecSweepSourceSummary      `json:"by_source"`
-	FailedSources         []string                      `json:"failed_sources"`
-	ProviderIncidents     []ProviderIncident            `json:"provider_incidents"`
-	ExceptionQueueSummary ExceptionQueueSummary         `json:"exception_queue_summary"`
-	ReprobeSummary        SpecSweepReprobeSummary       `json:"reprobe_summary"`
-	CanarySummary         SpecSweepCanarySummary        `json:"canary_summary"`
-	LivenessSummary       SpecSweepLivenessSummary      `json:"liveness_summary"`
-	BaselineComparison    *SpecSweepBaselineComparison  `json:"baseline_comparison"`
-	SweepDurationMS       int64                         `json:"sweep_duration_ms"`
-	HTTPCallCount         int                           `json:"http_call_count"`
-	AutomationStatus      string                        `json:"automation_status"`
+	SchemaVersion             string                        `json:"schema_version"`
+	GeneratedAt               string                        `json:"generated_at"`
+	InventoryGeneratedAt      string                        `json:"inventory_generated_at"`
+	SourceRegistrySHA256      string                        `json:"source_registry_sha256"`
+	EntriesSHA256             string                        `json:"entries_sha256,omitempty"`
+	Provenance                SpecSweepProvenance           `json:"provenance"`
+	Stale                     bool                          `json:"stale,omitempty"`
+	StaleReason               string                        `json:"stale_reason,omitempty"`
+	InputCompleteness         *SpecSweepInputCompleteness   `json:"input_completeness,omitempty"`
+	ProvisionalBreakdown      SpecSweepProvisionalBreakdown `json:"provisional_breakdown"`
+	DirectRecheck             SpecSweepDirectRecheckSummary `json:"direct_recheck"`
+	DashboardAggregate        *SpecSweepDashboardAggregate  `json:"dashboard_aggregate,omitempty"`
+	TotalDatasets             int                           `json:"total_datasets"`
+	UnregisteredNotTarget     int                           `json:"unregistered_not_target"`
+	ProvisionalEstimate       int                           `json:"provisional_estimate"`
+	DirectBlocked             int                           `json:"direct_blocked"`
+	GateJudgedPopulation      int                           `json:"gate_judged_population"`
+	GateConfirmedRatio        float64                       `json:"gate_confirmed_ratio"`
+	FullCatalogConfirmedRatio float64                       `json:"full_catalog_confirmed_ratio"`
+	JudgedCount               int                           `json:"judged_count"`
+	JudgedPct                 float64                       `json:"judged_pct"`
+	Metrics                   SpecSweepMetrics              `json:"metrics"`
+	FallbackCadenceDays       int                           `json:"fallback_cadence_days"`
+	RetryPolicy               RetryPolicy                   `json:"retry_policy"`
+	VerdictCounts             SpecSweepVerdictCounts        `json:"verdict_counts"`
+	StalledBasis              SpecSweepStalledBasis         `json:"stalled_basis"`
+	MissingValueCauses        SpecSweepMissingCauses        `json:"missing_value_causes"`
+	CadenceBreakdown          SpecSweepCadenceBreakdown     `json:"cadence_breakdown"`
+	DefectCounts              SpecSweepDefectCounts         `json:"defect_counts"`
+	BySource                  []SpecSweepSourceSummary      `json:"by_source"`
+	FailedSources             []string                      `json:"failed_sources"`
+	ProviderIncidents         []ProviderIncident            `json:"provider_incidents"`
+	ExceptionQueueSummary     ExceptionQueueSummary         `json:"exception_queue_summary"`
+	ReprobeSummary            SpecSweepReprobeSummary       `json:"reprobe_summary"`
+	CanarySummary             SpecSweepCanarySummary        `json:"canary_summary"`
+	LivenessSummary           SpecSweepLivenessSummary      `json:"liveness_summary"`
+	BaselineComparison        *SpecSweepBaselineComparison  `json:"baseline_comparison"`
+	SweepDurationMS           int64                         `json:"sweep_duration_ms"`
+	HTTPCallCount             int                           `json:"http_call_count"`
+	AutomationStatus          string                        `json:"automation_status"`
 }
 
 // SpecSweepReport bundles the redacted summary, per-dataset verdicts, and the
@@ -1153,6 +1162,9 @@ func isAuthGateReason(reason string) bool {
 }
 
 func evidenceStateFor(verdict string, provisional bool) string {
+	if verdict == SpecVerdictUnregisteredNotTarget {
+		return SpecVerdictUnregisteredNotTarget
+	}
 	if verdict == SpecVerdictMissingValue {
 		return "missing_value"
 	}
@@ -1168,6 +1180,8 @@ func verdictLabelKO(verdict string) string {
 		return "정상"
 	case SpecVerdictStalled:
 		return "정체"
+	case SpecVerdictUnregisteredNotTarget:
+		return "미등록/비대상"
 	default:
 		return "값 없음"
 	}
@@ -1312,8 +1326,8 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 			c = MissingCauseSourceCandidateNoMetadata
 		}
 		missingCause = &c
-		verdict = SpecVerdictMissingValue
-		reason = c
+		verdict = SpecVerdictUnregisteredNotTarget
+		reason = MissingCauseNoOperationSpec
 	case !updatedOK:
 		c := MissingCauseMissingUpdatedAt
 		missingCause = &c
@@ -1392,7 +1406,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		LabelKO:             verdictLabelKO(verdict),
 		FreshnessVerified:   verdict == SpecVerdictHealthy && !provisional && cadenceSource == CadenceSourceDeclared,
 		Provisional:         provisional,
-		Confirmed:           verdict != SpecVerdictMissingValue && !provisional,
+		Confirmed:           (verdict == SpecVerdictHealthy || verdict == SpecVerdictStalled) && !provisional,
 		EvidenceState:       evidenceStateFor(verdict, provisional),
 		PrimaryReason:       reason,
 		StalledBasis:        stalledBasis,
@@ -1505,6 +1519,7 @@ func RunSpecSweepWithInputs(
 	confirmedStalled := 0
 	provisionalHealthy := 0
 	provisionalStalled := 0
+	unregisteredNotTarget := 0
 	var provisionalBreakdown SpecSweepProvisionalBreakdown
 	provisionalReasonSet := map[string]bool{}
 
@@ -1705,6 +1720,10 @@ func RunSpecSweepWithInputs(
 					stalledBasis.add(*res.StalledBasis)
 				}
 			}
+		case SpecVerdictUnregisteredNotTarget:
+			verdicts.UnregisteredNotTarget++
+			unregisteredNotTarget++
+			missingCauses.NoOperationSpec++
 		default:
 			verdicts.MissingValue++
 			if res.MissingCause != nil {
@@ -1868,6 +1887,8 @@ func RunSpecSweepWithInputs(
 				ss.Stalled++
 				ss.Judged++
 			}
+		case SpecVerdictUnregisteredNotTarget:
+			ss.UnregisteredNotTarget++
 		default:
 			ss.MissingValue++
 		}
@@ -1989,6 +2010,18 @@ func RunSpecSweepWithInputs(
 	}
 
 	judged := verdicts.Healthy + verdicts.Stalled
+	provisionalEstimate := provisionalBreakdown.InferredCadenceHealthy + provisionalBreakdown.InferredCadenceStalled +
+		provisionalBreakdown.Fallback365dHealthy + provisionalBreakdown.Fallback365dStalled
+	directBlocked := provisionalBreakdown.DegradedNotReprobedStalled + provisionalBreakdown.SpecBrokenUnconfirmedStalled
+	gateJudgedPopulation := total - unregisteredNotTarget - provisionalEstimate
+	gateConfirmedRatio := 0.0
+	fullCatalogConfirmedRatio := 0.0
+	if gateJudgedPopulation > 0 {
+		gateConfirmedRatio = roundPct2(judged, gateJudgedPopulation)
+	}
+	if total > 0 {
+		fullCatalogConfirmedRatio = roundPct2(judged, total)
+	}
 	durMS := duration.Milliseconds()
 	if durMS < 0 {
 		durMS = 0
@@ -2086,22 +2119,28 @@ func RunSpecSweepWithInputs(
 				DependenciesComplete:          dependenciesComplete,
 				DependenciesReason:            dependenciesReason,
 			},
-			ProvisionalBreakdown: provisionalBreakdown,
-			DirectRecheck:        directRecheck,
-			TotalDatasets:        total,
-			JudgedCount:          judged,
-			JudgedPct:            roundPct2(judged, total),
-			Metrics:              metrics,
-			FallbackCadenceDays:  DefaultFallbackCadenceDays,
-			RetryPolicy:          retryPolicy,
-			VerdictCounts:        verdicts,
-			StalledBasis:         stalledBasis,
-			MissingValueCauses:   missingCauses,
-			CadenceBreakdown:     cadenceBreakdown,
-			DefectCounts:         allDefects,
-			BySource:             sources,
-			FailedSources:        failedSources,
-			ProviderIncidents:    providerIncidents,
+			ProvisionalBreakdown:      provisionalBreakdown,
+			DirectRecheck:             directRecheck,
+			TotalDatasets:             total,
+			UnregisteredNotTarget:     unregisteredNotTarget,
+			ProvisionalEstimate:       provisionalEstimate,
+			DirectBlocked:             directBlocked,
+			GateJudgedPopulation:      gateJudgedPopulation,
+			GateConfirmedRatio:        gateConfirmedRatio,
+			FullCatalogConfirmedRatio: fullCatalogConfirmedRatio,
+			JudgedCount:               judged,
+			JudgedPct:                 roundPct2(judged, total),
+			Metrics:                   metrics,
+			FallbackCadenceDays:       DefaultFallbackCadenceDays,
+			RetryPolicy:               retryPolicy,
+			VerdictCounts:             verdicts,
+			StalledBasis:              stalledBasis,
+			MissingValueCauses:        missingCauses,
+			CadenceBreakdown:          cadenceBreakdown,
+			DefectCounts:              allDefects,
+			BySource:                  sources,
+			FailedSources:             failedSources,
+			ProviderIncidents:         providerIncidents,
 			ExceptionQueueSummary: ExceptionQueueSummary{
 				Total:  len(excItems),
 				Owner:  ExceptionQueueOwner,
@@ -2180,9 +2219,15 @@ func defaultUnavailableSpecSweep(totalRegistered int, now time.Time) SpecSweepDo
 			Status:                DirectRecheckNotPerformed,
 			NoDirectRecheckReason: DirectRecheckReasonNotRecorded,
 		},
-		TotalDatasets: totalRegistered,
-		JudgedCount:   0,
-		JudgedPct:     0,
+		TotalDatasets:             totalRegistered,
+		UnregisteredNotTarget:     0,
+		ProvisionalEstimate:       0,
+		DirectBlocked:             0,
+		GateJudgedPopulation:      totalRegistered,
+		GateConfirmedRatio:        0,
+		FullCatalogConfirmedRatio: 0,
+		JudgedCount:               0,
+		JudgedPct:                 0,
 		Metrics: SpecSweepMetrics{
 			MissingValueRatePct:      roundPct2(totalRegistered, totalRegistered),
 			ActualAvailabilityPct:    nil,
@@ -2821,6 +2866,14 @@ func normalizeLookupEvidenceFor(item *DatasetSweepResult, allowedSources map[str
 	snapshotConfirmed := item.Confirmed
 	snapshotFresh := item.FreshnessVerified
 	sourceDeletedStalled := item.Verdict == SpecVerdictStalled && item.StalledBasis != nil && *item.StalledBasis == StalledBasisSourceDeleted
+	if item.Verdict == SpecVerdictUnregisteredNotTarget {
+		item.Provisional = false
+		item.Confirmed = false
+		item.FreshnessVerified = false
+		item.EvidenceState = SpecVerdictUnregisteredNotTarget
+		item.LabelKO = verdictLabelKO(item.Verdict)
+		return
+	}
 	knownVerdict := item.Verdict == SpecVerdictHealthy || item.Verdict == SpecVerdictStalled
 	if item.Verdict == SpecVerdictMissingValue || !knownVerdict {
 		item.Provisional = false
@@ -3086,10 +3139,17 @@ func DefaultSpecSweepGatePolicy() SpecSweepGatePolicy {
 
 // SpecSweepGateResult captures the deterministic pass/fail verdict of one sweep.
 type SpecSweepGateResult struct {
-	Passed       bool                `json:"passed"`
-	GeneratedAt  string              `json:"generated_at"`
-	FailedChecks []string            `json:"failed_checks"`
-	Policy       SpecSweepGatePolicy `json:"policy"`
+	Passed                    bool                `json:"passed"`
+	GeneratedAt               string              `json:"generated_at"`
+	FailedChecks              []string            `json:"failed_checks"`
+	Policy                    SpecSweepGatePolicy `json:"policy"`
+	GateJudgedPopulation      int                 `json:"gate_judged_population"`
+	GateConfirmedCount        int                 `json:"gate_confirmed_count"`
+	GateConfirmedRatio        float64             `json:"gate_confirmed_ratio"`
+	FullCatalogConfirmedRatio float64             `json:"full_catalog_confirmed_ratio"`
+	UnregisteredNotTarget     int                 `json:"unregistered_not_target"`
+	ProvisionalEstimate       int                 `json:"provisional_estimate"`
+	DirectBlocked             int                 `json:"direct_blocked"`
 }
 
 // EvaluateSpecSweepGate evaluates a completed SpecSweepDocument against numeric
@@ -3105,11 +3165,15 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	} else if policy.MinJudgedRatePct < 0 || policy.MinJudgedRatePct > 100 {
 		failed = append(failed, fmt.Sprintf("policy.min_judged_rate_pct=%v is outside [0,100]", policy.MinJudgedRatePct))
 	} else if doc.TotalDatasets > 0 {
-		// Compare the unrounded confirmed ratio: a value that merely rounds to
-		// the threshold (for example 11865/12490 = 94.996%) must still fail.
-		if float64(doc.Metrics.ConfirmedJudgedCount)*100 < policy.MinJudgedRatePct*float64(doc.TotalDatasets) {
-			ratio := float64(doc.Metrics.ConfirmedJudgedCount) / float64(doc.TotalDatasets) * 100
-			failed = append(failed, fmt.Sprintf("confirmed_judged_ratio=%d/%d (%.4f%%) < min=%.2f%%", doc.Metrics.ConfirmedJudgedCount, doc.TotalDatasets, ratio, policy.MinJudgedRatePct))
+		// Compare the unrounded confirmed ratio over the gate-judged
+		// population (catalog total minus unregistered_not_target and
+		// provisional estimates). A value that merely rounds to the threshold
+		// must still fail.
+		if doc.GateJudgedPopulation <= 0 {
+			failed = append(failed, fmt.Sprintf("gate_judged_population=%d <= 0", doc.GateJudgedPopulation))
+		} else if float64(doc.Metrics.ConfirmedJudgedCount)*100 < policy.MinJudgedRatePct*float64(doc.GateJudgedPopulation) {
+			ratio := float64(doc.Metrics.ConfirmedJudgedCount) / float64(doc.GateJudgedPopulation) * 100
+			failed = append(failed, fmt.Sprintf("gate_confirmed_ratio=%d/%d (%.4f%%) < min=%.2f%%", doc.Metrics.ConfirmedJudgedCount, doc.GateJudgedPopulation, ratio, policy.MinJudgedRatePct))
 		}
 	}
 	rateChecks := []struct {
@@ -3128,6 +3192,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 		{"metrics.provisional_healthy_rate_pct", doc.Metrics.ProvisionalHealthyRatePct},
 		{"metrics.provisional_stalled_rate_pct", doc.Metrics.ProvisionalStalledRatePct},
 		{"metrics.live_reprobe_scope_pct", doc.Metrics.LiveReprobeScopePct},
+		{"gate_confirmed_ratio", doc.GateConfirmedRatio},
+		{"full_catalog_confirmed_ratio", doc.FullCatalogConfirmedRatio},
 	}
 	for _, rc := range rateChecks {
 		if !isFiniteFloat(rc.value) {
@@ -3168,8 +3234,13 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	checkNonNegative("verdict_counts.healthy", vc.Healthy)
 	checkNonNegative("verdict_counts.stalled", vc.Stalled)
 	checkNonNegative("verdict_counts.missing_value", vc.MissingValue)
+	checkNonNegative("verdict_counts.unregistered_not_target", vc.UnregisteredNotTarget)
 	checkNonNegative("verdict_counts.provisional_healthy", vc.ProvisionalHealthy)
 	checkNonNegative("verdict_counts.provisional_stalled", vc.ProvisionalStalled)
+	checkNonNegative("unregistered_not_target", doc.UnregisteredNotTarget)
+	checkNonNegative("provisional_estimate", doc.ProvisionalEstimate)
+	checkNonNegative("direct_blocked", doc.DirectBlocked)
+	checkNonNegative("gate_judged_population", doc.GateJudgedPopulation)
 	checkNonNegative("judged_count", doc.JudgedCount)
 	checkNonNegative("total_datasets", doc.TotalDatasets)
 	checkNonNegative("metrics.confirmed_judged_count", m.ConfirmedJudgedCount)
@@ -3178,9 +3249,12 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	checkNonNegative("metrics.confirmed_stalled_count", m.ConfirmedStalledCount)
 	checkNonNegative("metrics.provisional_healthy_count", m.ProvisionalHealthyCount)
 	checkNonNegative("metrics.provisional_stalled_count", m.ProvisionalStalledCount)
-	verdictSum := vc.Healthy + vc.Stalled + vc.MissingValue + vc.ProvisionalHealthy + vc.ProvisionalStalled
+	verdictSum := vc.Healthy + vc.Stalled + vc.MissingValue + vc.UnregisteredNotTarget + vc.ProvisionalHealthy + vc.ProvisionalStalled
 	if verdictSum != doc.TotalDatasets {
 		failed = append(failed, fmt.Sprintf("verdict_counts_sum=%d != total_datasets=%d", verdictSum, doc.TotalDatasets))
+	}
+	if doc.UnregisteredNotTarget != vc.UnregisteredNotTarget {
+		failed = append(failed, fmt.Sprintf("unregistered_not_target=%d != verdict_counts.unregistered_not_target=%d", doc.UnregisteredNotTarget, vc.UnregisteredNotTarget))
 	}
 	if vc.Healthy != m.ConfirmedHealthyCount {
 		failed = append(failed, fmt.Sprintf("verdict_counts.healthy=%d != metrics.confirmed_healthy_count=%d", vc.Healthy, m.ConfirmedHealthyCount))
@@ -3210,8 +3284,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	if m.ProvisionalJudgedCount != vc.ProvisionalHealthy+vc.ProvisionalStalled {
 		failed = append(failed, fmt.Sprintf("metrics.provisional_judged_count=%d != verdict provisional sum=%d", m.ProvisionalJudgedCount, vc.ProvisionalHealthy+vc.ProvisionalStalled))
 	}
-	if doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue != doc.TotalDatasets {
-		failed = append(failed, fmt.Sprintf("confirmed+provisional+missing=%d != total_datasets=%d", doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue, doc.TotalDatasets))
+	if doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue+vc.UnregisteredNotTarget != doc.TotalDatasets {
+		failed = append(failed, fmt.Sprintf("confirmed+provisional+missing+unregistered=%d != total_datasets=%d", doc.JudgedCount+m.ProvisionalJudgedCount+vc.MissingValue+vc.UnregisteredNotTarget, doc.TotalDatasets))
 	}
 	sb := doc.StalledBasis
 	checkInts([]intCheck{
@@ -3235,7 +3309,10 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	checkNonNegative("missing_value_causes.source_candidate_no_metadata", mc.SourceCandidateNoMetadata)
 	checkNonNegative("missing_value_causes.missing_updated_at", mc.MissingUpdatedAt)
 	checkNonNegative("missing_value_causes.sweep_not_loaded", mc.SweepNotLoaded)
-	missingSum := mc.NoOperationSpec + mc.SourceCandidateNoMetadata + mc.MissingUpdatedAt + mc.SweepNotLoaded
+	if mc.NoOperationSpec != vc.UnregisteredNotTarget {
+		failed = append(failed, fmt.Sprintf("missing_value_causes.no_operation_spec=%d != unregistered_not_target=%d", mc.NoOperationSpec, vc.UnregisteredNotTarget))
+	}
+	missingSum := mc.SourceCandidateNoMetadata + mc.MissingUpdatedAt + mc.SweepNotLoaded
 	if missingSum != vc.MissingValue {
 		failed = append(failed, fmt.Sprintf("missing_value_causes_sum=%d != missing_value=%d", missingSum, vc.MissingValue))
 	}
@@ -3271,6 +3348,34 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	}
 	if pb.Fallback365dHealthy+pb.Fallback365dStalled != cb.Fallback365d {
 		failed = append(failed, fmt.Sprintf("provisional_breakdown_fallback_sum=%d != cadence_breakdown.fallback_365d=%d", pb.Fallback365dHealthy+pb.Fallback365dStalled, cb.Fallback365d))
+	}
+	provisionalEstimate := pb.InferredCadenceHealthy + pb.InferredCadenceStalled + pb.Fallback365dHealthy + pb.Fallback365dStalled
+	directBlocked := pb.DegradedNotReprobedStalled + pb.SpecBrokenUnconfirmedStalled
+	if doc.ProvisionalEstimate != provisionalEstimate {
+		failed = append(failed, fmt.Sprintf("provisional_estimate=%d != provisional_breakdown=%d", doc.ProvisionalEstimate, provisionalEstimate))
+	}
+	if doc.DirectBlocked != directBlocked {
+		failed = append(failed, fmt.Sprintf("direct_blocked=%d != provisional_breakdown=%d", doc.DirectBlocked, directBlocked))
+	}
+	if provisionalEstimate+directBlocked != vc.ProvisionalHealthy+vc.ProvisionalStalled {
+		failed = append(failed, fmt.Sprintf("provisional_partition=%d != provisional_verdicts=%d", provisionalEstimate+directBlocked, vc.ProvisionalHealthy+vc.ProvisionalStalled))
+	}
+	expectedGatePopulation := doc.TotalDatasets - vc.UnregisteredNotTarget - provisionalEstimate
+	if doc.GateJudgedPopulation != expectedGatePopulation {
+		failed = append(failed, fmt.Sprintf("gate_judged_population=%d != total-unregistered-provisional_estimate=%d", doc.GateJudgedPopulation, expectedGatePopulation))
+	}
+	if doc.GateJudgedPopulation != m.ConfirmedJudgedCount+directBlocked+vc.MissingValue {
+		failed = append(failed, fmt.Sprintf("gate_judged_population=%d != confirmed+direct_blocked+missing=%d", doc.GateJudgedPopulation, m.ConfirmedJudgedCount+directBlocked+vc.MissingValue))
+	}
+	if doc.GateJudgedPopulation > 0 {
+		if expected := roundPct2(m.ConfirmedJudgedCount, doc.GateJudgedPopulation); math.Abs(doc.GateConfirmedRatio-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("gate_confirmed_ratio=%.2f != recomputed=%.2f", doc.GateConfirmedRatio, expected))
+		}
+	}
+	if doc.TotalDatasets > 0 {
+		if expected := roundPct2(m.ConfirmedJudgedCount, doc.TotalDatasets); math.Abs(doc.FullCatalogConfirmedRatio-expected) > 0.01 {
+			failed = append(failed, fmt.Sprintf("full_catalog_confirmed_ratio=%.2f != recomputed=%.2f", doc.FullCatalogConfirmedRatio, expected))
+		}
 	}
 	reasonPairs := []struct {
 		name  string
@@ -3431,7 +3536,7 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	// provisional verdicts, including failed-source flags.
 	sourceSeen := map[string]bool{}
 	sourceFailed := map[string]bool{}
-	var sourceTotal, sourceHealthy, sourceStalled, sourceMissing, sourceJudged, sourceProvHealthy, sourceProvStalled, sourceProvJudged int
+	var sourceTotal, sourceHealthy, sourceStalled, sourceMissing, sourceUnregistered, sourceJudged, sourceProvHealthy, sourceProvStalled, sourceProvJudged int
 	livenessIncomplete := doc.InputCompleteness != nil && doc.InputCompleteness.LivenessRequested && !doc.InputCompleteness.LivenessComplete
 	for i, ss := range doc.BySource {
 		if ss.Source == "" || sourceSeen[ss.Source] {
@@ -3444,6 +3549,7 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 			{"healthy", ss.Healthy},
 			{"stalled", ss.Stalled},
 			{"missing_value", ss.MissingValue},
+			{"unregistered_not_target", ss.UnregisteredNotTarget},
 			{"provisional_judged", ss.ProvisionalJudged},
 			{"provisional_healthy", ss.ProvisionalHealthy},
 			{"provisional_stalled", ss.ProvisionalStalled},
@@ -3459,8 +3565,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 		if ss.ProvisionalJudged != ss.ProvisionalHealthy+ss.ProvisionalStalled {
 			failed = append(failed, fmt.Sprintf("by_source[%s].provisional_judged=%d != provisional_healthy+provisional_stalled=%d", ss.Source, ss.ProvisionalJudged, ss.ProvisionalHealthy+ss.ProvisionalStalled))
 		}
-		if ss.Judged+ss.ProvisionalJudged+ss.MissingValue != ss.Total {
-			failed = append(failed, fmt.Sprintf("by_source[%s] verdict sum=%d != total=%d", ss.Source, ss.Judged+ss.ProvisionalJudged+ss.MissingValue, ss.Total))
+		if ss.Judged+ss.ProvisionalJudged+ss.MissingValue+ss.UnregisteredNotTarget != ss.Total {
+			failed = append(failed, fmt.Sprintf("by_source[%s] verdict sum=%d != total=%d", ss.Source, ss.Judged+ss.ProvisionalJudged+ss.MissingValue+ss.UnregisteredNotTarget, ss.Total))
 		}
 		if !isFiniteFloat(ss.JudgedPct) {
 			failed = append(failed, fmt.Sprintf("by_source[%s].judged_pct=%v is not finite", ss.Source, ss.JudgedPct))
@@ -3480,6 +3586,7 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 		sourceHealthy += ss.Healthy
 		sourceStalled += ss.Stalled
 		sourceMissing += ss.MissingValue
+		sourceUnregistered += ss.UnregisteredNotTarget
 		sourceJudged += ss.Judged
 		sourceProvHealthy += ss.ProvisionalHealthy
 		sourceProvStalled += ss.ProvisionalStalled
@@ -3488,8 +3595,8 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 	if sourceTotal != doc.TotalDatasets {
 		failed = append(failed, fmt.Sprintf("by_source.total_sum=%d != total_datasets=%d", sourceTotal, doc.TotalDatasets))
 	}
-	if sourceHealthy != vc.Healthy || sourceStalled != vc.Stalled || sourceMissing != vc.MissingValue {
-		failed = append(failed, fmt.Sprintf("by_source confirmed/missing sums=(%d,%d,%d) != verdicts=(%d,%d,%d)", sourceHealthy, sourceStalled, sourceMissing, vc.Healthy, vc.Stalled, vc.MissingValue))
+	if sourceHealthy != vc.Healthy || sourceStalled != vc.Stalled || sourceMissing != vc.MissingValue || sourceUnregistered != vc.UnregisteredNotTarget {
+		failed = append(failed, fmt.Sprintf("by_source confirmed/missing/unregistered sums=(%d,%d,%d,%d) != verdicts=(%d,%d,%d,%d)", sourceHealthy, sourceStalled, sourceMissing, sourceUnregistered, vc.Healthy, vc.Stalled, vc.MissingValue, vc.UnregisteredNotTarget))
 	}
 	if sourceJudged != doc.JudgedCount || sourceJudged != m.ConfirmedJudgedCount {
 		failed = append(failed, fmt.Sprintf("by_source.judged_sum=%d != judged_count=%d / confirmed_judged=%d", sourceJudged, doc.JudgedCount, m.ConfirmedJudgedCount))
@@ -3598,9 +3705,16 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 		}
 	}
 	return SpecSweepGateResult{
-		Passed:       len(failed) == 0,
-		GeneratedAt:  doc.GeneratedAt,
-		FailedChecks: failed,
-		Policy:       policy,
+		Passed:                    len(failed) == 0,
+		GeneratedAt:               doc.GeneratedAt,
+		FailedChecks:              failed,
+		Policy:                    policy,
+		GateJudgedPopulation:      doc.GateJudgedPopulation,
+		GateConfirmedCount:        doc.Metrics.ConfirmedJudgedCount,
+		GateConfirmedRatio:        doc.GateConfirmedRatio,
+		FullCatalogConfirmedRatio: doc.FullCatalogConfirmedRatio,
+		UnregisteredNotTarget:     doc.UnregisteredNotTarget,
+		ProvisionalEstimate:       doc.ProvisionalEstimate,
+		DirectBlocked:             doc.DirectBlocked,
 	}
 }

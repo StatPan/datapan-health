@@ -35,10 +35,22 @@ and the 365-day fallback. Inferred and fallback outcomes are provisional and
 never set `freshness_verified`. Unqualified `verdict_counts` (`healthy`,
 `stalled`, `missing_value`), `judged_count`, `judged_pct`, unqualified
 `metrics` rates/counts, and unqualified `by_source` counts/rates are
-confirmed-only. Provisional outcomes are reported separately in
+confirmed-only. Datasets with no registered operation spec (`no_spec`, zero
+operations) are a separate `verdict_counts.unregistered_not_target` status
+(entry verdict/evidence label `unregistered_not_target`, Korean `미등록/비대상`);
+they are never `healthy`, `stalled`, or `missing_value`, and are excluded from
+the judgment population. `missing_value_causes.no_operation_spec` is the
+diagnostic cause count for these unregistered items, while `missing_value`
+covers only the remaining causes.
+
+Provisional outcomes are reported separately in
 `verdict_counts.provisional_*`, `metrics.provisional_*`, `by_source.provisional_*`,
 `provisional_breakdown` (with per-basis reasons), and confirmed stalled bases
-live only in `stalled_basis`. Degraded datasets without an executed re-probe
+live only in `stalled_basis`. Inferred/fallback provisional outcomes are the
+`provisional_estimate` bucket and are excluded from the gate-judged population;
+direct-blocked provisional stalled outcomes (`degraded_not_reprobed`,
+`spec_broken_unconfirmed`) remain in the gate-judged population denominator
+until directly verified. Degraded datasets without an executed re-probe
 are provisional `degraded_not_reprobed`; `spec_broken` reasons such as
 `NO_OPENAPI_SERVICE` or `HTTP_404` without direct evidence are provisional
 `spec_broken_unconfirmed`, not confirmed `schema_mismatch`. Confirmed
@@ -47,8 +59,9 @@ defects remain separately counted as `url_defect` and never become confirmed
 connection failures. `direct_recheck` states whether actual re-probes ran and,
 when not, the known reason (`disabled`, `not_requested`, etc.), separating
 metadata fallback from missing authorization. Per-dataset lookup output carries
-`confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`)
-so provisional rows are never labeled confirmed. The file-backed lookup loader
+`confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`,
+`unregistered_not_target`) so provisional, missing, and unregistered rows are
+never labeled confirmed. The file-backed lookup loader
 treats entry rows as untrusted: it recomputes confirmed/freshness/evidence
 fields, validates timestamps (missing, malformed, or future values are cleared
 and become provisional), clears source names not declared by the summary, and
@@ -79,13 +92,25 @@ operation set (not merely a non-empty array), with unique operation IDs and
 valid observation timestamps no later than `generated_at`; malformed incident
 states, missing observation timestamps, or truncated/incorrect operation sets
 fail closed. The gate reconciles confirmed/provisional verdicts, stalled
-bases, source and provider breakdowns, and exception-queue totals. Its minimum
-judged threshold must stay in `[0,100]`, rejects non-finite/negative values, and
-compares the unrounded confirmed ratio, so a ratio that rounds to the threshold
-from below still fails. Non-finite gate policy values still emit a serializable
-gate diagnostic (the failure text records `NaN`/`+Inf`) instead of dropping the
-artifact. Failed or partial refreshes never replace canonical output files:
-diagnostic evidence is written to `<path>.failed` alongside them. All outputs
+bases, source and provider breakdowns, and exception-queue totals. The
+95% gate evaluates the judgeable population, not the full catalog:
+`gate_judged_population = total_datasets - unregistered_not_target -
+provisional_estimate`, and `gate_confirmed_ratio = confirmed /
+gate_judged_population`. `full_catalog_confirmed_ratio = confirmed /
+total_datasets` is emitted separately so the full-catalog confirmed share is
+never conflated with gate coverage. Both ratios are percentages on `[0,100]`.
+The minimum judged threshold must stay in `[0,100]`, rejects non-finite/negative
+values, and compares the unrounded confirmed ratio, so a ratio that rounds to
+the threshold from below still fails. Non-finite gate policy values still emit
+a serializable gate diagnostic (the failure text records `NaN`/`+Inf`) instead
+of dropping the artifact. `dashboard_aggregate` reports
+`unregistered_not_target`, `gate_judged_population`, `gate_confirmed_ratio`,
+and `full_catalog_confirmed_ratio`, with `confirmed.denominator` equal to the
+gate-judged population and `remaining_work` splitting direct-blocked work from
+provisional estimates. See [spec-sweep-gate-policy.md](spec-sweep-gate-policy.md)
+for the complete population and gate policy. Failed or partial refreshes never
+replace canonical output files: diagnostic evidence is written to
+`<path>.failed` alongside them. All outputs
 for a run are staged before any canonical rename and rolled back to the
 last-good snapshot if a staging or commit write fails, so an I/O failure cannot
 leave a mix of old and new files.

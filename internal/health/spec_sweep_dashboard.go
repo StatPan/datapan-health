@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -41,8 +42,9 @@ func SpecSweepEntriesSHA256(entries []DatasetSweepResult) (string, error) {
 const SpecSweepProbeStatusNotMeasured = "not_measured"
 
 // SpecSweepConfirmedAggregate is the confirmed coverage card: confirmed
-// healthy + confirmed stalled over all eligible datasets, excluding provisional
-// estimates (reported separately as ProvisionalExcluded).
+// healthy + confirmed stalled over the judgeable population (all eligible
+// datasets excluding unregistered/not-target and provisional estimates).
+// Provisional estimates are reported separately as ProvisionalExcluded.
 type SpecSweepConfirmedAggregate struct {
 	Numerator           int     `json:"numerator"`
 	Denominator         int     `json:"denominator"`
@@ -50,13 +52,13 @@ type SpecSweepConfirmedAggregate struct {
 	ProvisionalExcluded int     `json:"provisional_excluded"`
 }
 
-// SpecSweepRemainingWorkAggregate partitions every unconfirmed eligible item
-// into work needing direct source verification versus work gathering internal
-// evidence first. These are work counts, never health statuses.
+// SpecSweepRemainingWorkAggregate keeps direct-blocked work and provisional
+// estimates separate; unregistered/not-target items are not work and are
+// reported separately on the aggregate.
 type SpecSweepRemainingWorkAggregate struct {
-	Total                 int `json:"total"`
-	DirectBlocked         int `json:"direct_blocked"`
-	InternalEvidenceFirst int `json:"internal_evidence_first"`
+	Total               int `json:"total"`
+	DirectBlocked       int `json:"direct_blocked"`
+	ProvisionalEstimate int `json:"provisional_estimate"`
 }
 
 // SpecSweepProbeAggregate keeps actual executed re-probe attempts separate
@@ -79,11 +81,15 @@ type SpecSweepProbeAggregate struct {
 // duplicates no free-text provenance: only the validated generated_at and
 // source_registry_sha256 origin values.
 type SpecSweepDashboardAggregate struct {
-	GeneratedAt          string                          `json:"generated_at"`
-	SourceRegistrySHA256 string                          `json:"source_registry_sha256"`
-	Confirmed            SpecSweepConfirmedAggregate     `json:"confirmed"`
-	RemainingWork        SpecSweepRemainingWorkAggregate `json:"remaining_work"`
-	Probes               SpecSweepProbeAggregate         `json:"probes"`
+	GeneratedAt               string                          `json:"generated_at"`
+	SourceRegistrySHA256      string                          `json:"source_registry_sha256"`
+	Confirmed                 SpecSweepConfirmedAggregate     `json:"confirmed"`
+	RemainingWork             SpecSweepRemainingWorkAggregate `json:"remaining_work"`
+	UnregisteredNotTarget     int                             `json:"unregistered_not_target"`
+	GateJudgedPopulation      int                             `json:"gate_judged_population"`
+	GateConfirmedRatio        float64                         `json:"gate_confirmed_ratio"`
+	FullCatalogConfirmedRatio float64                         `json:"full_catalog_confirmed_ratio"`
+	Probes                    SpecSweepProbeAggregate         `json:"probes"`
 }
 
 func cloneSpecSweepDashboardAggregate(in *SpecSweepDashboardAggregate) *SpecSweepDashboardAggregate {
@@ -108,18 +114,40 @@ func deriveSpecSweepDashboardAggregate(doc SpecSweepDocument) (SpecSweepDashboar
 	if confirmed < 0 || confirmed > doc.TotalDatasets {
 		return out, errors.New("dashboard aggregate confirmed count is inconsistent with total_datasets")
 	}
+	unregistered := vc.UnregisteredNotTarget
+	if unregistered < 0 || doc.UnregisteredNotTarget != unregistered {
+		return out, errors.New("dashboard aggregate unregistered_not_target is inconsistent")
+	}
 	pb := doc.ProvisionalBreakdown
+	provisionalEstimate := pb.InferredCadenceHealthy + pb.InferredCadenceStalled +
+		pb.Fallback365dHealthy + pb.Fallback365dStalled
 	directBlocked := pb.DegradedNotReprobedStalled + pb.SpecBrokenUnconfirmedStalled
-	internalFirst := pb.InferredCadenceHealthy + pb.InferredCadenceStalled +
-		pb.Fallback365dHealthy + pb.Fallback365dStalled + vc.MissingValue
-	remaining := doc.TotalDatasets - confirmed
-	if directBlocked < 0 || internalFirst < 0 || directBlocked+internalFirst != remaining {
-		return out, errors.New("dashboard aggregate remaining work partition is inconsistent")
+	if provisionalEstimate < 0 || directBlocked < 0 ||
+		doc.ProvisionalEstimate != provisionalEstimate || doc.DirectBlocked != directBlocked {
+		return out, errors.New("dashboard aggregate provisional/direct-blocked partition is inconsistent")
+	}
+	if vc.ProvisionalHealthy+vc.ProvisionalStalled != provisionalEstimate+directBlocked {
+		return out, errors.New("dashboard aggregate provisional breakdown does not reconcile with verdicts")
+	}
+	verdictSum := vc.Healthy + vc.Stalled + vc.MissingValue + vc.UnregisteredNotTarget + vc.ProvisionalHealthy + vc.ProvisionalStalled
+	if verdictSum != doc.TotalDatasets {
+		return out, errors.New("dashboard aggregate verdict counts do not reconcile with total_datasets")
+	}
+	gatePopulation := doc.TotalDatasets - unregistered - provisionalEstimate
+	if gatePopulation < 0 || gatePopulation != confirmed+directBlocked+vc.MissingValue ||
+		doc.GateJudgedPopulation != gatePopulation {
+		return out, errors.New("dashboard aggregate gate population is inconsistent")
+	}
+	gateRatio := roundPct2(confirmed, gatePopulation)
+	fullRatio := roundPct2(confirmed, doc.TotalDatasets)
+	if !isFiniteFloat(doc.GateConfirmedRatio) || !isFiniteFloat(doc.FullCatalogConfirmedRatio) ||
+		math.Abs(doc.GateConfirmedRatio-gateRatio) > 0.01 || math.Abs(doc.FullCatalogConfirmedRatio-fullRatio) > 0.01 {
+		return out, errors.New("dashboard aggregate confirmed ratios are inconsistent")
 	}
 	mc := doc.MissingValueCauses
-	if mc.MissingUpdatedAt != 0 || mc.SweepNotLoaded != 0 ||
-		mc.NoOperationSpec+mc.SourceCandidateNoMetadata != vc.MissingValue {
-		return out, errors.New("dashboard aggregate missing_value causes are unclassified")
+	if mc.NoOperationSpec != unregistered || mc.MissingUpdatedAt != 0 || mc.SweepNotLoaded != 0 ||
+		mc.SourceCandidateNoMetadata != vc.MissingValue || vc.MissingValue != 0 {
+		return out, errors.New("dashboard aggregate missing_value/unregistered causes are unclassified")
 	}
 	if doc.ReprobeSummary.Attempted < 0 || doc.ReprobeSummary.URLDefect < 0 {
 		return out, errors.New("dashboard aggregate reprobe counts are negative")
@@ -129,15 +157,19 @@ func deriveSpecSweepDashboardAggregate(doc SpecSweepDocument) (SpecSweepDashboar
 		SourceRegistrySHA256: doc.SourceRegistrySHA256,
 		Confirmed: SpecSweepConfirmedAggregate{
 			Numerator:           confirmed,
-			Denominator:         doc.TotalDatasets,
-			RatePct:             roundPct2(confirmed, doc.TotalDatasets),
-			ProvisionalExcluded: vc.ProvisionalHealthy + vc.ProvisionalStalled,
+			Denominator:         gatePopulation,
+			RatePct:             gateRatio,
+			ProvisionalExcluded: provisionalEstimate,
 		},
 		RemainingWork: SpecSweepRemainingWorkAggregate{
-			Total:                 remaining,
-			DirectBlocked:         directBlocked,
-			InternalEvidenceFirst: internalFirst,
+			Total:               directBlocked + provisionalEstimate,
+			DirectBlocked:       directBlocked,
+			ProvisionalEstimate: provisionalEstimate,
 		},
+		UnregisteredNotTarget:     unregistered,
+		GateJudgedPopulation:      gatePopulation,
+		GateConfirmedRatio:        gateRatio,
+		FullCatalogConfirmedRatio: fullRatio,
 		Probes: SpecSweepProbeAggregate{
 			Attempts:            doc.ReprobeSummary.Attempted,
 			Counterexamples:     nil,
@@ -171,8 +203,9 @@ func dashboardNoSpec(item DatasetSweepResult) bool {
 
 // BuildSpecSweepDashboardAggregate derives the aggregate from the same sweep
 // generation summary and verifies the essential entry facts: unique IDs,
-// totals matching summary verdict counts, and a complete remaining-work
-// partition into direct-blocked versus internal-evidence-first items.
+// totals matching summary verdict counts, no_spec entries under their separate
+// unregistered state, and a complete direct-blocked/provisional-estimate
+// partition.
 func BuildSpecSweepDashboardAggregate(doc SpecSweepDocument, entries []DatasetSweepResult) (SpecSweepDashboardAggregate, error) {
 	derived, err := deriveSpecSweepDashboardAggregate(doc)
 	if err != nil {
@@ -182,7 +215,7 @@ func BuildSpecSweepDashboardAggregate(doc SpecSweepDocument, entries []DatasetSw
 		return SpecSweepDashboardAggregate{}, fmt.Errorf("dashboard aggregate entries=%d != total_datasets=%d", len(entries), doc.TotalDatasets)
 	}
 	seen := make(map[string]bool, len(entries))
-	var healthy, stalled, missing, provisionalHealthy, provisionalStalled, directBlocked, internalFirst int
+	var healthy, stalled, unregistered, provisionalHealthy, provisionalStalled, directBlocked, provisionalEstimate int
 	for _, item := range entries {
 		if item.DatasetID == "" || strings.TrimSpace(item.DatasetID) != item.DatasetID {
 			return SpecSweepDashboardAggregate{}, errors.New("dashboard aggregate entry has an invalid dataset_id")
@@ -215,22 +248,25 @@ func BuildSpecSweepDashboardAggregate(doc SpecSweepDocument, entries []DatasetSw
 				directBlocked++
 				continue
 			}
-			if dashboardNoSpec(item) || item.CadenceSource == CadenceSourceInferred || item.CadenceSource == CadenceSourceDefaultFallback {
-				internalFirst++
+			if item.CadenceSource == CadenceSourceInferred || item.CadenceSource == CadenceSourceDefaultFallback {
+				provisionalEstimate++
 				continue
 			}
-			return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s remaining work is unclassified", item.DatasetID)
+			return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s provisional estimate is unclassified", item.DatasetID)
+		case SpecVerdictUnregisteredNotTarget:
+			if item.Confirmed || item.Provisional {
+				return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s unregistered_not_target cannot be confirmed or provisional", item.DatasetID)
+			}
+			if !dashboardNoSpec(item) {
+				return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s unregistered_not_target lacks no_spec evidence", item.DatasetID)
+			}
+			unregistered++
 		case SpecVerdictMissingValue:
 			if item.Confirmed || item.Provisional {
 				return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s missing_value cannot be confirmed or provisional", item.DatasetID)
 			}
-			missing++
-			if item.MissingCause != nil && *item.MissingCause != MissingCauseNoOperationSpec && *item.MissingCause != MissingCauseSourceCandidateNoMetadata {
-				return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s missing_value cause is unclassified", item.DatasetID)
-			}
 			if dashboardNoSpec(item) {
-				internalFirst++
-				continue
+				return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s no_spec must use unregistered_not_target", item.DatasetID)
 			}
 			return SpecSweepDashboardAggregate{}, fmt.Errorf("entry %s missing_value work is unclassified", item.DatasetID)
 		default:
@@ -238,11 +274,12 @@ func BuildSpecSweepDashboardAggregate(doc SpecSweepDocument, entries []DatasetSw
 		}
 	}
 	vc := doc.VerdictCounts
-	if healthy != vc.Healthy || stalled != vc.Stalled || missing != vc.MissingValue ||
+	if healthy != vc.Healthy || stalled != vc.Stalled || unregistered != vc.UnregisteredNotTarget ||
 		provisionalHealthy != vc.ProvisionalHealthy || provisionalStalled != vc.ProvisionalStalled {
 		return SpecSweepDashboardAggregate{}, errors.New("dashboard aggregate entry totals do not match verdict_counts")
 	}
-	if directBlocked != derived.RemainingWork.DirectBlocked || internalFirst != derived.RemainingWork.InternalEvidenceFirst {
+	if directBlocked != derived.RemainingWork.DirectBlocked || provisionalEstimate != derived.RemainingWork.ProvisionalEstimate ||
+		unregistered != derived.UnregisteredNotTarget {
 		return SpecSweepDashboardAggregate{}, errors.New("dashboard aggregate entry partition does not match summary")
 	}
 	if err := reconcileSpecSweepProbeClaims(doc, entries); err != nil {
@@ -343,26 +380,30 @@ func ValidateSpecSweepInventoryEntries(doc SpecSweepDocument, inventory SpecSwee
 		return errors.New("pinned inventory generation does not match sweep summary")
 	}
 	eligible := sweepEligibleEntries(inventory.Entries)
-	expected := make(map[string]bool, len(eligible))
+	expected := make(map[string]DatasetSpecInput, len(eligible))
 	for _, item := range eligible {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			return errors.New("pinned inventory has an eligible entry with an empty dataset_id")
 		}
-		if expected[id] {
+		if _, exists := expected[id]; exists {
 			return fmt.Errorf("pinned inventory has duplicate eligible dataset_id %q", id)
 		}
-		expected[id] = true
+		expected[id] = item
 	}
 	seen := make(map[string]bool, len(entries))
 	for _, item := range entries {
-		if !expected[item.DatasetID] {
+		inventoryItem, ok := expected[item.DatasetID]
+		if !ok {
 			return fmt.Errorf("entries dataset_id %q is not eligible in pinned inventory", item.DatasetID)
 		}
 		if seen[item.DatasetID] {
 			return fmt.Errorf("entries contain duplicate dataset_id %q", item.DatasetID)
 		}
 		seen[item.DatasetID] = true
+		if item.Verdict == SpecVerdictUnregisteredNotTarget && inventoryItem.OperationsCount > 0 {
+			return fmt.Errorf("entries dataset_id %q is unregistered_not_target but inventory has operations_count=%d", item.DatasetID, inventoryItem.OperationsCount)
+		}
 	}
 	if len(seen) != len(expected) {
 		for _, item := range eligible {
@@ -459,7 +500,11 @@ func ValidateSpecSweepDeliveryEvidence(doc SpecSweepDocument, now time.Time) err
 	}
 	agg := doc.DashboardAggregate
 	if agg.GeneratedAt != expected.GeneratedAt || agg.SourceRegistrySHA256 != expected.SourceRegistrySHA256 ||
-		agg.Confirmed != expected.Confirmed || agg.RemainingWork != expected.RemainingWork {
+		agg.Confirmed != expected.Confirmed || agg.RemainingWork != expected.RemainingWork ||
+		agg.UnregisteredNotTarget != expected.UnregisteredNotTarget ||
+		agg.GateJudgedPopulation != expected.GateJudgedPopulation ||
+		agg.GateConfirmedRatio != expected.GateConfirmedRatio ||
+		agg.FullCatalogConfirmedRatio != expected.FullCatalogConfirmedRatio {
 		return errors.New("dashboard aggregate does not match the current summary generation")
 	}
 	if agg.Probes.Attempts != expected.Probes.Attempts ||
