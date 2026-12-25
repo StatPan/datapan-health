@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:datapan:independent-review-gate:v1",
+  "title": "Datapan independent review gate policy v1",
+  "description": "Repository-local merge-gate policy read by gira from the pull request base commit when .gira/config.yaml declares finish_review_policy: required_or_recorded_independent. Unknown keys are ignored, matching gira's parser.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "policy",
+    "allowed_recorders",
+    "allowed_base_branches"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Policy file schema. Fixed for this contract.",
+      "const": "independent-review-gate/v1"
+    },
+    "policy": {
+      "description": "Gate mode. A base gate cannot be disabled from a candidate branch.",
+      "const": "required_or_recorded_independent"
+    },
+    "allowed_recorders": {
+      "description": "GitHub logins whose COMMENTED PR reviews may carry a receipt. Empty array is invalid, never allow-all.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"
+      }
+    },
+    "allowed_base_branches": {
+      "description": "Exact PR base branch refs for which a recorded receipt can satisfy the gate. Empty array is invalid, and whitespace-only entries are invalid like the Python verifier and gira. main is permitted because merges target main directly.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    }
+  }
+}
