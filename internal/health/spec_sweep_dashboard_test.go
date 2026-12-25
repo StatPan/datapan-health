@@ -2,6 +2,8 @@ package health
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -577,5 +579,184 @@ func TestDashboardAggregateDoesNotLeakDuplicatedUntrustedText(t *testing.T) {
 	}
 	if err := schemas.ValidateHealthSpecSweepV1(body); err != nil {
 		t.Fatalf("sanitized summary schema invalid: %v", err)
+	}
+}
+
+func TestDashboardAggregateServingRejectsRawInvalidEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	good := dashboardFixtureReport(t, now, 94).Summary
+	cases := []struct {
+		name   string
+		mutate func(*SpecSweepDocument)
+	}{
+		{"mixed_swept_at", func(d *SpecSweepDocument) {
+			d.Provenance.SweptAt = now.Add(-time.Hour).Format(time.RFC3339)
+		}},
+		{"explicit_stale", func(d *SpecSweepDocument) {
+			d.Stale = true
+			d.StaleReason = summaryStaleReason
+		}},
+		{"malformed_commit", func(d *SpecSweepDocument) {
+			d.Provenance.InventoryCommitSHA = "invalid"
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := cloneSpecSweepDocument(good)
+			tc.mutate(&doc)
+			if ValidateSpecSweepDeliveryEvidence(doc, now) == nil {
+				t.Fatal("control: raw invalid evidence passed direct validation")
+			}
+			root := t.TempDir()
+			path := filepath.Join(root, "summary.json")
+			data, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schemas.ValidateHealthSpecSweepV1(data); err != nil {
+				t.Fatalf("raw invalid mutation must still reach serving boundary: %v", err)
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			source := NewFileSpecSweepSource(path, "")
+			// Exercise both the first load and the mtime-cached raw clone path.
+			for attempt := 1; attempt <= 2; attempt++ {
+				served, err := source.Summary(context.Background())
+				if err != nil {
+					t.Logf("attempt %d rejected during load", attempt)
+					break
+				}
+				if err := normalizeServedSummary(&served, now); err != nil {
+					t.Fatal(err)
+				}
+				if served.DashboardAggregate != nil {
+					t.Fatalf("attempt %d normalization kept aggregate from raw invalid evidence: %+v", attempt, served.DashboardAggregate)
+				}
+				if figures, err := SpecSweepDashboardFigures(served, now); err == nil || figures != nil {
+					t.Fatalf("attempt %d raw invalid evidence exposed figures after normalization: %+v err=%v", attempt, figures, err)
+				}
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				rec := serveCoverageDashboard(t, source, "/datapan/")
+				if rec.Code != 200 || strings.Contains(rec.Body.String(), "96 / 100") {
+					t.Fatalf("attempt %d raw invalid evidence reached public dashboard: status=%d", attempt, rec.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardAggregateReconcilesProbeClaimsAgainstEntries(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	good := dashboardFixtureReport(t, now, 94)
+	if _, err := BuildSpecSweepDashboardAggregate(good.Summary, good.Entries); err != nil {
+		t.Fatalf("control: valid probe evidence rejected: %v", err)
+	}
+	executed := dashboardExecutedProbeReport(t, now)
+	if executed.Summary.ReprobeSummary.Attempted != 3 || executed.Summary.ReprobeSummary.NoResponse != 1 {
+		t.Fatalf("control: executed probe fixture changed: %+v", executed.Summary.ReprobeSummary)
+	}
+	if _, err := BuildSpecSweepDashboardAggregate(executed.Summary, executed.Entries); err != nil {
+		t.Fatalf("executed class-none attempt must remain reconcilable: %v", err)
+	}
+
+	noProbeEntries := []DatasetSpecInput{dashboardEntry("data_go_kr:1", "hourly", now.Add(-10*time.Minute), 1)}
+	noProbeLiveness := map[string]DatasetLiveObservation{
+		"data_go_kr:1": {Present: true, Status: LivenessStatusOperational},
+	}
+	noProbe := RunSpecSweepWithInputs(
+		dashboardInventory(now, noProbeEntries), nil, noProbeLiveness,
+		SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled,
+		dashboardCompleteInputs(now),
+	)
+	if noProbe.Summary.ReprobeSummary.Attempted != 0 {
+		t.Fatalf("control: no-probe fixture has attempts: %+v", noProbe.Summary.ReprobeSummary)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*SpecSweepDocument)
+	}{
+		{"attempted_claim_without_entry", func(d *SpecSweepDocument) {
+			d.ReprobeSummary.Attempted = 1
+			d.ReprobeSummary.KeyRequired = 1
+			d.Metrics.LiveReprobeScopeCount = 1
+			d.Metrics.LiveReprobeScopePct = roundPct2(1, d.TotalDatasets)
+			d.DirectRecheck.Performed = true
+			d.DirectRecheck.Status = DirectRecheckPerformed
+			d.DirectRecheck.NoDirectRecheckReason = ""
+			d.DirectRecheck.MissingAuthorizationCount = 1
+		}},
+		{"classified_claim_without_entry", func(d *SpecSweepDocument) {
+			d.ReprobeSummary.NoResponse = 1
+		}},
+		{"direct_recheck_claim_without_attempt", func(d *SpecSweepDocument) {
+			d.DirectRecheck.Performed = true
+			d.DirectRecheck.Status = DirectRecheckPerformed
+			d.DirectRecheck.NoDirectRecheckReason = ""
+		}},
+		{"scope_claim_without_attempt", func(d *SpecSweepDocument) {
+			d.Metrics.LiveReprobeScopeCount = 1
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := cloneSpecSweepDocument(noProbe.Summary)
+			tc.mutate(&doc)
+			if _, err := BuildSpecSweepDashboardAggregate(doc, noProbe.Entries); err == nil {
+				t.Fatal("unsupported probe claim built a dashboard aggregate")
+			}
+		})
+	}
+}
+
+func TestSpecSweepInventoryIdentityAndProducerEntriesDigest(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	inventory := dashboardInventory(now, []DatasetSpecInput{
+		dashboardEntry("data_go_kr:1", "hourly", now.Add(-10*time.Minute), 1),
+		{ID: "data_go_kr:candidate", Source: "data_go_kr", Status: "candidate"},
+		{ID: "data_go_kr:excluded", Source: "data_go_kr", Status: "active", SweepEligibility: "excluded_candidate"},
+		dashboardEntry("data_go_kr:2", "hourly", now.Add(-10*time.Minute), 1),
+	})
+	liveness := map[string]DatasetLiveObservation{
+		"data_go_kr:1": {Present: true, Status: LivenessStatusOperational},
+		"data_go_kr:2": {Present: true, Status: LivenessStatusOperational},
+	}
+	report := RunSpecSweepWithInputs(
+		inventory, nil, liveness,
+		SpecSweepCanarySummary{Total: 10, Operational: 10}, nil, 5, nil,
+		RetryPolicy{MaxRetries: 0}, nil, now, time.Millisecond, 1, SpecAutomationScheduled,
+		dashboardCompleteInputs(now),
+	)
+	if len(report.Entries) != 2 || report.Summary.TotalDatasets != 2 {
+		t.Fatalf("eligible inventory filter mismatch: entries=%d total=%d", len(report.Entries), report.Summary.TotalDatasets)
+	}
+	if err := ValidateSpecSweepInventoryEntries(report.Summary, inventory, report.Entries); err != nil {
+		t.Fatalf("exact eligible inventory identities rejected: %v", err)
+	}
+	encoded, err := EncodeSpecSweepEntriesNDJSON(report.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(encoded)
+	if report.Summary.EntriesSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("summary entries_sha256 does not bind producer NDJSON bytes: %q", report.Summary.EntriesSHA256)
+	}
+
+	foreign := append([]DatasetSweepResult(nil), report.Entries...)
+	foreign[0].DatasetID = "data_go_kr:foreign"
+	if err := ValidateSpecSweepInventoryEntries(report.Summary, inventory, foreign); err == nil {
+		t.Fatal("foreign dataset identity accepted against pinned inventory")
+	}
+	missing := append([]DatasetSweepResult(nil), report.Entries...)
+	if err := ValidateSpecSweepInventoryEntries(report.Summary, inventory, missing[:1]); err == nil {
+		t.Fatal("missing eligible dataset identity accepted against pinned inventory")
+	}
+	mismatched := inventory
+	mismatched.GeneratedAt = now.Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := ValidateSpecSweepInventoryEntries(report.Summary, mismatched, report.Entries); err == nil {
+		t.Fatal("mismatched inventory generation accepted")
 	}
 }

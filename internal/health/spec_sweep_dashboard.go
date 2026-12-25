@@ -1,11 +1,42 @@
 package health
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// EncodeSpecSweepEntriesNDJSON is the single producer encoder for private
+// per-dataset NDJSON entries. The summary digest is computed over these exact
+// bytes and candidates verify the on-disk entries file against that digest.
+func EncodeSpecSweepEntriesNDJSON(entries []DatasetSweepResult) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, item := range entries {
+		line, err := json.Marshal(item)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling entry: %w", err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes(), nil
+}
+
+// SpecSweepEntriesSHA256 returns the digest of the exact NDJSON bytes the
+// producer writes for the entries of one sweep generation.
+func SpecSweepEntriesSHA256(entries []DatasetSweepResult) (string, error) {
+	data, err := EncodeSpecSweepEntriesNDJSON(entries)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
 
 const SpecSweepProbeStatusNotMeasured = "not_measured"
 
@@ -214,7 +245,134 @@ func BuildSpecSweepDashboardAggregate(doc SpecSweepDocument, entries []DatasetSw
 	if directBlocked != derived.RemainingWork.DirectBlocked || internalFirst != derived.RemainingWork.InternalEvidenceFirst {
 		return SpecSweepDashboardAggregate{}, errors.New("dashboard aggregate entry partition does not match summary")
 	}
+	if err := reconcileSpecSweepProbeClaims(doc, entries); err != nil {
+		return SpecSweepDashboardAggregate{}, err
+	}
 	return derived, nil
+}
+
+// reconcileSpecSweepProbeClaims verifies summary probe, direct-recheck, and
+// metric claims against the actual executed attempt evidence stored on the
+// private entries. It never trusts request intent or summary-only assertions.
+func reconcileSpecSweepProbeClaims(doc SpecSweepDocument, entries []DatasetSweepResult) error {
+	var attempted, keyRequired, requestBuildDefect, businessError, endpointHTMLRedirect int
+	var schemaMismatch, probeBlocked, urlDefect, dnsError, noResponse int
+	for _, item := range entries {
+		if item.ReprobeClass == ReprobeClassURLDefect {
+			urlDefect++
+			if item.ReprobeAttempted {
+				return fmt.Errorf("entry %s recorded an executed attempt with url_defect class", item.DatasetID)
+			}
+		}
+		if !item.ReprobeAttempted {
+			continue
+		}
+		attempted++
+		switch item.ReprobeClass {
+		case ReprobeClassKeyRequired:
+			keyRequired++
+		case ReprobeClassRequestBuildDefect:
+			requestBuildDefect++
+		case ReprobeClassBusinessError:
+			businessError++
+		case ReprobeClassEndpointHTMLRedirect:
+			endpointHTMLRedirect++
+		case ReprobeClassSchemaMismatch:
+			schemaMismatch++
+		case ReprobeClassProbeBlocked:
+			probeBlocked++
+		case ReprobeClassDNSError:
+			dnsError++
+		case ReprobeClassNoResponse:
+			noResponse++
+		case ReprobeClassNone, "":
+		default:
+			return fmt.Errorf("entry %s has unsupported reprobe_class %q", item.DatasetID, item.ReprobeClass)
+		}
+	}
+	rs := doc.ReprobeSummary
+	checks := []struct {
+		name     string
+		summary  int
+		observed int
+	}{
+		{"attempted", rs.Attempted, attempted},
+		{"key_required", rs.KeyRequired, keyRequired},
+		{"request_build_defect", rs.RequestBuildDefect, requestBuildDefect},
+		{"business_error", rs.BusinessError, businessError},
+		{"endpoint_html_redirect", rs.EndpointHTMLRedirect, endpointHTMLRedirect},
+		{"schema_mismatch", rs.SchemaMismatch, schemaMismatch},
+		{"probe_blocked", rs.ProbeBlocked, probeBlocked},
+		{"url_defect", rs.URLDefect, urlDefect},
+		{"dns_error", rs.DNSError, dnsError},
+		{"no_response", rs.NoResponse, noResponse},
+	}
+	for _, check := range checks {
+		if check.summary != check.observed {
+			return fmt.Errorf("reprobe_summary.%s=%d != entries_%s=%d", check.name, check.summary, check.name, check.observed)
+		}
+	}
+	if doc.Metrics.LiveReprobeScopeCount != attempted {
+		return fmt.Errorf("metrics.live_reprobe_scope_count=%d != entries_attempted=%d", doc.Metrics.LiveReprobeScopeCount, attempted)
+	}
+	performed := attempted > 0
+	if doc.DirectRecheck.Performed != performed {
+		return fmt.Errorf("direct_recheck.performed=%t != entries_attempted>0 (%t)", doc.DirectRecheck.Performed, performed)
+	}
+	if performed {
+		if doc.DirectRecheck.Status != DirectRecheckPerformed || doc.DirectRecheck.NoDirectRecheckReason != "" {
+			return fmt.Errorf("direct_recheck status/reason contradicts executed attempts")
+		}
+	} else if doc.DirectRecheck.Status != DirectRecheckNotPerformed ||
+		!knownDirectRecheckReasons[doc.DirectRecheck.NoDirectRecheckReason] {
+		return fmt.Errorf("direct_recheck status/reason contradicts absent executed attempts")
+	}
+	if doc.DirectRecheck.MissingAuthorizationCount != rs.KeyRequired {
+		return fmt.Errorf("direct_recheck.missing_authorization_count=%d != reprobe_summary.key_required=%d",
+			doc.DirectRecheck.MissingAuthorizationCount, rs.KeyRequired)
+	}
+	return nil
+}
+
+// ValidateSpecSweepInventoryEntries verifies that private entries cover
+// exactly the sweep-eligible dataset identities of the pinned inventory and
+// that the inventory generation metadata belongs to the same sweep summary.
+func ValidateSpecSweepInventoryEntries(doc SpecSweepDocument, inventory SpecSweepInventory, entries []DatasetSweepResult) error {
+	if strings.TrimSpace(inventory.GeneratedAt) != doc.InventoryGeneratedAt ||
+		strings.TrimSpace(inventory.SourceRegistrySHA256) != doc.SourceRegistrySHA256 {
+		return errors.New("pinned inventory generation does not match sweep summary")
+	}
+	eligible := sweepEligibleEntries(inventory.Entries)
+	expected := make(map[string]bool, len(eligible))
+	for _, item := range eligible {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			return errors.New("pinned inventory has an eligible entry with an empty dataset_id")
+		}
+		if expected[id] {
+			return fmt.Errorf("pinned inventory has duplicate eligible dataset_id %q", id)
+		}
+		expected[id] = true
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, item := range entries {
+		if !expected[item.DatasetID] {
+			return fmt.Errorf("entries dataset_id %q is not eligible in pinned inventory", item.DatasetID)
+		}
+		if seen[item.DatasetID] {
+			return fmt.Errorf("entries contain duplicate dataset_id %q", item.DatasetID)
+		}
+		seen[item.DatasetID] = true
+	}
+	if len(seen) != len(expected) {
+		for _, item := range eligible {
+			id := strings.TrimSpace(item.ID)
+			if !seen[id] {
+				return fmt.Errorf("pinned inventory eligible dataset_id %q is missing from entries", id)
+			}
+		}
+	}
+	return nil
 }
 
 // ErrSpecSweepDefaultGate marks a policy failure after evidence integrity checks.
@@ -252,6 +410,9 @@ func ValidateSpecSweepDeliveryEvidence(doc SpecSweepDocument, now time.Time) err
 	}
 	if !sha256HexPattern.MatchString(doc.SourceRegistrySHA256) {
 		return errors.New("spec sweep source_registry_sha256 is invalid")
+	}
+	if !sha256HexPattern.MatchString(doc.EntriesSHA256) {
+		return errors.New("spec sweep entries_sha256 is invalid")
 	}
 	if doc.Provenance.SweptAt != doc.GeneratedAt {
 		return errors.New("spec sweep provenance swept_at does not match generated_at")

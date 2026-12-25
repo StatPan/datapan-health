@@ -38,6 +38,7 @@
     "generated_at": { "type": "string", "format": "date-time" },
     "inventory_generated_at": { "type": "string", "maxLength": 64 },
     "source_registry_sha256": { "type": "string", "maxLength": 128 },
+    "entries_sha256": { "type": "string", "maxLength": 128 },
     "provenance": { "$ref": "#/$defs/sweepProvenance" },
     "stale": { "type": "boolean" },
     "stale_reason": { "type": "string", "maxLength": 128 },

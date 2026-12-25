@@ -814,6 +814,10 @@ type DatasetSweepResult struct {
 	CadenceHours        *float64 `json:"cadence_hours"`
 	StallThresholdHours *float64 `json:"stall_threshold_hours"`
 	LastUpdatedAt       *string  `json:"last_updated_at"`
+	// ReprobeAttempted records the executed HTTP probe attempt (never request
+	// intent or preflight URL defects) so summary probe claims can be
+	// reconciled against private entry evidence.
+	ReprobeAttempted bool `json:"reprobe_attempted,omitempty"`
 }
 
 // SpecSweepDocument is the redacted public summary returned by
@@ -823,6 +827,7 @@ type SpecSweepDocument struct {
 	GeneratedAt           string                        `json:"generated_at"`
 	InventoryGeneratedAt  string                        `json:"inventory_generated_at"`
 	SourceRegistrySHA256  string                        `json:"source_registry_sha256"`
+	EntriesSHA256         string                        `json:"entries_sha256,omitempty"`
 	Provenance            SpecSweepProvenance           `json:"provenance"`
 	Stale                 bool                          `json:"stale,omitempty"`
 	StaleReason           string                        `json:"stale_reason,omitempty"`
@@ -1183,6 +1188,12 @@ func roundPct2(num, denom int) float64 {
 	return math.Round(val*100) / 100
 }
 
+// reprobeExecutionObserved reports whether this observation issued an actual
+// HTTP re-probe attempt (the same condition used for summary classification).
+func reprobeExecutionObserved(obs DatasetLiveObservation) bool {
+	return obs.ReprobeAttempted && obs.ReprobeExecuted && obs.ReprobeClass != ReprobeClassURLDefect
+}
+
 // EvaluateDatasetSpec directly evaluates one dataset into `healthy`, `stalled`
 // (with exact `stalled_basis`), or `missing_value` (with `missing_cause`).
 func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, hasEnrich bool, obs DatasetLiveObservation, now time.Time) DatasetSweepResult {
@@ -1393,6 +1404,7 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		CadenceHours:        cadenceHours,
 		StallThresholdHours: stallHours,
 		LastUpdatedAt:       lastUpdatedPtr,
+		ReprobeAttempted:    reprobeExecutionObserved(obs),
 	}
 }
 
@@ -1615,8 +1627,7 @@ func RunSpecSweepWithInputs(
 			}
 			// A preflight failure never issued client.Do and therefore is not
 			// an actual reprobe attempt.
-			actualReprobe := obs.ReprobeExecuted && obs.ReprobeClass != ReprobeClassURLDefect
-			if actualReprobe {
+			if reprobeExecutionObserved(obs) {
 				reprobeSummary.Attempted++
 				switch obs.ReprobeClass {
 				case ReprobeClassKeyRequired:
@@ -2107,6 +2118,11 @@ func RunSpecSweepWithInputs(
 		Entries:        results,
 		ExceptionQueue: excDoc,
 	}
+	// Bind the exact private NDJSON bytes written for this generation to the
+	// summary so delivery candidates can reject foreign entry snapshots.
+	if entriesSHA, digestErr := SpecSweepEntriesSHA256(results); digestErr == nil {
+		report.Summary.EntriesSHA256 = entriesSHA
+	}
 	// Derive the dashboard aggregate at generation time from the exact same
 	// in-memory entries so serving never rescans per-dataset NDJSON. If the
 	// evidence cannot be classified consistently, leave it absent (fail closed).
@@ -2307,6 +2323,12 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 	if doc == nil {
 		return errors.New("spec sweep summary is empty")
 	}
+	// Remember whether the original aggregate evidence was valid before any
+	// serving normalization can repair malformed provenance or stale markers.
+	rawDashboardValid := false
+	if doc.DashboardAggregate != nil {
+		rawDashboardValid = ValidateSpecSweepDeliveryEvidence(*doc, now) == nil
+	}
 	nowUTC := now.UTC()
 	generatedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(doc.GeneratedAt))
 	if err != nil || generatedAt.IsZero() {
@@ -2316,6 +2338,7 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 		return errors.New("spec sweep generated_at is in the future")
 	}
 	doc.SourceRegistrySHA256 = sanitizeServedHex(doc.SourceRegistrySHA256, sha256HexPattern)
+	doc.EntriesSHA256 = sanitizeServedHex(doc.EntriesSHA256, sha256HexPattern)
 	doc.InventoryGeneratedAt = sanitizeServedTimestamp(doc.InventoryGeneratedAt, now)
 	doc.Provenance.InventoryCommitSHA = sanitizeServedHex(doc.Provenance.InventoryCommitSHA, commitHexPattern)
 	doc.Provenance.InventoryGeneratedAt = sanitizeServedTimestamp(doc.Provenance.InventoryGeneratedAt, now)
@@ -2448,7 +2471,9 @@ func normalizeServedSummary(doc *SpecSweepDocument, now time.Time) error {
 		doc.InputCompleteness.Status = InputStatusPartial
 	}
 	if doc.DashboardAggregate != nil {
-		if err := ValidateSpecSweepDeliveryEvidence(*doc, now); err != nil {
+		if !rawDashboardValid {
+			doc.DashboardAggregate = nil
+		} else if err := ValidateSpecSweepDeliveryEvidence(*doc, now); err != nil {
 			doc.DashboardAggregate = nil
 		}
 	}
@@ -2751,6 +2776,8 @@ func normalizeLookupEvidenceFor(item *DatasetSweepResult, allowedSources map[str
 	if !validReprobeClasses[item.ReprobeClass] {
 		item.ReprobeClass = ReprobeClassNone
 	}
+	// Private producer evidence must never leak through the public lookup.
+	item.ReprobeAttempted = false
 	item.CadenceSource = strings.TrimSpace(redactArtifactString(item.CadenceSource))
 	if !validCadenceSources[item.CadenceSource] {
 		item.CadenceSource = CadenceSourceNone

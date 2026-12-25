@@ -112,10 +112,12 @@ func packageCandidate(workDir, candidateDir, inventoryPath, registryRawPath, pin
 	if !expectedGate.Passed || !bytes.Equal(compact.Bytes(), expectedJSON) {
 		return fmt.Errorf("canonical gate does not match default evaluation")
 	}
-	inventorySHA, err := digestFile(inventoryPath)
+	inventoryBytes, err := os.ReadFile(inventoryPath)
 	if err != nil {
 		return fmt.Errorf("inventory digest: %w", err)
 	}
+	inventorySum := sha256.Sum256(inventoryBytes)
+	inventorySHA := hex.EncodeToString(inventorySum[:])
 	registrySHA, err := digestFile(registryRawPath)
 	if err != nil {
 		return fmt.Errorf("registry digest: %w", err)
@@ -126,9 +128,17 @@ func packageCandidate(workDir, candidateDir, inventoryPath, registryRawPath, pin
 		doc.SourceRegistrySHA256 != registrySHA {
 		return fmt.Errorf("provenance pin/digest mismatch")
 	}
-	entries, err := decodeEntries(filepath.Join(workDir, "entries.ndjson"), doc.TotalDatasets)
+	var inventory health.SpecSweepInventory
+	if err := json.Unmarshal(inventoryBytes, &inventory); err != nil {
+		return fmt.Errorf("inventory decode: %w", err)
+	}
+	entriesPath := filepath.Join(workDir, "entries.ndjson")
+	entries, err := decodeEntries(entriesPath, doc.TotalDatasets)
 	if err != nil {
 		return fmt.Errorf("private entries: %w", err)
+	}
+	if err := health.ValidateSpecSweepInventoryEntries(doc, inventory, entries); err != nil {
+		return fmt.Errorf("inventory coverage: %w", err)
 	}
 	derived, err := health.BuildSpecSweepDashboardAggregate(doc, entries)
 	if err != nil {
@@ -136,6 +146,13 @@ func packageCandidate(workDir, candidateDir, inventoryPath, registryRawPath, pin
 	}
 	if doc.DashboardAggregate == nil || *doc.DashboardAggregate != derived {
 		return fmt.Errorf("dashboard aggregate does not match entries")
+	}
+	entriesDigest, err := digestFile(entriesPath)
+	if err != nil {
+		return fmt.Errorf("private entries digest: %w", err)
+	}
+	if entriesDigest != doc.EntriesSHA256 {
+		return fmt.Errorf("private entries digest mismatch with summary entries_sha256")
 	}
 	summarySum := sha256.Sum256(summaryBytes)
 	gateSum := sha256.Sum256(gateBytes)

@@ -284,3 +284,72 @@ func TestPackageCandidate(t *testing.T) {
 		}
 	})
 }
+
+func TestPackageCandidateRejectsUnreconciledEvidence(t *testing.T) {
+	cases := []struct {
+		name   string
+		want   string
+		mutate func(t *testing.T, f *fixture)
+	}{
+		{"foreign_inventory_identity", "pinned inventory", func(t *testing.T, f *fixture) {
+			path := filepath.Join(f.work, "entries.ndjson")
+			data, err := os.ReadFile(path)
+			must(t, err)
+			must(t, os.WriteFile(path, []byte(strings.Replace(string(data), `"data_go_kr:1"`, `"data_go_kr:foreign"`, 1)), 0o600))
+		}},
+		{"missing_entries_digest", "entries_sha256", func(t *testing.T, f *fixture) {
+			summaryPath := filepath.Join(f.work, "summary.json")
+			raw, err := os.ReadFile(summaryPath)
+			must(t, err)
+			var doc health.SpecSweepDocument
+			must(t, json.Unmarshal(raw, &doc))
+			doc.EntriesSHA256 = ""
+			writeJSON(t, summaryPath, doc)
+		}},
+		{"different_generation_same_counts", "entries digest", func(t *testing.T, f *fixture) {
+			older := newFixtureAt(t, time.Now().UTC().Add(-time.Hour))
+			previous, err := os.ReadFile(filepath.Join(older.work, "entries.ndjson"))
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(f.work, "entries.ndjson"), previous, 0o600))
+		}},
+		{"probe_claim_without_entry", "reprobe_summary", func(t *testing.T, f *fixture) {
+			summaryPath := filepath.Join(f.work, "summary.json")
+			raw, err := os.ReadFile(summaryPath)
+			must(t, err)
+			var doc health.SpecSweepDocument
+			must(t, json.Unmarshal(raw, &doc))
+			doc.ReprobeSummary.Attempted = 1
+			doc.ReprobeSummary.KeyRequired = 1
+			doc.Metrics.LiveReprobeScopeCount = 1
+			doc.Metrics.LiveReprobeScopePct = 50
+			doc.DirectRecheck.Performed = true
+			doc.DirectRecheck.Status = health.DirectRecheckPerformed
+			doc.DirectRecheck.NoDirectRecheckReason = ""
+			doc.DirectRecheck.MissingAuthorizationCount = 1
+			if doc.DashboardAggregate == nil {
+				t.Fatal("control: fixture missing dashboard aggregate")
+			}
+			doc.DashboardAggregate.Probes.Attempts = 1
+			gate := health.EvaluateSpecSweepGate(doc, health.DefaultSpecSweepGatePolicy())
+			if !gate.Passed {
+				t.Fatalf("control: mutated summary gate failed: %+v", gate.FailedChecks)
+			}
+			writeJSON(t, summaryPath, doc)
+			writeJSON(t, filepath.Join(f.work, "gate.json"), gate)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			tc.mutate(t, f)
+			candidate := filepath.Join(f.work, "dashboard-candidate")
+			err := packageCandidate(f.work, candidate, f.inventory, f.raw, f.pin, f.source)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v want=%q", err, tc.want)
+			}
+			if _, statErr := os.Lstat(candidate); !os.IsNotExist(statErr) {
+				t.Fatalf("candidate created on rejection: %v", statErr)
+			}
+		})
+	}
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1174,19 +1173,6 @@ func commitSweepOutputsWithProtected(outputs []sweepOutput, protectedPaths []str
 	return nil
 }
 
-func encodeEntriesNDJSON(entries []health.DatasetSweepResult) ([]byte, error) {
-	var buf bytes.Buffer
-	for _, item := range entries {
-		line, err := json.Marshal(item)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling entry: %w", err)
-		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-	}
-	return buf.Bytes(), nil
-}
-
 func finiteGateFloat(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
@@ -1336,7 +1322,7 @@ func runOnce(
 		outputs = append(outputs, sweepOutput{name: "exception queue", target: target, content: append(excJSON, '\n')})
 	}
 	if target := targetPath(outEntriesPath); target != "" {
-		entriesJSON, mErr := encodeEntriesNDJSON(report.Entries)
+		entriesJSON, mErr := health.EncodeSpecSweepEntriesNDJSON(report.Entries)
 		if mErr != nil {
 			return false, fmt.Errorf("writing entries: %w", mErr)
 		}
