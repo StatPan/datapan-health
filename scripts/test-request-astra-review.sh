@@ -145,7 +145,7 @@ values = {}
 i = 3
 while i < len(args):
     arg = args[i]
-    if arg in ("--apply", "--exec", "--json"):
+    if arg in ("--apply", "--exec", "--json", "--verify-local"):
         flags.add(arg)
         i += 1
     elif arg in ("--repo", "--role", "--id", "--context", "--workdir", "--from-preview", "--state-root", "--profile", "--executor"):
@@ -157,6 +157,8 @@ while i < len(args):
         fail("unexpected_arg:" + arg)
 if not {"--apply", "--exec", "--json"}.issubset(flags):
     fail("missing_apply_flags")
+if "--verify-local" not in flags:
+    fail("missing_verify_local")
 preview_path = values.get("--from-preview")
 if not preview_path or not os.path.isabs(preview_path) or not os.path.isfile(preview_path):
     fail("missing_from_preview")
@@ -1503,15 +1505,15 @@ mapfile -t REQUEST_CALLS < "$SPY_LOG"
 if [ "$RC1" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "${#REQUEST_CALLS[@]}" -eq 4 ] \
   && [[ "${REQUEST_CALLS[0]}" == *"run start 190 --repo StatPan/test --role reviewer"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"--workdir ${ISO_REAL}"* ]] \
-  && [[ "${REQUEST_CALLS[0]}" == *"--dry-run --json"* ]] \
+  && [[ "${REQUEST_CALLS[0]}" == *"--verify-local --dry-run --json"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"docs/finish-review-policy.md"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"evidence_refs"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"do NOT post GitHub PR reviews/comments"* ]] \
   && [[ "${REQUEST_CALLS[0]}" == *"gira run receipt"* ]] \
   && [[ "${REQUEST_CALLS[1]}" == *"run start 190 --repo StatPan/test --role reviewer"* ]] \
-  && [[ "${REQUEST_CALLS[1]}" == *"--apply --exec --json --from-preview "* ]] \
-  && [[ "${REQUEST_CALLS[2]}" == *"--dry-run --json"* ]] \
-  && [[ "${REQUEST_CALLS[3]}" == *"--apply --exec --json --from-preview "* ]] \
+  && [[ "${REQUEST_CALLS[1]}" == *"--verify-local --apply --exec --json --from-preview "* ]] \
+  && [[ "${REQUEST_CALLS[2]}" == *"--verify-local --dry-run --json"* ]] \
+  && [[ "${REQUEST_CALLS[3]}" == *"--verify-local --apply --exec --json --from-preview "* ]] \
   && [ "$(wc -l < "$APPLY_LAUNCH_LOG" | tr -d ' ')" -eq 2 ] \
   && ! grep -q -- "run start 191" "$SPY_LOG" \
   && grep -q "pr view 191 --repo StatPan/test --json number,headRefOid,baseRefOid,baseRefName,headRefName,state" "$REQ_GH_LOG" \

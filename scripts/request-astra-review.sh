@@ -29,10 +29,13 @@ done
 #       and symlink paths, plus reported dry-run artifact paths) must stay outside the caller and
 #       reviewer checkouts and their Git metadata. The original worktree and linked
 #       worktrees sharing its Git metadata are rejected. Resolves the remote PR via `gh pr view`,
-#       requires the clone HEAD to equal the remote PR head, runs `gira run start --dry-run --json`
-#       and validates manifest.run_id, work_dir (canonical clone path), repo, ticket, role,
-#       pull_request, head_sha, base_sha, and base_ref against the resolved PR before
-#       `--apply --exec --from-preview FILE`. Never retry without preview binding.
+#       requires the clone HEAD to equal the remote PR head, runs
+#       `gira run start --verify-local --dry-run --json` and validates manifest.run_id, work_dir
+#       (canonical clone path), repo, ticket, role, pull_request, head_sha, base_sha, and base_ref
+#       against the resolved PR before `--apply --verify-local --exec --from-preview FILE`. The
+#       preview pins the local workdir files, prompt, and state storage paths so apply rechecks
+#       them after the final remote lookup and refuses before any write or execution if any
+#       changed. Never retry without preview binding.
 #       The reviewer returns evidence in the local run result only; it does not
 #       post PR reviews/comments or mutate the repository/remote.
 #       A trusted recorder posts the receipt separately with `gira run receipt` (dry-run then apply).
@@ -1360,7 +1363,7 @@ PY
     "$repo" "$pr_or_branch" "$pr_number" "$head_clean" "$remote_base_ref" "$remote_base_sha" "$request_id" "$scope_clean" "$acceptance_clean")"
 
   local -a base_cmd=(gira run start "$ticket" --repo "$repo" --role reviewer --id "$request_id" --context "$context")
-  base_cmd+=(--state-root "$state_root" --workdir "$ISOLATED_WORKDIR")
+  base_cmd+=(--state-root "$state_root" --workdir "$ISOLATED_WORKDIR" --verify-local)
 
   make_tmp
   local dryrun_tmp="$TMP_LAST"
