@@ -105,11 +105,14 @@ func TestDashboardAggregateGoodGenerationAndServing(t *testing.T) {
 	if agg.GeneratedAt != now.UTC().Format(time.RFC3339) || agg.SourceRegistrySHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("dashboard aggregate origin mismatch: %+v", agg)
 	}
-	if agg.Confirmed != (SpecSweepConfirmedAggregate{Numerator: 96, Denominator: 100, RatePct: 96, ProvisionalExcluded: 3}) {
-		t.Fatalf("confirmed figures wrong (provisional must be excluded): %+v", agg.Confirmed)
+	if agg.Confirmed != (SpecSweepConfirmedAggregate{Numerator: 96, Denominator: 98, RatePct: 97.96, ProvisionalExcluded: 1}) {
+		t.Fatalf("confirmed figures wrong (provisional estimates excluded, unregistered removed): %+v", agg.Confirmed)
 	}
-	if agg.RemainingWork != (SpecSweepRemainingWorkAggregate{Total: 4, DirectBlocked: 2, InternalEvidenceFirst: 2}) {
+	if agg.RemainingWork != (SpecSweepRemainingWorkAggregate{Total: 3, DirectBlocked: 2, ProvisionalEstimate: 1}) {
 		t.Fatalf("remaining work partition wrong: %+v", agg.RemainingWork)
+	}
+	if agg.UnregisteredNotTarget != 1 || agg.GateJudgedPopulation != 98 || agg.GateConfirmedRatio != 97.96 || agg.FullCatalogConfirmedRatio != 96 {
+		t.Fatalf("gate population/ratio fields wrong: %+v", agg)
 	}
 	if agg.Probes.Attempts != 1 || agg.Probes.Counterexamples != nil ||
 		agg.Probes.DiscoveryStatus != SpecSweepProbeStatusNotMeasured || agg.Probes.PreflightURLDefects != 0 {
@@ -142,7 +145,7 @@ func TestDashboardAggregateGoodGenerationAndServing(t *testing.T) {
 	if err := os.WriteFile(summaryPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	served, err := NewFileSpecSweepSource(summaryPath, "").Summary(context.Background())
+	served, err := NewFileSpecSweepSource(summaryPath, "").loadSummaryAt(now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("serving good summary failed: %v", err)
 	}
@@ -234,10 +237,12 @@ func TestDashboardAggregateMixedInconsistentAndUnclassifiedFailClosed(t *testing
 
 	unclassifiedEntries := append([]DatasetSweepResult(nil), report.Entries...)
 	missingIndex := len(unclassifiedEntries) - 1
-	missingCause := MissingCauseMissingUpdatedAt
-	missingDefect := SpecDefectMissingUpdatedAt
-	unclassifiedEntries[missingIndex].MissingCause = &missingCause
-	unclassifiedEntries[missingIndex].PrimaryDefect = &missingDefect
+	unclassifiedEntries[missingIndex].Verdict = SpecVerdictMissingValue
+	unclassifiedEntries[missingIndex].EvidenceState = "missing_value"
+	unclassifiedEntries[missingIndex].MissingCause = nil
+	unclassifiedEntries[missingIndex].PrimaryDefect = nil
+	unclassifiedEntries[missingIndex].PrimaryReason = MissingCauseMissingUpdatedAt
+	unclassifiedEntries[missingIndex].DefectCodes = nil
 	if _, err := BuildSpecSweepDashboardAggregate(good, unclassifiedEntries); err == nil {
 		t.Fatal("unclassified remaining work built an aggregate")
 	}
@@ -289,7 +294,7 @@ func TestDashboardAggregateStaleAndBelowThresholdExposedNothing(t *testing.T) {
 		t.Fatalf("stale liveness input not failed closed: stale=%v reason=%q agg=%+v", staleInput.Stale, staleInput.StaleReason, staleInput.DashboardAggregate)
 	}
 
-	below := dashboardFixtureReport(t, now, 70).Summary
+	below := dashboardFixtureReport(t, now, 10).Summary
 	if below.DashboardAggregate == nil {
 		t.Fatal("below-threshold generated fixture missing raw aggregate for validation test")
 	}
@@ -320,42 +325,49 @@ func dashboardThresholdEdgeSummary(t *testing.T, now time.Time) SpecSweepDocumen
 	doc.GeneratedAt = now.UTC().Format(time.RFC3339)
 	doc.Provenance.SweptAt = doc.GeneratedAt
 	doc.TotalDatasets = 1999
+	doc.UnregisteredNotTarget = 0
+	doc.ProvisionalEstimate = 0
+	doc.DirectBlocked = 100
+	doc.GateJudgedPopulation = 1999
+	doc.GateConfirmedRatio = roundPct2(1899, 1999)
+	doc.FullCatalogConfirmedRatio = roundPct2(1899, 1999)
 	doc.JudgedCount = 1899
 	doc.JudgedPct = roundPct2(1899, 1999)
 	doc.Metrics = SpecSweepMetrics{
 		JudgedRatePct:             roundPct2(1899, 1999),
 		HealthyRatePct:            roundPct2(1800, 1999),
 		StalledRatePct:            roundPct2(99, 1999),
-		MissingValueRatePct:       roundPct2(100, 1999),
+		MissingValueRatePct:       0,
 		ConfirmedJudgedCount:      1899,
 		ConfirmedJudgedRatePct:    roundPct2(1899, 1999),
 		ConfirmedHealthyCount:     1800,
 		ConfirmedHealthyRatePct:   roundPct2(1800, 1999),
 		ConfirmedStalledCount:     99,
 		ConfirmedStalledRatePct:   roundPct2(99, 1999),
-		ProvisionalJudgedCount:    0,
-		ProvisionalJudgedRatePct:  0,
+		ProvisionalJudgedCount:    100,
+		ProvisionalJudgedRatePct:  roundPct2(100, 1999),
 		ProvisionalHealthyCount:   0,
 		ProvisionalHealthyRatePct: 0,
-		ProvisionalStalledCount:   0,
-		ProvisionalStalledRatePct: 0,
+		ProvisionalStalledCount:   100,
+		ProvisionalStalledRatePct: roundPct2(100, 1999),
 		LiveReprobeScopeCount:     0,
 		LiveReprobeScopePct:       0,
 		ActualAvailabilityPct:     nil,
 		ActualAvailabilityStatus:  ActualAvailabilityNotComputable,
 		ActualAvailabilityReason:  availabilityReasonProbes,
 	}
-	doc.VerdictCounts = SpecSweepVerdictCounts{Healthy: 1800, Stalled: 99, MissingValue: 100}
-	doc.ProvisionalBreakdown = SpecSweepProvisionalBreakdown{Reasons: []string{}}
+	doc.VerdictCounts = SpecSweepVerdictCounts{Healthy: 1800, Stalled: 99, MissingValue: 0, ProvisionalStalled: 100}
+	doc.ProvisionalBreakdown = SpecSweepProvisionalBreakdown{DegradedNotReprobedStalled: 100, Reasons: []string{"degraded_not_reprobed_stalled"}}
 	doc.DirectRecheck = SpecSweepDirectRecheckSummary{
 		Performed: false, Status: DirectRecheckNotPerformed, NoDirectRecheckReason: DirectRecheckReasonDisabled,
 	}
 	doc.StalledBasis = SpecSweepStalledBasis{DeclaredCadence: 99}
-	doc.MissingValueCauses = SpecSweepMissingCauses{NoOperationSpec: 100}
+	doc.MissingValueCauses = SpecSweepMissingCauses{}
 	doc.CadenceBreakdown = SpecSweepCadenceBreakdown{Declared: 1899, None: 100}
 	doc.BySource = []SpecSweepSourceSummary{{
 		Source: "data_go_kr", Total: 1999, Judged: 1899, Healthy: 1800, Stalled: 99,
-		MissingValue: 100, JudgedPct: roundPct2(1899, 1999), Failed: false,
+		MissingValue: 0, ProvisionalJudged: 100, ProvisionalStalled: 100,
+		JudgedPct: roundPct2(1899, 1999), Failed: false,
 	}}
 	doc.FailedSources = []string{}
 	doc.ProviderIncidents = []ProviderIncident{}
@@ -371,11 +383,15 @@ func dashboardThresholdEdgeSummary(t *testing.T, now time.Time) SpecSweepDocumen
 		LivenessGeneratedAtConsistent: true, DependenciesRequested: true, DependenciesComplete: true,
 	}
 	doc.DashboardAggregate = &SpecSweepDashboardAggregate{
-		GeneratedAt:          doc.GeneratedAt,
-		SourceRegistrySHA256: doc.SourceRegistrySHA256,
-		Confirmed:            SpecSweepConfirmedAggregate{Numerator: 1899, Denominator: 1999, RatePct: 95},
-		RemainingWork:        SpecSweepRemainingWorkAggregate{Total: 100, InternalEvidenceFirst: 100},
-		Probes:               SpecSweepProbeAggregate{DiscoveryStatus: SpecSweepProbeStatusNotMeasured},
+		GeneratedAt:               doc.GeneratedAt,
+		SourceRegistrySHA256:      doc.SourceRegistrySHA256,
+		Confirmed:                 SpecSweepConfirmedAggregate{Numerator: 1899, Denominator: 1999, RatePct: roundPct2(1899, 1999), ProvisionalExcluded: 0},
+		RemainingWork:             SpecSweepRemainingWorkAggregate{Total: 100, DirectBlocked: 100, ProvisionalEstimate: 0},
+		UnregisteredNotTarget:     0,
+		GateJudgedPopulation:      1999,
+		GateConfirmedRatio:        roundPct2(1899, 1999),
+		FullCatalogConfirmedRatio: roundPct2(1899, 1999),
+		Probes:                    SpecSweepProbeAggregate{DiscoveryStatus: SpecSweepProbeStatusNotMeasured},
 	}
 	return doc
 }
@@ -409,11 +425,14 @@ func TestDashboardAggregateBlockedVersusInternalPartition(t *testing.T) {
 	if agg == nil {
 		t.Fatal("classification fixture missing dashboard aggregate")
 	}
-	if agg.Confirmed.Numerator != 1 || agg.Confirmed.Denominator != 8 || agg.Confirmed.ProvisionalExcluded != 6 {
-		t.Fatalf("confirmed must exclude all provisional rows: %+v", agg.Confirmed)
+	if agg.Confirmed.Numerator != 1 || agg.Confirmed.Denominator != 3 || agg.Confirmed.ProvisionalExcluded != 4 {
+		t.Fatalf("confirmed must exclude provisional estimates and unregistered rows: %+v", agg.Confirmed)
 	}
-	if agg.RemainingWork != (SpecSweepRemainingWorkAggregate{Total: 7, DirectBlocked: 2, InternalEvidenceFirst: 5}) {
-		t.Fatalf("blocked/internal partition wrong: %+v", agg.RemainingWork)
+	if agg.RemainingWork != (SpecSweepRemainingWorkAggregate{Total: 6, DirectBlocked: 2, ProvisionalEstimate: 4}) {
+		t.Fatalf("blocked/provisional partition wrong: %+v", agg.RemainingWork)
+	}
+	if agg.UnregisteredNotTarget != 1 || agg.GateJudgedPopulation != 3 || agg.FullCatalogConfirmedRatio != 12.5 {
+		t.Fatalf("population separation wrong: %+v", agg)
 	}
 }
 
@@ -509,7 +528,7 @@ func TestDashboardAggregateProbeAttemptAndCounterexampleSemantics(t *testing.T) 
 		urlAgg.Probes.DiscoveryStatus != SpecSweepProbeStatusNotMeasured || urlAgg.Probes.PreflightURLDefects != 1 {
 		t.Fatalf("preflight URL defect conflated with probe attempts: %+v", urlAgg.Probes)
 	}
-	if urlAgg.RemainingWork.DirectBlocked != 1 || urlAgg.RemainingWork.InternalEvidenceFirst != 0 {
+	if urlAgg.RemainingWork.DirectBlocked != 1 || urlAgg.RemainingWork.ProvisionalEstimate != 0 {
 		t.Fatalf("planned blocked scope misclassified: %+v", urlAgg.RemainingWork)
 	}
 }

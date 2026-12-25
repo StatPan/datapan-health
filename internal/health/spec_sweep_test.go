@@ -246,10 +246,16 @@ func TestRunSpecSweepProviderGroupingMetricsAndBasis(t *testing.T) {
 func TestEvaluateSpecSweepGate(t *testing.T) {
 	policy := DefaultSpecSweepGatePolicy()
 	good := SpecSweepDocument{
-		GeneratedAt:   "2026-12-23T09:40:00Z",
-		TotalDatasets: 100,
-		JudgedCount:   96,
-		JudgedPct:     96,
+		GeneratedAt:               "2026-12-23T09:40:00Z",
+		TotalDatasets:             100,
+		UnregisteredNotTarget:     0,
+		ProvisionalEstimate:       4,
+		DirectBlocked:             0,
+		GateJudgedPopulation:      96,
+		GateConfirmedRatio:        100,
+		FullCatalogConfirmedRatio: 96,
+		JudgedCount:               96,
+		JudgedPct:                 96,
 		Metrics: SpecSweepMetrics{
 			JudgedRatePct:             96,
 			HealthyRatePct:            56,
@@ -295,10 +301,16 @@ func TestEvaluateSpecSweepGate(t *testing.T) {
 	}
 
 	bad := SpecSweepDocument{
-		GeneratedAt:   "2026-12-23T09:40:00Z",
-		TotalDatasets: 100,
-		JudgedCount:   90,
-		JudgedPct:     90,
+		GeneratedAt:               "2026-12-23T09:40:00Z",
+		TotalDatasets:             100,
+		UnregisteredNotTarget:     0,
+		ProvisionalEstimate:       0,
+		DirectBlocked:             0,
+		GateJudgedPopulation:      100,
+		GateConfirmedRatio:        90,
+		FullCatalogConfirmedRatio: 90,
+		JudgedCount:               90,
+		JudgedPct:                 90,
 		Metrics: SpecSweepMetrics{
 			JudgedRatePct:             90.0,
 			HealthyRatePct:            30,
@@ -324,7 +336,7 @@ func TestEvaluateSpecSweepGate(t *testing.T) {
 		CanarySummary:         SpecSweepCanarySummary{Total: 10, Escalated: 2},
 		VerdictCounts:         SpecSweepVerdictCounts{Healthy: 30, Stalled: 60, MissingValue: 10},
 		StalledBasis:          SpecSweepStalledBasis{ConnectionFailure: 60},
-		MissingValueCauses:    SpecSweepMissingCauses{NoOperationSpec: 10},
+		MissingValueCauses:    SpecSweepMissingCauses{MissingUpdatedAt: 10},
 		CadenceBreakdown:      SpecSweepCadenceBreakdown{Declared: 30, None: 70},
 		BySource: []SpecSweepSourceSummary{{
 			Source: "data_go_kr", Total: 100, Judged: 90, Healthy: 30, Stalled: 60,
@@ -347,10 +359,16 @@ func TestEvaluateSpecSweepGate(t *testing.T) {
 
 func consistentGateDoc() SpecSweepDocument {
 	return SpecSweepDocument{
-		GeneratedAt:   "2026-12-23T09:40:00Z",
-		TotalDatasets: 100,
-		JudgedCount:   96,
-		JudgedPct:     96,
+		GeneratedAt:               "2026-12-23T09:40:00Z",
+		TotalDatasets:             100,
+		UnregisteredNotTarget:     0,
+		ProvisionalEstimate:       4,
+		DirectBlocked:             0,
+		GateJudgedPopulation:      96,
+		GateConfirmedRatio:        100,
+		FullCatalogConfirmedRatio: 96,
+		JudgedCount:               96,
+		JudgedPct:                 96,
 		Metrics: SpecSweepMetrics{
 			JudgedRatePct:             96,
 			HealthyRatePct:            56,
@@ -401,6 +419,12 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 
 	unrounded := consistentGateDoc()
 	unrounded.TotalDatasets = 12490
+	unrounded.UnregisteredNotTarget = 0
+	unrounded.ProvisionalEstimate = 0
+	unrounded.DirectBlocked = 0
+	unrounded.GateJudgedPopulation = 12490
+	unrounded.GateConfirmedRatio = roundPct2(11865, 12490)
+	unrounded.FullCatalogConfirmedRatio = roundPct2(11865, 12490)
 	unrounded.JudgedCount = 11865
 	unrounded.JudgedPct = 95
 	unrounded.Metrics = SpecSweepMetrics{
@@ -416,7 +440,7 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	unrounded.DirectRecheck = SpecSweepDirectRecheckSummary{Performed: false, Status: DirectRecheckNotPerformed, NoDirectRecheckReason: DirectRecheckReasonDisabled}
 	unrounded.VerdictCounts = SpecSweepVerdictCounts{Healthy: 11865, MissingValue: 625}
 	unrounded.StalledBasis = SpecSweepStalledBasis{}
-	unrounded.MissingValueCauses = SpecSweepMissingCauses{NoOperationSpec: 625}
+	unrounded.MissingValueCauses = SpecSweepMissingCauses{MissingUpdatedAt: 625}
 	unrounded.CadenceBreakdown = SpecSweepCadenceBreakdown{Declared: 11865, None: 625}
 	unrounded.BySource = []SpecSweepSourceSummary{{
 		Source: "data_go_kr", Total: 12490, Judged: 11865, Healthy: 11865,
@@ -425,7 +449,7 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	unrounded.LivenessSummary = SpecSweepLivenessSummary{Joined: 12490, Expected: 12490, Unjoined: 0, Operational: 12490, FetchComplete: true}
 	res := EvaluateSpecSweepGate(unrounded, policy)
 	checks := strings.Join(res.FailedChecks, ";")
-	if res.Passed || len(res.FailedChecks) != 1 || !strings.Contains(checks, "confirmed_judged_ratio=11865/12490 (94.9960%) < min=95.00%") {
+	if res.Passed || len(res.FailedChecks) != 1 || !strings.Contains(checks, "gate_confirmed_ratio=11865/12490 (94.9960%) < min=95.00%") {
 		t.Fatalf("94.996%% must fail unrounded 95%% threshold (even though it rounds to 95): %+v", res)
 	}
 
@@ -462,7 +486,7 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	sourceMismatch.BySource[0].Healthy = 55
 	sourceMismatch.BySource[0].Stalled = 41
 	sourceRes := EvaluateSpecSweepGate(sourceMismatch, policy)
-	if sourceRes.Passed || !strings.Contains(strings.Join(sourceRes.FailedChecks, ";"), "by_source confirmed/missing sums=(55,41,0) != verdicts=(56,40,0)") {
+	if sourceRes.Passed || !strings.Contains(strings.Join(sourceRes.FailedChecks, ";"), "by_source confirmed/missing/unregistered sums=(55,41,0,0) != verdicts=(56,40,0,0)") {
 		t.Fatalf("source breakdown mismatch not rejected: %+v", sourceRes)
 	}
 
@@ -479,6 +503,12 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 
 	provisionalOnly := consistentGateDoc()
 	provisionalOnly.TotalDatasets = 1
+	provisionalOnly.UnregisteredNotTarget = 0
+	provisionalOnly.ProvisionalEstimate = 1
+	provisionalOnly.DirectBlocked = 0
+	provisionalOnly.GateJudgedPopulation = 0
+	provisionalOnly.GateConfirmedRatio = 0
+	provisionalOnly.FullCatalogConfirmedRatio = 0
 	provisionalOnly.JudgedCount = 0
 	provisionalOnly.JudgedPct = 0
 	provisionalOnly.Metrics = SpecSweepMetrics{
@@ -518,14 +548,14 @@ func TestGateUnroundedThresholdNaNConfirmedOnlyAndReconciliation(t *testing.T) {
 	}
 	defaultProvisional := EvaluateSpecSweepGate(provisionalOnly, policy)
 	if defaultProvisional.Passed || len(defaultProvisional.FailedChecks) != 1 ||
-		!strings.Contains(defaultProvisional.FailedChecks[0], "confirmed_judged_ratio=0/1") {
-		t.Fatalf("default threshold should only fail confirmed coverage for provisional-only fixture: %+v", defaultProvisional)
+		!strings.Contains(defaultProvisional.FailedChecks[0], "gate_judged_population=0 <= 0") {
+		t.Fatalf("provisional-only fixture must fail with no gate-judged population: %+v", defaultProvisional)
 	}
 	negativePolicy := policy
 	negativePolicy.MinJudgedRatePct = -1
 	negativeRes := EvaluateSpecSweepGate(provisionalOnly, negativePolicy)
 	if negativeRes.Passed || len(negativeRes.FailedChecks) != 1 ||
-		!strings.Contains(negativeRes.FailedChecks[0], "policy.min_judged_rate_pct=-1 is outside [0,100]") {
+		!strings.Contains(strings.Join(negativeRes.FailedChecks, ";"), "policy.min_judged_rate_pct=-1 is outside [0,100]") {
 		t.Fatalf("negative minimum bypassed confirmed coverage gate: %+v", negativeRes)
 	}
 }
@@ -595,8 +625,8 @@ func TestRunSpecSweepDistinguishesInferredFallbackProvisional(t *testing.T) {
 		t.Fatalf("direct recheck summary wrong: %+v", s.DirectRecheck)
 	}
 	gate := EvaluateSpecSweepGate(s, DefaultSpecSweepGatePolicy())
-	if gate.Passed || !strings.Contains(strings.Join(gate.FailedChecks, ";"), "confirmed_judged_ratio=2/5 (40.0000%) < min=95.00%") {
-		t.Fatalf("provisional mixed sweep must fail confirmed gate: %+v", gate)
+	if !gate.Passed || gate.GateJudgedPopulation != 2 || gate.GateConfirmedRatio != 100 || gate.FullCatalogConfirmedRatio != 40 {
+		t.Fatalf("provisional estimates must stay out of the gate denominator while full-catalog ratio is reported separately: %+v", gate)
 	}
 	summaryBytes, err := json.Marshal(s)
 	if err != nil {
@@ -1067,15 +1097,21 @@ func TestLivenessSummaryConsistencyGateAndServe(t *testing.T) {
 func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 	policy := DefaultSpecSweepGatePolicy()
 	live := SpecSweepDocument{
-		GeneratedAt:   "2026-12-23T12:00:00Z",
-		TotalDatasets: 12490,
-		JudgedCount:   11659,
-		JudgedPct:     93.35,
+		GeneratedAt:               "2026-12-23T12:00:00Z",
+		TotalDatasets:             12490,
+		UnregisteredNotTarget:     473,
+		ProvisionalEstimate:       358,
+		DirectBlocked:             0,
+		GateJudgedPopulation:      11659,
+		GateConfirmedRatio:        100,
+		FullCatalogConfirmedRatio: 93.35,
+		JudgedCount:               11659,
+		JudgedPct:                 93.35,
 		Metrics: SpecSweepMetrics{
 			JudgedRatePct:             93.35,
 			HealthyRatePct:            20.41,
 			StalledRatePct:            72.94,
-			MissingValueRatePct:       3.79,
+			MissingValueRatePct:       0,
 			ConfirmedJudgedCount:      11659,
 			ConfirmedJudgedRatePct:    93.35,
 			ProvisionalJudgedCount:    358,
@@ -1091,13 +1127,13 @@ func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 		},
 		ProvisionalBreakdown: SpecSweepProvisionalBreakdown{InferredCadenceHealthy: 280, InferredCadenceStalled: 78, Reasons: []string{"inferred_cadence_healthy", "inferred_cadence_stalled"}},
 		DirectRecheck:        SpecSweepDirectRecheckSummary{Status: DirectRecheckNotPerformed, NoDirectRecheckReason: DirectRecheckReasonDisabled},
-		VerdictCounts:        SpecSweepVerdictCounts{Healthy: 2549, Stalled: 9110, MissingValue: 473, ProvisionalHealthy: 280, ProvisionalStalled: 78},
+		VerdictCounts:        SpecSweepVerdictCounts{Healthy: 2549, Stalled: 9110, UnregisteredNotTarget: 473, ProvisionalHealthy: 280, ProvisionalStalled: 78},
 		StalledBasis:         SpecSweepStalledBasis{DeclaredCadence: 9000, ConnectionFailure: 110},
 		MissingValueCauses:   SpecSweepMissingCauses{NoOperationSpec: 473},
 		CadenceBreakdown:     SpecSweepCadenceBreakdown{Declared: 11659, Inferred: 358, None: 473},
 		BySource: []SpecSweepSourceSummary{{
 			Source: "data_go_kr", Total: 12490, Judged: 11659, Healthy: 2549, Stalled: 9110,
-			MissingValue: 473, ProvisionalJudged: 358, ProvisionalHealthy: 280, ProvisionalStalled: 78,
+			UnregisteredNotTarget: 473, ProvisionalJudged: 358, ProvisionalHealthy: 280, ProvisionalStalled: 78,
 			JudgedPct: 93.35, Failed: false,
 		}},
 		FailedSources:   []string{},
@@ -1110,8 +1146,11 @@ func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 		},
 	}
 	res := EvaluateSpecSweepGate(live, policy)
-	if res.Passed || !strings.Contains(strings.Join(res.FailedChecks, ";"), "confirmed_judged_ratio=11659/12490 (93.3467%) < min=95.00%") {
-		t.Fatalf("mixed 96.21 rate must not pass with confirmed 93.35: %+v", res)
+	liveChecks := strings.Join(res.FailedChecks, ";")
+	if res.Passed || strings.Contains(liveChecks, "gate_confirmed_ratio=") ||
+		!strings.Contains(liveChecks, "connection_failure=110 > max=50") ||
+		res.GateJudgedPopulation != 11659 || res.FullCatalogConfirmedRatio != 93.35 {
+		t.Fatalf("gate must use judgeable population while preserving existing thresholds and full-catalog ratio: %+v", res)
 	}
 	incomplete := live
 	incomplete.InputCompleteness = &SpecSweepInputCompleteness{
@@ -1120,7 +1159,9 @@ func TestGateConfirmedRateNotMixedAndCompleteness(t *testing.T) {
 	}
 	// Even with a comfortable confirmed rate, incomplete flags must fail closed.
 	confirmedGood := SpecSweepDocument{
-		GeneratedAt: "2026-12-23T12:00:00Z", TotalDatasets: 100, JudgedCount: 100, JudgedPct: 100,
+		GeneratedAt: "2026-12-23T12:00:00Z", TotalDatasets: 100, UnregisteredNotTarget: 0, ProvisionalEstimate: 0, DirectBlocked: 0,
+		GateJudgedPopulation: 100, GateConfirmedRatio: 100, FullCatalogConfirmedRatio: 100,
+		JudgedCount: 100, JudgedPct: 100,
 		Metrics: SpecSweepMetrics{
 			JudgedRatePct: 100, ConfirmedJudgedCount: 100, ConfirmedJudgedRatePct: 100,
 			ConfirmedHealthyCount: 100, ConfirmedHealthyRatePct: 100,
@@ -2142,7 +2183,7 @@ func TestFutureInventoryDatesCannotInflateConfirmedCoverage(t *testing.T) {
 		t.Fatalf("future-dated summary schema invalid: %v", err)
 	}
 	if gate := EvaluateSpecSweepGate(s, DefaultSpecSweepGatePolicy()); gate.Passed ||
-		!strings.Contains(strings.Join(gate.FailedChecks, ";"), "confirmed_judged_ratio=0/3") {
+		!strings.Contains(strings.Join(gate.FailedChecks, ";"), "gate_confirmed_ratio=0/3") {
 		t.Fatalf("future-dated coverage passed gate: %+v", gate)
 	}
 

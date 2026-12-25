@@ -47,12 +47,12 @@
       "properties": {
         "dataset_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "source": { "type": "string", "maxLength": 64 },
-        "verdict": { "enum": ["healthy", "stalled", "missing_value"] },
-        "label_ko": { "enum": ["정상", "정체", "값 없음"] },
+        "verdict": { "enum": ["healthy", "stalled", "missing_value", "unregistered_not_target"] },
+        "label_ko": { "enum": ["정상", "정체", "값 없음", "미등록/비대상"] },
         "freshness_verified": { "type": "boolean" },
         "provisional": { "type": "boolean" },
-        "confirmed": { "type": "boolean", "description": "True only for confirmed healthy/stalled verdicts; provisional or missing values are never confirmed." },
-        "evidence_state": { "enum": ["confirmed", "provisional", "missing_value"] },
+        "confirmed": { "type": "boolean", "description": "True only for confirmed healthy/stalled verdicts; provisional, missing, or unregistered_not_target values are never confirmed." },
+        "evidence_state": { "enum": ["confirmed", "provisional", "missing_value", "unregistered_not_target"] },
         "primary_reason": { "type": "string", "minLength": 1, "maxLength": 128 },
         "stalled_basis": {
           "type": ["string", "null"],
@@ -75,7 +75,8 @@
             "no_operation_spec",
             "source_candidate_no_metadata",
             "missing_updated_at",
-            "sweep_not_loaded"
+            "sweep_not_loaded",
+            "not_in_sweep"
           ]
         },
         "reprobe_class": {

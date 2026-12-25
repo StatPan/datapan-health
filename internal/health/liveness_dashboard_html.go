@@ -52,17 +52,19 @@ type livenessDashboardData struct {
 // summary rendered above the live API table. It is never populated directly
 // from summary JSON fields; SpecSweepDashboardFigures gates every value.
 type livenessCoverageFigures struct {
-	ConfirmedNumerator    int
-	ConfirmedDenominator  int
-	ConfirmedRatePct      string
-	RemainingTotal        int
-	DirectBlocked         int
-	InternalEvidenceFirst int
-	ProbeAttempts         int
-	PreflightURLDefects   int
-	ObservedAtISO         string
-	ObservedAtKST         string
-	SourceIdentifiers     string
+	ConfirmedNumerator          int
+	ConfirmedDenominator        int
+	ConfirmedRatePct            string
+	FullCatalogConfirmedRatePct string
+	RemainingTotal              int
+	DirectBlocked               int
+	ProvisionalEstimate         int
+	UnregisteredNotTarget       int
+	ProbeAttempts               int
+	PreflightURLDefects         int
+	ObservedAtISO               string
+	ObservedAtKST               string
+	SourceIdentifiers           string
 }
 
 type livenessTableRow struct {
@@ -337,17 +339,19 @@ func (h *PublicStatusHandler) loadLivenessCoverageFigures(r *http.Request, now t
 		return nil
 	}
 	out := &livenessCoverageFigures{
-		ConfirmedNumerator:    figures.Confirmed.Numerator,
-		ConfirmedDenominator:  figures.Confirmed.Denominator,
-		ConfirmedRatePct:      fmt.Sprintf("%.1f", figures.Confirmed.RatePct),
-		RemainingTotal:        figures.RemainingWork.Total,
-		DirectBlocked:         figures.RemainingWork.DirectBlocked,
-		InternalEvidenceFirst: figures.RemainingWork.InternalEvidenceFirst,
-		ProbeAttempts:         figures.Probes.Attempts,
-		PreflightURLDefects:   figures.Probes.PreflightURLDefects,
-		ObservedAtISO:         observedISO,
-		ObservedAtKST:         observedKST,
-		SourceIdentifiers:     livenessCoverageSourceIdentifiers(doc),
+		ConfirmedNumerator:          figures.Confirmed.Numerator,
+		ConfirmedDenominator:        figures.Confirmed.Denominator,
+		ConfirmedRatePct:            fmt.Sprintf("%.2f", figures.Confirmed.RatePct),
+		FullCatalogConfirmedRatePct: fmt.Sprintf("%.2f", figures.FullCatalogConfirmedRatio),
+		RemainingTotal:              figures.RemainingWork.Total,
+		DirectBlocked:               figures.RemainingWork.DirectBlocked,
+		ProvisionalEstimate:         figures.RemainingWork.ProvisionalEstimate,
+		UnregisteredNotTarget:       figures.UnregisteredNotTarget,
+		ProbeAttempts:               figures.Probes.Attempts,
+		PreflightURLDefects:         figures.Probes.PreflightURLDefects,
+		ObservedAtISO:               observedISO,
+		ObservedAtKST:               observedKST,
+		SourceIdentifiers:           livenessCoverageSourceIdentifiers(doc),
 	}
 	return out
 }
@@ -663,12 +667,12 @@ const livenessDashboardHTML = `<!doctype html>
         <div class="kpi coverage-tile">
           <dt class="kpi-label">확정</dt>
           <dd class="kpi-val">{{count .Coverage.ConfirmedNumerator}} / {{count .Coverage.ConfirmedDenominator}}</dd>
-          <dd class="kpi-sub">정상과 정체의 합계 · 추정 제외 · {{.Coverage.ConfirmedRatePct}}%</dd>
+          <dd class="kpi-sub">정상과 정체의 합계 · 임시 추정·미등록 제외 · 판정 대상 확정률 {{.Coverage.ConfirmedRatePct}}%<br>전체 카탈로그 확정률 {{.Coverage.FullCatalogConfirmedRatePct}}%</dd>
         </div>
         <div class="kpi coverage-tile">
           <dt class="kpi-label">차단</dt>
           <dd class="kpi-val">{{count .Coverage.DirectBlocked}}개</dd>
-          <dd class="kpi-sub">원천 직접 확인 필요 · 남은 작업 {{count .Coverage.RemainingTotal}}개<br>내부 근거부터 보완할 작업 {{count .Coverage.InternalEvidenceFirst}}개</dd>
+          <dd class="kpi-sub">원천 직접 확인 필요 · 남은 작업 {{count .Coverage.RemainingTotal}}개<br>임시 추정 {{count .Coverage.ProvisionalEstimate}}건 · 미등록/비대상 {{count .Coverage.UnregisteredNotTarget}}건 별도</dd>
         </div>
         <div class="kpi coverage-tile">
           <dt class="kpi-label">반증 시도</dt>
@@ -676,9 +680,9 @@ const livenessDashboardHTML = `<!doctype html>
           <dd class="kpi-sub">원천에 직접 요청한 횟수 · 반증 발견 여부는 측정하지 않았습니다{{if gt .Coverage.PreflightURLDefects 0}} · 사전 URL 결함 {{count .Coverage.PreflightURLDefects}}건 별도{{end}}</dd>
         </div>
       </dl>
-      <p class="coverage-source">자료 출처: Registry + Health · 대상 출처 {{.Coverage.SourceIdentifiers}} · 관측 시각 <time datetime="{{.Coverage.ObservedAtISO}}">{{.Coverage.ObservedAtKST}}</time> · 판정 대상 {{count .Coverage.ConfirmedDenominator}}개</p>
+      <p class="coverage-source">자료 출처: Registry + Health · 대상 출처 {{.Coverage.SourceIdentifiers}} · 관측 시각 <time datetime="{{.Coverage.ObservedAtISO}}">{{.Coverage.ObservedAtKST}}</time> · 판정 대상 {{count .Coverage.ConfirmedDenominator}}개 · 미등록/비대상 {{count .Coverage.UnregisteredNotTarget}}개 · 임시 추정 {{count .Coverage.ProvisionalEstimate}}개</p>
       {{else}}
-      <p class="coverage-unavailable" role="status">전수 판정 근거를 확인할 수 없습니다. 최근 결과가 없거나 만료·부분 수집·전달 검증 실패 상태여서 수치를 표시하지 않습니다. 완전한 판정이 준비되면 전체 카탈로그 기준으로 갱신됩니다.</p>
+      <p class="coverage-unavailable" role="status">전수 판정 근거를 확인할 수 없습니다. 최근 결과가 없거나 만료·부분 수집·전달 검증 실패 상태여서 수치를 표시하지 않습니다. 완전한 판정이 준비되면 확인된 범위 기준으로 갱신됩니다.</p>
       {{end}}
     </section>
 
