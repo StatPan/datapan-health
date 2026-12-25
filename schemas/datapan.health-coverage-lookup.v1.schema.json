@@ -75,7 +75,8 @@
             "no_operation_spec",
             "source_candidate_no_metadata",
             "missing_updated_at",
-            "sweep_not_loaded"
+            "sweep_not_loaded",
+            "not_in_sweep"
           ]
         },
         "reprobe_class": {

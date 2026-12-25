@@ -58,7 +58,14 @@ gate ratio and full-catalog rate together, plus the unregistered and
 provisional-estimate counts; it never labels either excluded group as a health
 verdict. Legacy persisted summaries without the new fields remain schema-valid
 but fail delivery validation and show the unavailable explanation rather than
-fabricated figures.
+fabricated figures. The pre-existing fail-closed dashboard rule also applies
+when any `missing_value` remains: such a summary can still be judged by the
+gate, but dashboard aggregate delivery stays unavailable until unclassified
+missing rows are resolved. Lookup requests for IDs absent from the entries
+artifact return `missing_value` with `not_in_sweep` (or `sweep_not_loaded` when
+entries are unavailable) and make no `no_spec`/unregistered claim; sources
+containing only `unregistered_not_target` rows are not counted as failed
+sources.
 
 Regression coverage lives in
 `internal/health/spec_sweep_policy_test.go`, `spec_sweep_dashboard_test.go`,

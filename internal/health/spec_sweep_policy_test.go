@@ -1,8 +1,10 @@
 package health
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +259,112 @@ func TestPolicyRegressionCandidateExclusionAndExistingGateConditions(t *testing.
 	if res := EvaluateSpecSweepGate(consistentGateDoc(), connectionPolicy); res.Passed ||
 		!strings.Contains(strings.Join(res.FailedChecks, ";"), "connection_failure=35 > max=34") {
 		t.Fatalf("connection_failure condition regressed: %+v", res)
+	}
+}
+
+func TestPolicyRegressionLookupUnregisteredAndAbsentSemantics(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	entries := []DatasetSpecInput{
+		policyTestEntry("data_go_kr:1", "hourly", 1, now.Add(-10*time.Minute)),
+		policyTestEntry("data_go_kr:nospec-1", "hourly", 0, now.Add(-10*time.Minute)),
+	}
+	report := policyTestReport(t, now, entries, policyTestOperationalLiveness(entries))
+	summaryPath, entriesPath := writeSpecSweepFixtureFiles(t, t.TempDir(), report.Summary, report.Entries)
+	rec := serveCoverageHandler(t, summaryPath, entriesPath,
+		"/datapan/v1/coverage/lookup?dataset_ids=data_go_kr:nospec-1,data_go_kr:absent-1")
+	if rec.Code != http.StatusOK || schemas.ValidateHealthCoverageLookupV1(rec.Body.Bytes()) != nil {
+		t.Fatalf("lookup response invalid: %d %s", rec.Code, rec.Body.String())
+	}
+	var doc CoverageLookupDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode lookup: %v", err)
+	}
+	byID := map[string]DatasetSweepResult{}
+	for _, item := range doc.Results {
+		byID[item.DatasetID] = item
+	}
+	unregistered := byID["data_go_kr:nospec-1"]
+	if unregistered.Verdict != SpecVerdictUnregisteredNotTarget ||
+		unregistered.EvidenceState != SpecVerdictUnregisteredNotTarget ||
+		unregistered.LabelKO != "미등록/비대상" || unregistered.Confirmed || unregistered.Provisional ||
+		unregistered.MissingCause == nil || *unregistered.MissingCause != MissingCauseNoOperationSpec {
+		t.Fatalf("unregistered lookup classification wrong: %+v", unregistered)
+	}
+	absent := byID["data_go_kr:absent-1"]
+	if absent.Verdict != SpecVerdictMissingValue || absent.EvidenceState != "missing_value" ||
+		absent.Confirmed || absent.Provisional ||
+		absent.PrimaryReason != MissingCauseNotInSweep ||
+		absent.MissingCause == nil || *absent.MissingCause != MissingCauseNotInSweep ||
+		absent.PrimaryDefect != nil || len(absent.DefectCodes) != 0 {
+		t.Fatalf("absent lookup claimed no_spec/unregistered: %+v", absent)
+	}
+	noEntries, err := NewFileSpecSweepSource("", "").Lookup(context.Background(), []string{"data_go_kr:absent-1"}, now)
+	if err != nil || len(noEntries.Results) != 1 {
+		t.Fatalf("no-entries lookup failed: %v %+v", err, noEntries)
+	}
+	unloaded := noEntries.Results[0]
+	if unloaded.Verdict != SpecVerdictMissingValue || unloaded.EvidenceState != "missing_value" ||
+		unloaded.PrimaryReason != MissingCauseSweepNotLoaded ||
+		unloaded.MissingCause == nil || *unloaded.MissingCause != MissingCauseSweepNotLoaded ||
+		unloaded.PrimaryDefect != nil || len(unloaded.DefectCodes) != 0 {
+		t.Fatalf("unloaded sweep lookup claimed no_spec/unregistered: %+v", unloaded)
+	}
+}
+
+func TestPolicyRegressionUnregisteredSourceAndMissingMetadataConsistency(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	entries := make([]DatasetSpecInput, 0, 100)
+	for i := 0; i < 96; i++ {
+		entries = append(entries, policyTestEntry(fmt.Sprintf("data_go_kr:%d", i+1), "hourly", 1, now.Add(-10*time.Minute)))
+	}
+	for i := 0; i < 2; i++ {
+		entry := policyTestEntry(fmt.Sprintf("seoul_open_data:nospec-%d", i+1), "hourly", 0, now.Add(-10*time.Minute))
+		entry.Source = "seoul_open_data"
+		entries = append(entries, entry)
+	}
+	report := policyTestReport(t, now, entries, policyTestOperationalLiveness(entries))
+	s := report.Summary
+	if len(s.FailedSources) != 0 {
+		t.Fatalf("all-unregistered source marked failed: %+v", s.FailedSources)
+	}
+	for _, source := range s.BySource {
+		if source.Source == "seoul_open_data" {
+			if source.Total != 2 || source.Judged != 0 || source.UnregisteredNotTarget != 2 || source.Failed {
+				t.Fatalf("unregistered source summary wrong: %+v", source)
+			}
+		}
+	}
+	if gate := EvaluateSpecSweepGate(s, DefaultSpecSweepGatePolicy()); !gate.Passed {
+		t.Fatalf("all-unregistered source blocked gate: %+v", gate)
+	}
+
+	noMeta := DatasetSpecInput{
+		ID: "data_go_kr:nospec-nometa", Source: "data_go_kr", Organization: "테스트기관",
+		UpdateCadence: "hourly", Status: "active", OperationsCount: 0,
+	}
+	result := EvaluateDatasetSpec(noMeta, DatasetSpecEnrichment{}, false, DatasetLiveObservation{}, now)
+	if result.Verdict != SpecVerdictUnregisteredNotTarget ||
+		result.PrimaryReason != MissingCauseNoOperationSpec || result.MissingCause == nil ||
+		*result.MissingCause != MissingCauseNoOperationSpec {
+		t.Fatalf("no_spec without metadata cause inconsistent: %+v", result)
+	}
+	entries = append(entries[:96], noMeta)
+	report = policyTestReport(t, now, entries, policyTestOperationalLiveness(entries))
+	s = report.Summary
+	if s.UnregisteredNotTarget != 1 || s.MissingValueCauses.NoOperationSpec != 1 ||
+		s.MissingValueCauses.SourceCandidateNoMetadata != 0 || s.VerdictCounts.MissingValue != 0 {
+		t.Fatalf("no_spec without metadata missing-cause partition wrong: %+v %+v", s.VerdictCounts, s.MissingValueCauses)
+	}
+	foundHandoff := false
+	for _, item := range report.ExceptionQueue.Items {
+		if item.ID == "registry:candidate:data_go_kr:nospec-nometa" {
+			foundHandoff = true
+			if !strings.Contains(item.Cause, "unregistered_not_target without metadata") || item.Owner != RegistryHandoffOwner {
+				t.Fatalf("no_spec metadata handoff inconsistent: %+v", item)
+			}
+		}
+	}
+	if !foundHandoff {
+		t.Fatalf("no_spec without metadata lost registry handoff: %+v", report.ExceptionQueue.Items)
 	}
 }

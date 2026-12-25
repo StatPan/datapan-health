@@ -19,7 +19,7 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
 | `GET /datapan/v1/dependencies` | `datapan.dependency-observation.v1` | The ten Registry-owned `dpr-op-*` canaries. This is not a Datapan service SLA or catalogue-coverage claim. |
 | `GET /datapan/v1/coverage` | `datapan.health-spec-sweep.v1` | Redacted full-catalog spec-sweep summary. Unqualified counts/rates are confirmed-only; provisional outcomes and cadence bases are reported separately. |
-| `GET /datapan/v1/coverage/lookup` | `datapan.health-coverage-lookup.v1` | Per-dataset lookup from the summary/entries, with explicit `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`). |
+| `GET /datapan/v1/coverage/lookup` | `datapan.health-coverage-lookup.v1` | Per-dataset lookup from the summary/entries, with explicit `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`, `unregistered_not_target`). |
 | `GET /datapan/v1/status` | `datapan.dependency-status-legacy.v1` | Dependency-only compatibility alias for one release. It emits `Deprecation: true`, `Sunset: Thu, 31 Dec 2026 23:59:59 GMT`, and links to both successors. |
 | `GET /v1/status` | `datapan.health-public-status.v1` | Private upstream for the installed Status gateway's fixed `/datapan/v1/status` adapter. It projects only the historical five-key, ten-canary browser ABI; this does not add a public ingress route. |
 
@@ -61,7 +61,12 @@ when not, the known reason (`disabled`, `not_requested`, etc.), separating
 metadata fallback from missing authorization. Per-dataset lookup output carries
 `confirmed` and `evidence_state` (`confirmed`, `provisional`, `missing_value`,
 `unregistered_not_target`) so provisional, missing, and unregistered rows are
-never labeled confirmed. The file-backed lookup loader
+never labeled confirmed. A `no_spec` result is emitted only for an actual
+unregistered row in the sweep entries. Lookup requests for IDs absent from the
+loaded entries artifact return `missing_value` without a `no_spec` claim
+(`primary_reason`/`missing_cause` is `not_in_sweep`, or `sweep_not_loaded` when
+no entries artifact is available; `primary_defect` is null and `defect_codes`
+is empty). The file-backed lookup loader
 treats entry rows as untrusted: it recomputes confirmed/freshness/evidence
 fields, validates timestamps (missing, malformed, or future values are cleared
 and become provisional), clears source names not declared by the summary, and

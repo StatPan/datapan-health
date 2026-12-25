@@ -45,6 +45,7 @@ const (
 	MissingCauseSourceCandidateNoMetadata = "source_candidate_no_metadata"
 	MissingCauseMissingUpdatedAt          = "missing_updated_at"
 	MissingCauseSweepNotLoaded            = "sweep_not_loaded"
+	MissingCauseNotInSweep                = "not_in_sweep"
 
 	ReprobeClassNone                 = "none"
 	ReprobeClassKeyRequired          = "key_required"
@@ -173,6 +174,7 @@ var (
 	validMissingCauses = map[string]bool{
 		MissingCauseNoOperationSpec: true, MissingCauseSourceCandidateNoMetadata: true,
 		MissingCauseMissingUpdatedAt: true, MissingCauseSweepNotLoaded: true,
+		MissingCauseNotInSweep: true,
 	}
 	validDefectCodes = map[string]bool{
 		SpecDefectSourceDeleted: true, SpecDefectNoSpec: true, SpecDefectMissingCadence: true,
@@ -1202,6 +1204,23 @@ func roundPct2(num, denom int) float64 {
 	return math.Round(val*100) / 100
 }
 
+// specSweepSourceFailed reports whether a source produced no judgeable
+// outcome. A source containing only unregistered_not_target rows is excluded
+// from the judgeable population and is not a failed source; partial liveness
+// input still fails closed.
+func specSweepSourceFailed(ss SpecSweepSourceSummary, livenessIncomplete bool) bool {
+	if ss.Total <= 0 {
+		return false
+	}
+	if livenessIncomplete {
+		return true
+	}
+	if ss.UnregisteredNotTarget == ss.Total {
+		return false
+	}
+	return ss.Judged == 0 && ss.ProvisionalJudged == 0
+}
+
 // reprobeExecutionObserved reports whether this observation issued an actual
 // HTTP re-probe attempt (the same condition used for summary classification).
 func reprobeExecutionObserved(obs DatasetLiveObservation) bool {
@@ -1322,9 +1341,6 @@ func EvaluateDatasetSpec(entry DatasetSpecInput, enrich DatasetSpecEnrichment, h
 		setBasis(StalledBasisSourceDeleted)
 	case defectSet[SpecDefectNoSpec]:
 		c := MissingCauseNoOperationSpec
-		if !updatedOK {
-			c = MissingCauseSourceCandidateNoMetadata
-		}
 		missingCause = &c
 		verdict = SpecVerdictUnregisteredNotTarget
 		reason = MissingCauseNoOperationSpec
@@ -1768,12 +1784,12 @@ func RunSpecSweepWithInputs(
 				RetryIntervalMS: retryPolicy.RetryIntervalMS,
 				Owner:           RegistryHandoffOwner,
 			})
-		case res.MissingCause != nil && *res.MissingCause == MissingCauseSourceCandidateNoMetadata:
+		case res.Verdict == SpecVerdictUnregisteredNotTarget && res.LastUpdatedAt == nil:
 			pushExc(ExceptionQueueItem{
 				ID:              "registry:candidate:" + res.DatasetID,
 				ExceptionType:   ExceptionTypeRegistryHandoff,
 				Target:          res.DatasetID,
-				Cause:           "source_candidate_no_metadata (handed off to datapan-registry)",
+				Cause:           "unregistered_not_target without metadata (handed off to datapan-registry)",
 				Input:           map[string]any{"dataset_id": res.DatasetID, "source": res.Source, "status": entry.Status},
 				ReproduceCmd:    fmt.Sprintf("jq '.entries[] | select(.id==\"%s\")' /tmp/health-coverage-inventory-20261223.json", res.DatasetID),
 				LastResponseRaw: fmt.Sprintf("status=%s operations_count=%d last_updated_at=%s", entry.Status, entry.OperationsCount, safeUpdatedAt),
@@ -1980,7 +1996,7 @@ func RunSpecSweepWithInputs(
 	livenessIncomplete := inputs.LivenessRequested && !livenessComplete
 	for _, ss := range sourceMap {
 		ss.JudgedPct = roundPct2(ss.Judged, ss.Total)
-		ss.Failed = ss.Total > 0 && ((ss.Judged == 0 && ss.ProvisionalJudged == 0) || livenessIncomplete)
+		ss.Failed = specSweepSourceFailed(*ss, livenessIncomplete)
 		if ss.Failed {
 			failedSources = append(failedSources, ss.Source)
 		}
@@ -2677,7 +2693,7 @@ func isKnownLookupPrimaryReason(reason string) bool {
 	switch reason {
 	case SpecDefectSourceDeleted, SpecDefectNoSpec, SpecDefectMissingCadence, SpecDefectMissingUpdatedAt,
 		SpecDefectMissingSchema, SpecDefectMissingKey, SpecDefectEndpointUnreachable, SpecDefectSchemaMismatch,
-		MissingCauseNoOperationSpec, MissingCauseSourceCandidateNoMetadata, MissingCauseSweepNotLoaded,
+		MissingCauseNoOperationSpec, MissingCauseSourceCandidateNoMetadata, MissingCauseSweepNotLoaded, MissingCauseNotInSweep,
 		StalledBasisDegradedNotReprobe, StalledBasisSpecBrokenUnconfirmed,
 		"stalled_beyond_threshold", "fresh_within_threshold",
 		ReprobeClassKeyRequired, ReprobeClassRequestBuildDefect, ReprobeClassBusinessError,
@@ -2963,8 +2979,7 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 				continue
 			}
 		}
-		noSpec := SpecDefectNoSpec
-		cause := MissingCauseNoOperationSpec
+		cause := MissingCauseNotInSweep
 		if entries == nil {
 			cause = MissingCauseSweepNotLoaded
 		}
@@ -2980,8 +2995,8 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 			PrimaryReason:     cause,
 			MissingCause:      &cause,
 			ReprobeClass:      ReprobeClassNone,
-			PrimaryDefect:     &noSpec,
-			DefectCodes:       []string{SpecDefectNoSpec},
+			PrimaryDefect:     nil,
+			DefectCodes:       []string{},
 			CadenceSource:     CadenceSourceNone,
 		})
 	}
@@ -3575,7 +3590,7 @@ func EvaluateSpecSweepGate(doc SpecSweepDocument, policy SpecSweepGatePolicy) Sp
 				failed = append(failed, fmt.Sprintf("by_source[%s].judged_pct=%.2f != recomputed=%.2f", ss.Source, ss.JudgedPct, expected))
 			}
 		}
-		expectedFailed := (ss.Judged == 0 && ss.ProvisionalJudged == 0) || livenessIncomplete
+		expectedFailed := specSweepSourceFailed(ss, livenessIncomplete)
 		if ss.Failed != expectedFailed {
 			failed = append(failed, fmt.Sprintf("by_source[%s].failed=%v != expected=%v", ss.Source, ss.Failed, expectedFailed))
 		}
