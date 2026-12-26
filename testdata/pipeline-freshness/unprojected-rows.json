@@ -1,0 +1,81 @@
+{
+  "domains": [
+    {
+      "content_sha256": null,
+      "domain": "assembly",
+      "last_collect_ok_at": "2026-12-26T01:00:00Z",
+      "last_content_changed_at": null,
+      "last_project_ok_at": "2026-12-26T01:20:00Z",
+      "latest_data_date": null,
+      "max_data_timestamp": null,
+      "previous_content_sha256": null,
+      "previous_row_count": null,
+      "projected_rows_positive": false,
+      "redacted_note": "none",
+      "row_count": null,
+      "schedule_state": "active"
+    },
+    {
+      "content_sha256": null,
+      "domain": "camping",
+      "last_collect_ok_at": "2026-12-26T01:00:00Z",
+      "last_content_changed_at": null,
+      "last_project_ok_at": "2026-12-26T01:25:00Z",
+      "latest_data_date": null,
+      "max_data_timestamp": null,
+      "previous_content_sha256": null,
+      "previous_row_count": null,
+      "projected_rows_positive": false,
+      "redacted_note": "none",
+      "row_count": null,
+      "schedule_state": "active"
+    },
+    {
+      "content_sha256": null,
+      "domain": "fsc",
+      "last_collect_ok_at": "2026-12-26T01:00:00Z",
+      "last_content_changed_at": null,
+      "last_project_ok_at": "2026-12-26T01:15:00Z",
+      "latest_data_date": null,
+      "max_data_timestamp": null,
+      "previous_content_sha256": null,
+      "previous_row_count": null,
+      "projected_rows_positive": false,
+      "redacted_note": "none",
+      "row_count": null,
+      "schedule_state": "active"
+    },
+    {
+      "content_sha256": null,
+      "domain": "macro",
+      "last_collect_ok_at": "2026-12-26T01:00:00Z",
+      "last_content_changed_at": null,
+      "last_project_ok_at": "2026-12-26T01:15:00Z",
+      "latest_data_date": null,
+      "max_data_timestamp": null,
+      "previous_content_sha256": null,
+      "previous_row_count": null,
+      "projected_rows_positive": false,
+      "redacted_note": "none",
+      "row_count": null,
+      "schedule_state": "active"
+    },
+    {
+      "content_sha256": null,
+      "domain": "weather",
+      "last_collect_ok_at": "2026-12-26T01:00:00Z",
+      "last_content_changed_at": null,
+      "last_project_ok_at": "2026-12-26T01:30:00Z",
+      "latest_data_date": null,
+      "max_data_timestamp": null,
+      "previous_content_sha256": null,
+      "previous_row_count": null,
+      "projected_rows_positive": false,
+      "redacted_note": "none",
+      "row_count": null,
+      "schedule_state": "active"
+    }
+  ],
+  "reported_at": "2026-12-26T03:00:00Z",
+  "schema_version": "datapan.pipeline-freshness-receipt.v1"
+}
