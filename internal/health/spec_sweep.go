@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/StatPan/datapan-health/schemas"
@@ -2194,18 +2196,55 @@ type SpecSweepSource interface {
 	Lookup(ctx context.Context, datasetIDs []string, now time.Time) (CoverageLookupDocument, error)
 }
 
+// specSweepFileVersion identifies one complete file snapshot. It is a cache
+// key and never a substitute for re-reading and hashing the current bytes:
+// same-mtime and same-size rewrites must invalidate or fail closed.
+type specSweepFileVersion struct {
+	size            int64
+	modTimeUnixNano int64
+	inode           uint64
+	device          uint64
+	sha256          string
+}
+
+func specSweepFileVersionFor(info os.FileInfo, size int64, digest string) specSweepFileVersion {
+	version := specSweepFileVersion{
+		size:            size,
+		modTimeUnixNano: info.ModTime().UnixNano(),
+		sha256:          digest,
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		version.inode = uint64(stat.Ino)
+		version.device = uint64(stat.Dev)
+	}
+	return version
+}
+
+func sameSpecSweepFileStat(before, after os.FileInfo) bool {
+	return os.SameFile(before, after) &&
+		before.Size() == after.Size() &&
+		before.ModTime().Equal(after.ModTime())
+}
+
+func specSweepSHA256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // FileSpecSweepSource loads the redacted summary JSON (and optional NDJSON
-// entries file) produced by `cmd/health-spec-sweep`, caching by file mtime.
+// entries file) produced by `cmd/health-spec-sweep`. Every load re-hashes the
+// current file bytes; parsed results are cached by content digest plus file
+// size/inode/device/mtime, and paired summary/entries must match entries_sha256.
 type FileSpecSweepSource struct {
 	summaryPath string
 	entriesPath string
 
-	mu            sync.Mutex
-	summaryMtime  time.Time
-	cachedSummary SpecSweepDocument
-	hasSummary    bool
-	entriesMtime  time.Time
-	cachedEntries map[string]DatasetSweepResult
+	mu             sync.Mutex
+	summaryVersion specSweepFileVersion
+	cachedSummary  SpecSweepDocument
+	hasSummary     bool
+	entriesVersion specSweepFileVersion
+	cachedEntries  map[string]DatasetSweepResult
 }
 
 func NewFileSpecSweepSource(summaryPath, entriesPath string) *FileSpecSweepSource {
@@ -2574,47 +2613,181 @@ func cloneSpecSweepDocument(in SpecSweepDocument) SpecSweepDocument {
 	return out
 }
 
-func (s *FileSpecSweepSource) loadSummary() (SpecSweepDocument, error) {
-	return s.loadSummaryAt(time.Now().UTC())
+func readSpecSweepSummarySnapshot(path string) ([]byte, specSweepFileVersion, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	if before.Size() > maxSpecSweepStateFileBytes {
+		return nil, specSweepFileVersion{}, errors.New("spec sweep summary exceeds maximum size")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSpecSweepStateFileBytes+1))
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	if int64(len(data)) > maxSpecSweepStateFileBytes {
+		return nil, specSweepFileVersion{}, errors.New("spec sweep summary exceeds maximum size")
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	if !sameSpecSweepFileStat(before, after) || after.Size() != int64(len(data)) {
+		return nil, specSweepFileVersion{}, errors.New("spec sweep summary changed while reading")
+	}
+	return data, specSweepFileVersionFor(after, int64(len(data)), specSweepSHA256Hex(data)), nil
 }
 
-func (s *FileSpecSweepSource) loadSummaryAt(now time.Time) (SpecSweepDocument, error) {
+func hashSpecSweepEntriesSnapshot(path string) (specSweepFileVersion, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return specSweepFileVersion{}, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return specSweepFileVersion{}, err
+	}
+	if before.Size() > maxSpecSweepEntriesFileSize {
+		return specSweepFileVersion{}, errors.New("spec sweep entries exceeds maximum size")
+	}
+	hasher := sha256.New()
+	written, err := io.CopyBuffer(hasher, io.LimitReader(f, maxSpecSweepEntriesFileSize+1), make([]byte, 32*1024))
+	if err != nil {
+		return specSweepFileVersion{}, err
+	}
+	if written > maxSpecSweepEntriesFileSize {
+		return specSweepFileVersion{}, errors.New("spec sweep entries exceeds maximum size")
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return specSweepFileVersion{}, err
+	}
+	if !sameSpecSweepFileStat(before, after) || after.Size() != written {
+		return specSweepFileVersion{}, errors.New("spec sweep entries changed while reading")
+	}
+	return specSweepFileVersionFor(after, written, hex.EncodeToString(hasher.Sum(nil))), nil
+}
+
+func parseSpecSweepEntriesSnapshot(path string) (map[string]DatasetSweepResult, specSweepFileVersion, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	if before.Size() > maxSpecSweepEntriesFileSize {
+		return nil, specSweepFileVersion{}, errors.New("spec sweep entries exceeds maximum size")
+	}
+	hasher := sha256.New()
+	reader := bufio.NewReaderSize(io.TeeReader(f, hasher), 64*1024)
+	table := make(map[string]DatasetSweepResult, 13000)
+	seen := make(map[string]struct{}, 13000)
+	var total int64
+	lineNumber := 0
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if len(rawLine) > 0 {
+			total += int64(len(rawLine))
+			if total > maxSpecSweepEntriesFileSize {
+				return nil, specSweepFileVersion{}, errors.New("spec sweep entries exceeds maximum size")
+			}
+			lineNumber++
+			if rawLine[len(rawLine)-1] != '\n' {
+				if readErr == io.EOF || readErr == nil {
+					return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d is truncated", lineNumber)
+				}
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d read: %w", lineNumber, readErr)
+			}
+			line := rawLine[:len(rawLine)-1]
+			if len(strings.TrimSpace(string(line))) == 0 {
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d is blank", lineNumber)
+			}
+			var item DatasetSweepResult
+			if unmarshalErr := json.Unmarshal(line, &item); unmarshalErr != nil {
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d is malformed: %w", lineNumber, unmarshalErr)
+			}
+			key := redactArtifactString(strings.TrimSpace(item.DatasetID))
+			if key == "" {
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d has empty dataset_id", lineNumber)
+			}
+			if _, duplicated := seen[key]; duplicated {
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d duplicates dataset_id", lineNumber)
+			}
+			seen[key] = struct{}{}
+			// Keep raw rows cached; summary-relative normalization runs per request
+			// so cached evidence cannot outlive its timestamp or cadence window.
+			item.DatasetID = key
+			table[key] = item
+			if strings.HasPrefix(key, "data_go_kr:") {
+				table[strings.TrimPrefix(key, "data_go_kr:")] = item
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries read: %w", readErr)
+		}
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, specSweepFileVersion{}, err
+	}
+	if !sameSpecSweepFileStat(before, after) || after.Size() != total {
+		return nil, specSweepFileVersion{}, errors.New("spec sweep entries changed while reading")
+	}
+	version := specSweepFileVersionFor(after, total, hex.EncodeToString(hasher.Sum(nil)))
+	return table, version, nil
+}
+
+func (s *FileSpecSweepSource) loadSummaryRaw() (SpecSweepDocument, error) {
 	if s == nil || s.summaryPath == "" {
 		return SpecSweepDocument{}, errors.New("spec sweep summary path not configured")
 	}
-	info, err := os.Stat(s.summaryPath)
+	data, version, err := readSpecSweepSummarySnapshot(s.summaryPath)
 	if err != nil {
 		return SpecSweepDocument{}, err
 	}
-	if info.Size() > maxSpecSweepStateFileBytes {
-		return SpecSweepDocument{}, errors.New("spec sweep summary exceeds maximum size")
-	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var doc SpecSweepDocument
-	if s.hasSummary && info.ModTime().Equal(s.summaryMtime) {
+	if s.hasSummary && s.summaryVersion == version {
 		// Re-normalize a clone on every load: freshness and stale state move
 		// with the request clock even while the file itself is unchanged.
-		doc = cloneSpecSweepDocument(s.cachedSummary)
-	} else {
-		data, readErr := os.ReadFile(s.summaryPath)
-		if readErr != nil {
-			return SpecSweepDocument{}, readErr
-		}
-		if validateErr := schemas.ValidateHealthSpecSweepV1(data); validateErr != nil {
-			return SpecSweepDocument{}, validateErr
-		}
-		var raw SpecSweepDocument
-		if unmarshalErr := json.Unmarshal(data, &raw); unmarshalErr != nil {
-			return SpecSweepDocument{}, unmarshalErr
-		}
-		s.cachedSummary = cloneSpecSweepDocument(raw)
-		s.summaryMtime = info.ModTime()
-		s.hasSummary = true
-		doc = raw
+		cached := cloneSpecSweepDocument(s.cachedSummary)
+		s.mu.Unlock()
+		return cached, nil
+	}
+	s.mu.Unlock()
+	if validateErr := schemas.ValidateHealthSpecSweepV1(data); validateErr != nil {
+		return SpecSweepDocument{}, validateErr
+	}
+	var raw SpecSweepDocument
+	if unmarshalErr := json.Unmarshal(data, &raw); unmarshalErr != nil {
+		return SpecSweepDocument{}, unmarshalErr
+	}
+	s.mu.Lock()
+	s.cachedSummary = cloneSpecSweepDocument(raw)
+	s.summaryVersion = version
+	s.hasSummary = true
+	s.mu.Unlock()
+	return raw, nil
+}
+
+func (s *FileSpecSweepSource) loadSummaryPairAt(now time.Time) (SpecSweepDocument, map[string]DatasetSweepResult, error) {
+	doc, err := s.loadSummaryRaw()
+	if err != nil {
+		return SpecSweepDocument{}, nil, err
 	}
 	if err := normalizeServedSummary(&doc, now); err != nil {
-		return SpecSweepDocument{}, err
+		return SpecSweepDocument{}, nil, err
 	}
 	if doc.ProvisionalBreakdown.Reasons == nil {
 		doc.ProvisionalBreakdown.Reasons = []string{}
@@ -2623,57 +2796,65 @@ func (s *FileSpecSweepSource) loadSummaryAt(now time.Time) (SpecSweepDocument, e
 		doc.DirectRecheck.Status = DirectRecheckNotPerformed
 		doc.DirectRecheck.NoDirectRecheckReason = DirectRecheckReasonNotRecorded
 	}
-	return doc, nil
+	var entries map[string]DatasetSweepResult
+	if s.entriesPath != "" {
+		expectedSHA := strings.TrimSpace(doc.EntriesSHA256)
+		if !sha256HexPattern.MatchString(expectedSHA) {
+			return SpecSweepDocument{}, nil, errors.New("spec sweep summary entries_sha256 is missing or invalid")
+		}
+		entries, err = s.loadEntries(expectedSHA)
+		if err != nil {
+			return SpecSweepDocument{}, nil, err
+		}
+	}
+	return doc, entries, nil
 }
 
-func (s *FileSpecSweepSource) loadEntries() map[string]DatasetSweepResult {
+func (s *FileSpecSweepSource) loadSummaryAt(now time.Time) (SpecSweepDocument, error) {
+	doc, _, err := s.loadSummaryPairAt(now)
+	return doc, err
+}
+
+func (s *FileSpecSweepSource) loadEntries(expectedSHA string) (map[string]DatasetSweepResult, error) {
 	if s == nil || s.entriesPath == "" {
-		return nil
+		return nil, nil
 	}
-	info, err := os.Stat(s.entriesPath)
-	if err != nil || info.Size() > maxSpecSweepEntriesFileSize {
-		return nil
+	snapshot, err := hashSpecSweepEntriesSnapshot(s.entriesPath)
+	if err != nil {
+		return nil, err
+	}
+	expectedSHA = strings.TrimSpace(expectedSHA)
+	if expectedSHA != "" {
+		if !sha256HexPattern.MatchString(expectedSHA) {
+			return nil, errors.New("spec sweep entries_sha256 is invalid")
+		}
+		if snapshot.sha256 != expectedSHA {
+			return nil, errors.New("spec sweep entries digest does not match summary")
+		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cachedEntries != nil && info.ModTime().Equal(s.entriesMtime) {
-		return s.cachedEntries
+	if s.cachedEntries != nil && s.entriesVersion == snapshot {
+		cached := s.cachedEntries
+		s.mu.Unlock()
+		return cached, nil
 	}
-	f, err := os.Open(s.entriesPath)
+	s.mu.Unlock()
+	parsed, parsedVersion, err := parseSpecSweepEntriesSnapshot(s.entriesPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	defer f.Close()
-	table := make(map[string]DatasetSweepResult, 13000)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var item DatasetSweepResult
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			continue
-		}
-		key := redactArtifactString(strings.TrimSpace(item.DatasetID))
-		if key == "" {
-			continue
-		}
-		// Keep raw rows cached; summary-relative normalization runs per request
-		// so cached evidence cannot outlive its timestamp or cadence window.
-		item.DatasetID = key
-		table[key] = item
-		if strings.HasPrefix(key, "data_go_kr:") {
-			table[strings.TrimPrefix(key, "data_go_kr:")] = item
-		}
+	if expectedSHA != "" && parsedVersion.sha256 != expectedSHA {
+		return nil, errors.New("spec sweep entries digest does not match summary")
 	}
-	if scanner.Err() != nil {
-		return nil
-	}
-	s.cachedEntries = table
-	s.entriesMtime = info.ModTime()
-	return table
+	s.mu.Lock()
+	s.cachedEntries = parsed
+	s.entriesVersion = parsedVersion
+	s.mu.Unlock()
+	return parsed, nil
+}
+
+func (s *FileSpecSweepSource) loadSummary() (SpecSweepDocument, error) {
+	return s.loadSummaryAt(time.Now().UTC())
 }
 
 func (s *FileSpecSweepSource) Summary(ctx context.Context) (SpecSweepDocument, error) {
@@ -2936,8 +3117,9 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 	var allowedSources map[string]bool
 	var sweepStale bool
 	var sweepStaleReason string
+	var entries map[string]DatasetSweepResult
 	if s != nil && strings.TrimSpace(s.summaryPath) != "" {
-		doc, err := s.loadSummaryAt(now)
+		doc, pairedEntries, err := s.loadSummaryPairAt(now)
 		if err != nil {
 			return CoverageLookupDocument{}, err
 		}
@@ -2958,10 +3140,13 @@ func (s *FileSpecSweepSource) Lookup(ctx context.Context, datasetIDs []string, n
 		}
 		sweepStale = doc.Stale
 		sweepStaleReason = doc.StaleReason
-	}
-	var entries map[string]DatasetSweepResult
-	if s != nil {
-		entries = s.loadEntries()
+		entries = pairedEntries
+	} else if s != nil && strings.TrimSpace(s.entriesPath) != "" {
+		loaded, err := s.loadEntries("")
+		if err != nil {
+			return CoverageLookupDocument{}, err
+		}
+		entries = loaded
 	}
 	results := make([]DatasetSweepResult, 0, len(datasetIDs))
 	for _, id := range datasetIDs {

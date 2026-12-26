@@ -1641,13 +1641,6 @@ func TestLookupNormalizesUntrustedTimestampAndSourceEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	summary, _ := buildFreshSweepSummary(t, now)
 	summaryPath := filepath.Join(t.TempDir(), "summary.json")
-	summaryBytes, err := json.Marshal(summary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(summaryPath, summaryBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	validUpdated := now.Add(-time.Hour).Format(time.RFC3339)
 	invalidUpdated := "invalid-timestamp"
 	futureUpdated := "2099-01-01T00:00:00Z"
@@ -1687,15 +1680,19 @@ func TestLookupNormalizesUntrustedTimestampAndSourceEvidence(t *testing.T) {
 		},
 	}
 	entriesPath := filepath.Join(t.TempDir(), "entries.ndjson")
-	var lines []string
-	for _, row := range rows {
-		raw, err := json.Marshal(row)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines = append(lines, string(raw))
+	entriesData, err := EncodeSpecSweepEntriesNDJSON(rows)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(entriesPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	summary.EntriesSHA256 = specSweepSHA256Hex(entriesData)
+	summaryBytes, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(summaryPath, summaryBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entriesPath, entriesData, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	handler, _ := NewPublicStatusHandler(staticStatusSource{}, []string{"https://status.statpan.com"})
@@ -1785,6 +1782,11 @@ func TestLookupNormalizesUntrustedTimestampAndSourceEvidence(t *testing.T) {
 
 func writeSpecSweepFixtureFiles(t *testing.T, dir string, summary SpecSweepDocument, entries []DatasetSweepResult) (string, string) {
 	t.Helper()
+	entriesData, err := EncodeSpecSweepEntriesNDJSON(entries)
+	if err != nil {
+		t.Fatalf("encode entries: %v", err)
+	}
+	summary.EntriesSHA256 = specSweepSHA256Hex(entriesData)
 	summaryPath := filepath.Join(dir, "summary.json")
 	summaryBytes, err := json.Marshal(summary)
 	if err != nil {
@@ -1794,15 +1796,7 @@ func writeSpecSweepFixtureFiles(t *testing.T, dir string, summary SpecSweepDocum
 		t.Fatalf("write summary: %v", err)
 	}
 	entriesPath := filepath.Join(dir, "entries.ndjson")
-	lines := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		raw, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatalf("marshal entry: %v", err)
-		}
-		lines = append(lines, string(raw))
-	}
-	if err := os.WriteFile(entriesPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(entriesPath, entriesData, 0o600); err != nil {
 		t.Fatalf("write entries: %v", err)
 	}
 	return summaryPath, entriesPath
