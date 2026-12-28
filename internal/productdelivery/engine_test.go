@@ -1519,6 +1519,63 @@ func TestEngineCapacityPressureDoesNotAdvanceUnsavedCheck(t *testing.T) {
 	}
 }
 
+type panicSender struct{}
+
+func (panicSender) Send(context.Context, HandoffMessage) error {
+	panic("simulate interruption during handoff after pending commit")
+}
+
+func TestEnginePersistedPendingCarriesScheduleAcrossInterruption(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	due := start.Add(time.Hour)
+	fixture.setWeb("lag")
+	interrupted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, panicSender{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected simulated interruption")
+			}
+		}()
+		_, _ = interrupted.RunOnce(ctx, due)
+	}()
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := state.Pending[alertKey(SourceWeb, TargetWeb)]; !exists {
+		t.Fatal("completed observation must persist pending transition")
+	}
+	if !state.Checks["web"].NextRunAt.Equal(due.Add(time.Hour)) {
+		t.Fatalf("pending transition write must atomically carry next schedule: %s", state.Checks["web"].NextRunAt)
+	}
+	report, err := fixture.engine().RunOnce(ctx, due.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web := findCheck(report, SourceWeb); web.State != StateNotDue {
+		t.Fatalf("interrupted completed check must not re-run early: %+v", web)
+	}
+	after, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Checks["web"].NextRunAt.Equal(due.Add(time.Hour)) {
+		t.Fatalf("restart changed persisted schedule: %s", after.Checks["web"].NextRunAt)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")

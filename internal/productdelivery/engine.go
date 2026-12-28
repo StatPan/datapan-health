@@ -259,6 +259,11 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		}
 		switch {
 		case outcome.ran && !pendingRemains && !queueRemains:
+			// Advance the observation's schedule in the same state write that
+			// persists any pending transition before send, so a process death
+			// during handoff cannot re-run a completed check early.
+			previousCheck := state.Checks[outcome.name]
+			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
 			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
 			report.Checks = append(report.Checks, checkReport)
 			if applyErr != nil {
@@ -266,8 +271,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
 			}
 			_, pendingAfter := state.Pending[key]
-			if applyErr == nil || pendingAfter {
-				state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+			if applyErr != nil && !pendingAfter {
+				state.Checks[outcome.name] = previousCheck
 			}
 		case outcome.ran:
 			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
