@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,7 +20,13 @@ type stateLock struct {
 func newState() State {
 	return State{
 		SchemaVersion: StateSchemaVersion,
-		Alerts:        make(map[string]AlertState),
+		Checks: map[string]CheckScheduleState{
+			"web":          {},
+			"cli":          {},
+			"registry_ack": {},
+		},
+		Alerts:  make(map[string]AlertState),
+		Pending: make(map[string]PendingDelivery),
 	}
 }
 
@@ -42,22 +49,72 @@ func loadState(path string) (State, error) {
 	if decoder.Decode(&state) != nil || decoder.Decode(new(any)) != io.EOF {
 		return State{}, errProductDeliveryState
 	}
+	normalizeState(&state)
 	if err := validateState(state); err != nil {
 		return State{}, errProductDeliveryState
 	}
 	return state, nil
 }
 
+func normalizeState(state *State) {
+	if state.Checks == nil {
+		state.Checks = make(map[string]CheckScheduleState)
+	}
+	for _, name := range []string{"web", "cli", "registry_ack"} {
+		if _, ok := state.Checks[name]; !ok {
+			state.Checks[name] = CheckScheduleState{}
+		}
+	}
+	if state.Pending == nil {
+		state.Pending = make(map[string]PendingDelivery)
+	}
+	if state.Alerts == nil {
+		state.Alerts = make(map[string]AlertState)
+	}
+	for key, alert := range state.Alerts {
+		if alert.AlertSentAt.IsZero() {
+			alert.AlertSentAt = alert.LastSentAt
+			state.Alerts[key] = alert
+		}
+	}
+}
+
 func validateState(state State) error {
-	if state.SchemaVersion != StateSchemaVersion || state.Alerts == nil {
+	if state.SchemaVersion != StateSchemaVersion || state.Alerts == nil || state.Checks == nil || state.Pending == nil {
 		return errProductDeliveryState
+	}
+	for name, check := range state.Checks {
+		if _, ok := checkSourceForName(name); !ok {
+			return errProductDeliveryState
+		}
+		if !check.NextRunAt.IsZero() && check.NextRunAt.Location() != time.UTC {
+			return errProductDeliveryState
+		}
 	}
 	for key, alert := range state.Alerts {
 		definition, ok := definitionForSource(alert.Source)
-		if !ok || alert.Target != definition.target || alertKey(alert.Source, alert.Target) != key || !validSeverity(alert.Severity) || alert.OpenSince.IsZero() || alert.LastSentAt.IsZero() || alert.LastReason == "" {
+		if !ok || alert.Target != definition.target || alertKey(alert.Source, alert.Target) != key || !validSeverity(alert.Severity) || alert.OpenSince.IsZero() || alert.LastSentAt.IsZero() || alert.AlertSentAt.IsZero() || alert.LastReason == "" {
 			return errProductDeliveryState
 		}
-		if alert.LastSentAt.Before(alert.OpenSince) {
+		if alert.LastSentAt.Before(alert.OpenSince) || alert.AlertSentAt.Before(alert.OpenSince) || alert.AlertSentAt.After(alert.LastSentAt) {
+			return errProductDeliveryState
+		}
+	}
+	for key, pending := range state.Pending {
+		definition, ok := definitionForSource(pending.Source)
+		if !ok || pending.Target != definition.target || alertKey(pending.Source, pending.Target) != key || !validUUIDv5(pending.DeliveryID) || pending.ObservedAt.IsZero() || pending.ObservedAt.Location() != time.UTC || strings.TrimSpace(pending.Detail) == "" || strings.TrimSpace(pending.Reason) == "" {
+			return errProductDeliveryState
+		}
+		switch pending.Kind {
+		case EventAlert, EventEscalation, EventReminder:
+			if !validSeverity(pending.Level) {
+				return errProductDeliveryState
+			}
+		case EventResolved:
+			if pending.Level != LevelRESOLVED {
+				return errProductDeliveryState
+			}
+		default:
 			return errProductDeliveryState
 		}
 	}

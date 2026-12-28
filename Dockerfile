@@ -23,8 +23,10 @@ RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags
  && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /health-liveness ./cmd/health-liveness \
  && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /health-pipeline-gate ./cmd/health-pipeline-gate \
  && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /health-gatus-config ./cmd/health-gatus-config \
+ && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /health-product-delivery ./cmd/health-product-delivery \
  && CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /health-runtime-dependencies ./cmd/health-runtime-dependencies \
- && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /dependency-installer ./cmd/health-runtime-dependencies
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /dependency-installer ./cmd/health-runtime-dependencies \
+ && install -d -m 1777 /runtime-tmp
 
 FROM live-build AS runtime-inputs
 ARG TARGETARCH
@@ -44,7 +46,7 @@ FROM scratch AS runtime
 ARG VCS_REF=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 LABEL org.opencontainers.image.title="Datapan Health runtime" \
-      org.opencontainers.image.description="Runner, scheduler and public status adapter; no archive or Hugging Face tooling" \
+      org.opencontainers.image.description="Runner, scheduler, public status adapter, and product delivery monitor; no archive or Hugging Face tooling" \
       org.opencontainers.image.source="https://github.com/StatPan/datapan-health" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${CREATED}"
@@ -54,6 +56,7 @@ COPY --from=live-build /health-public /health-public
 COPY --from=live-build /health-liveness /health-liveness
 COPY --from=live-build /health-pipeline-gate /health-pipeline-gate
 COPY --from=live-build /health-gatus-config /health-gatus-config
+COPY --from=live-build /health-product-delivery /health-product-delivery
 COPY --from=live-build /health-runtime-dependencies /health-runtime-dependencies
 COPY --from=runtime-inputs /runtime-cli /opt/datapan-cli
 COPY config /opt/datapan-health/config
@@ -69,6 +72,7 @@ ENV DATAPAN_BIN=/opt/datapan-cli/datapan \
 WORKDIR /opt/datapan-cli
 # The image-owned static CLI performs HTTPS provider probes.
 COPY --from=live-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=live-build --chmod=1777 /runtime-tmp /tmp
 ENTRYPOINT ["/health-runner"]
 
 FROM ${HF_IMAGE} AS archive

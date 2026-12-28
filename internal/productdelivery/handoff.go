@@ -3,13 +3,17 @@ package productdelivery
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -19,21 +23,31 @@ import (
 const (
 	maxHandoffDetailRunes = 1000
 	maxGatewayTokenBytes  = 1024
+	deliveryUUIDNamespace = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
 )
 
-var errHandoffUnavailable = errors.New("product delivery handoff unavailable")
+var (
+	errHandoffUnavailable = errors.New("product delivery handoff unavailable")
+	targetKeyPattern      = regexp.MustCompile(`^\[[A-Za-z0-9._:-]+\]$`)
+)
 
 // HandoffMessage is the canonical one-line event handed to the existing
 // read-only responder contract.
 type HandoffMessage struct {
-	Source     string
-	Target     string
-	Level      string
-	Detail     string
-	ObservedAt time.Time
+	Source         string
+	Target         string
+	Level          string
+	Detail         string
+	ObservedAt     time.Time
+	DeliveryID     string
+	RecoveryMarker string
 }
 
 func newHandoffMessage(source, target, level, detail string, observedAt time.Time) HandoffMessage {
+	return newHandoffMessageForTransition(source, target, level, detail, observedAt, DefaultRecoveryMarker, 0)
+}
+
+func newHandoffMessageForTransition(source, target, level, detail string, observedAt time.Time, recoveryMarker string, sequence uint64) HandoffMessage {
 	definition, ok := definitionForSource(source)
 	if !ok {
 		definition = checkDefinition{source: source, target: target}
@@ -41,13 +55,80 @@ func newHandoffMessage(source, target, level, detail string, observedAt time.Tim
 	if definition.target != target {
 		target = definition.target
 	}
-	return HandoffMessage{
-		Source:     source,
-		Target:     target,
-		Level:      level,
-		Detail:     sanitizeDetail(detail),
-		ObservedAt: observedAt.UTC(),
+	cleanDetail := sanitizeDetail(detail)
+	observedAt = observedAt.UTC()
+	if strings.TrimSpace(recoveryMarker) == "" {
+		recoveryMarker = DefaultRecoveryMarker
 	}
+	return HandoffMessage{
+		Source:         source,
+		Target:         target,
+		Level:          level,
+		Detail:         cleanDetail,
+		ObservedAt:     observedAt,
+		DeliveryID:     deterministicDeliveryID(source, target, level, cleanDetail, observedAt, sequence),
+		RecoveryMarker: recoveryMarker,
+	}
+}
+
+func deterministicDeliveryID(source, target, level, detail string, observedAt time.Time, sequence uint64) string {
+	name := fmt.Sprintf("datapan-health/product-delivery/v1|%s|%s|%s|%s|%d|%s", source, target, level, observedAt.UTC().Format(time.RFC3339Nano), sequence, detail)
+	return uuidV5(deliveryUUIDNamespace, name)
+}
+
+func uuidV5(namespace, name string) string {
+	namespaceBytes, ok := parseUUIDBytes(namespace)
+	if !ok {
+		return ""
+	}
+	hash := sha1.New()
+	_, _ = hash.Write(namespaceBytes[:])
+	_, _ = hash.Write([]byte(name))
+	sum := hash.Sum(nil)
+	var uuid [16]byte
+	copy(uuid[:], sum[:16])
+	uuid[6] = (uuid[6] & 0x0f) | 0x50
+	uuid[8] = (uuid[8] & 0x3f) | 0x80
+	return formatUUIDBytes(uuid)
+}
+
+func parseUUIDBytes(value string) ([16]byte, bool) {
+	var result [16]byte
+	if len(value) != 36 || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
+		return result, false
+	}
+	hexValue := strings.ReplaceAll(value, "-", "")
+	if len(hexValue) != 32 {
+		return result, false
+	}
+	decoded, err := hex.DecodeString(hexValue)
+	if err != nil || len(decoded) != 16 {
+		return result, false
+	}
+	copy(result[:], decoded)
+	return result, true
+}
+
+func formatUUIDBytes(value [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16])
+}
+
+func validUUIDv5(value string) bool {
+	parsed, ok := parseUUIDBytes(value)
+	if !ok {
+		return false
+	}
+	return parsed[6]>>4 == 5 && parsed[8]>>6 == 2
+}
+
+func (message HandoffMessage) withDeliveryDefaults() HandoffMessage {
+	if message.DeliveryID == "" {
+		message.DeliveryID = deterministicDeliveryID(message.Source, message.Target, message.Level, message.Detail, message.ObservedAt, 0)
+	}
+	if strings.TrimSpace(message.RecoveryMarker) == "" {
+		message.RecoveryMarker = DefaultRecoveryMarker
+	}
+	return message
 }
 
 func sanitizeDetail(detail string) string {
@@ -81,15 +162,29 @@ func sanitizeDetail(detail string) string {
 
 func (message HandoffMessage) valid() bool {
 	definition, ok := definitionForSource(message.Source)
-	if !ok || definition.target != message.Target || message.Detail == "" || strings.ContainsAny(message.Detail, "\r\n") {
+	if !ok || definition.target != message.Target || !targetKeyPattern.MatchString(message.Target) || !validUUIDv5(message.DeliveryID) {
+		return false
+	}
+	if message.Detail == "" || strings.ContainsAny(message.Detail, "\r\n") {
 		return false
 	}
 	switch message.Level {
-	case SeverityWARN, SeverityCRITICAL, LevelRESOLVED:
+	case SeverityWARN, SeverityCRITICAL:
+		if strings.TrimSpace(message.RecoveryMarker) != "" && validateRecoveryMarker(message.RecoveryMarker) != nil {
+			return false
+		}
+	case LevelRESOLVED:
+		if validateRecoveryMarker(message.RecoveryMarker) != nil {
+			return false
+		}
 	default:
 		return false
 	}
 	return utf8.RuneCountInString(message.Line()) <= HandoffGatewayMessageMaxRunes
+}
+
+func (message HandoffMessage) stableIncidentKey() string {
+	return message.Target
 }
 
 func (message HandoffMessage) linePrefix() string {
@@ -99,7 +194,11 @@ func (message HandoffMessage) linePrefix() string {
 	case SeverityWARN:
 		return "🟠 WARN"
 	case LevelRESOLVED:
-		return "🟢 RESOLVED"
+		marker := strings.TrimSpace(message.RecoveryMarker)
+		if marker == "" {
+			marker = DefaultRecoveryMarker
+		}
+		return marker
 	default:
 		return ""
 	}
@@ -111,22 +210,24 @@ func (message HandoffMessage) Line() string {
 }
 
 func (message HandoffMessage) gatewaySummary() string {
-	return message.Target + " " + message.Detail
+	return message.stableIncidentKey() + " " + message.Detail
 }
 
 type gatewayPayload struct {
-	Tag     string `json:"tag"`
-	Level   string `json:"level"`
-	Source  string `json:"source"`
-	Summary string `json:"summary"`
+	Tag        string `json:"tag"`
+	Level      string `json:"level"`
+	Source     string `json:"source"`
+	Summary    string `json:"summary"`
+	DeliveryID string `json:"delivery_id"`
 }
 
 func (message HandoffMessage) gatewayPayload() gatewayPayload {
 	return gatewayPayload{
-		Tag:     HandoffGatewayTag,
-		Level:   message.Level,
-		Source:  message.Source,
-		Summary: message.gatewaySummary(),
+		Tag:        HandoffGatewayTag,
+		Level:      message.Level,
+		Source:     message.Source,
+		Summary:    message.gatewaySummary(),
+		DeliveryID: message.DeliveryID,
 	}
 }
 
@@ -164,6 +265,7 @@ func NewNotifyGatewaySender(rawURL, token string, timeout time.Duration) (*Notif
 }
 
 func (sender *NotifyGatewaySender) Send(ctx context.Context, message HandoffMessage) error {
+	message = message.withDeliveryDefaults()
 	if sender == nil || !message.valid() {
 		return errHandoffUnavailable
 	}
@@ -208,10 +310,12 @@ type handoffOutboxRecord struct {
 	Source        string    `json:"source"`
 	Target        string    `json:"target"`
 	Level         string    `json:"level"`
+	DeliveryID    string    `json:"delivery_id"`
 	ObservedAt    time.Time `json:"observed_at"`
 }
 
 func (sender *FileHandoffSender) Send(_ context.Context, message HandoffMessage) error {
+	message = message.withDeliveryDefaults()
 	if sender == nil || !message.valid() {
 		return errHandoffUnavailable
 	}
@@ -224,6 +328,7 @@ func (sender *FileHandoffSender) Send(_ context.Context, message HandoffMessage)
 		Source:        message.Source,
 		Target:        message.Target,
 		Level:         message.Level,
+		DeliveryID:    message.DeliveryID,
 		ObservedAt:    message.ObservedAt,
 	})
 	if err != nil || len(record) > 16<<10 {

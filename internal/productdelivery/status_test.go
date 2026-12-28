@@ -1,0 +1,283 @@
+package productdelivery
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/StatPan/datapan-health/schemas"
+)
+
+func readStatusFile(t *testing.T, path string) (Status, map[string]any, []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status Status
+	if err := json.Unmarshal(raw, &status); err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	return status, document, raw
+}
+
+func TestStatusFileContractAndFreshnessTransitions(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 1440
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 360
+	now := fixtureBaseTime()
+	engine := fixture.engine()
+	if _, err := engine.RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(fixture.statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0600 {
+		t.Fatalf("status file must be a regular 0600 non-symlink: mode=%v", info.Mode())
+	}
+	if info.Size() <= 0 || info.Size() > MaxStatusFileBytes {
+		t.Fatalf("status file size out of contract: %d", info.Size())
+	}
+	status, document, raw := readStatusFile(t, fixture.statusPath)
+	if err := schemas.ValidateProductDeliveryStatusV1(raw); err != nil {
+		t.Fatalf("status failed schema validation: %v", err)
+	}
+	if status.SchemaVersion != StatusSchemaVersion {
+		t.Fatalf("unexpected status schema version: %q", status.SchemaVersion)
+	}
+	for _, required := range []string{"schema_version", "last_pass_at", "last_success_at", "last_error_at", "last_error", "consecutive_errors", "process_heartbeat_at", "checks"} {
+		if _, ok := document[required]; !ok {
+			t.Fatalf("required status field %q missing from %s", required, raw)
+		}
+	}
+	if document["last_success_at"] == nil || document["last_error_at"] != nil {
+		t.Fatalf("fresh successful status null contract mismatch: %s", raw)
+	}
+	if !status.LastPassAt.Equal(now) || !status.ProcessHeartbeatAt.Equal(now) || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(now) {
+		t.Fatalf("unexpected initial timestamps: %+v", status)
+	}
+	if status.LastErrorAt != nil || status.LastError != "" || status.ConsecutiveErrors != 0 {
+		t.Fatalf("fresh successful status must have no error: %+v", status)
+	}
+	if strings.Contains(string(raw), "http://") || strings.Contains(string(raw), "127.0.0.1") || strings.Contains(string(raw), fixture.config.Web.PublicCatalogURL) {
+		t.Fatalf("status leaked URL or secret material: %s", raw)
+	}
+	for _, want := range []string{
+		`"last_pass_at":"2026-12-28T08:00:00Z"`,
+		`"last_success_at":"2026-12-28T08:00:00Z"`,
+		`"last_error_at":null`,
+		`"process_heartbeat_at":"2026-12-28T08:00:00Z"`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("status must encode UTC RFC3339 timestamps (%s): %s", want, raw)
+		}
+	}
+	for name, wantInterval := range map[string]int{"web": 1440, "cli": 10080, "registry_ack": 360} {
+		check, ok := status.Checks[name]
+		if !ok || check.IntervalMinutes != wantInterval || check.LastPassAt == nil || !check.LastPassAt.Equal(now) || check.LastSuccessAt == nil || !check.LastSuccessAt.Equal(now) {
+			t.Fatalf("check %s status mismatch: %+v", name, check)
+		}
+		if check.LastErrorAt != nil || check.LastError != "" || check.ConsecutiveErrors != 0 {
+			t.Fatalf("fresh check %s must have no error: %+v", name, check)
+		}
+	}
+	// A not-due tick updates process heartbeat and pass time but preserves the
+	// last actual check execution/success times.
+	idleAt := now.Add(time.Hour)
+	report, err := fixture.engine().RunOnce(context.Background(), idleAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range report.Checks {
+		if check.State != StateNotDue {
+			t.Fatalf("expected all checks not_due at +1h: %+v", report.Checks)
+		}
+	}
+	status, _, _ = readStatusFile(t, fixture.statusPath)
+	if !status.LastPassAt.Equal(idleAt) || !status.ProcessHeartbeatAt.Equal(idleAt) || !status.LastSuccessAt.Equal(now) || status.LastErrorAt != nil || status.ConsecutiveErrors != 0 {
+		t.Fatalf("not-due tick changed freshness fields incorrectly: %+v", status)
+	}
+	for name, check := range status.Checks {
+		if check.LastPassAt == nil || !check.LastPassAt.Equal(now) || check.LastSuccessAt == nil || !check.LastSuccessAt.Equal(now) {
+			t.Fatalf("not-due tick must preserve check %s freshness: %+v", name, check)
+		}
+	}
+}
+
+func TestStatusDistinguishesObservationAndSendFailures(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("status503")
+	fixture.setCLI("match")
+	fixture.setACK("confirmed")
+	fixture.setPublishedAt(fixtureBaseTime().Add(-time.Hour).Format(time.RFC3339))
+	now := fixtureBaseTime()
+	report, err := fixture.engine().RunOnce(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findCheck(report, SourceWeb); got.State != StateObservationFailed {
+		t.Fatalf("expected web observation failure: %+v", got)
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	if status.LastErrorAt == nil || !status.LastErrorAt.Equal(now) || status.LastError != "check_observation_failed" || status.ConsecutiveErrors != 1 || status.LastSuccessAt != nil {
+		t.Fatalf("observation failure global status mismatch: %+v", status)
+	}
+	web := status.Checks["web"]
+	if web.LastPassAt == nil || !web.LastPassAt.Equal(now) || web.LastSuccessAt != nil || web.LastErrorAt == nil || !web.LastErrorAt.Equal(now) || web.LastError != "web_public_catalog_lookup_failed" || web.ConsecutiveErrors != 1 {
+		t.Fatalf("observation failure check status mismatch: %+v", web)
+	}
+	if cli := status.Checks["cli"]; cli.LastSuccessAt == nil || !cli.LastSuccessAt.Equal(now) || cli.ConsecutiveErrors != 0 {
+		t.Fatalf("healthy check status mismatch: %+v", cli)
+	}
+
+	fixture.setWeb("match")
+	if _, err := fixture.engine().RunOnce(context.Background(), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ = readStatusFile(t, fixture.statusPath)
+	if status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(now.Add(time.Minute)) || status.ConsecutiveErrors != 0 || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now) || status.LastError != "check_observation_failed" {
+		t.Fatalf("success after observation failure status mismatch: %+v", status)
+	}
+	if web := status.Checks["web"]; web.LastSuccessAt == nil || !web.LastSuccessAt.Equal(now.Add(time.Minute)) || web.ConsecutiveErrors != 0 || web.LastError != "" || web.LastErrorAt == nil || !web.LastErrorAt.Equal(now) {
+		t.Fatalf("recovered web check status mismatch: %+v", web)
+	}
+
+	sendFixture := newProductFixture(t)
+	sendFixture.setWeb("lag")
+	sendFixture.setAllOtherMatchForWeb()
+	sendNow := fixtureBaseTime()
+	sendFixture.sender.FailNext(1)
+	report, err = sendFixture.engine().RunOnce(context.Background(), sendNow)
+	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed {
+		t.Fatalf("expected send failure: report=%+v err=%v", report, err)
+	}
+	sendStatus, _, _ := readStatusFile(t, sendFixture.statusPath)
+	if sendStatus.LastErrorAt == nil || !sendStatus.LastErrorAt.Equal(sendNow) || sendStatus.LastError != "handoff_send_failed" || sendStatus.ConsecutiveErrors != 1 || sendStatus.LastSuccessAt != nil {
+		t.Fatalf("send failure global status mismatch: %+v", sendStatus)
+	}
+	if web := sendStatus.Checks["web"]; web.LastSuccessAt == nil || !web.LastSuccessAt.Equal(sendNow) || web.LastError != "" || web.ConsecutiveErrors != 0 {
+		t.Fatalf("send failure must not be recorded as check observation failure: %+v", web)
+	}
+
+	if _, err := sendFixture.engine().RunOnce(context.Background(), sendNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	sendStatus, _, _ = readStatusFile(t, sendFixture.statusPath)
+	if sendStatus.LastSuccessAt == nil || !sendStatus.LastSuccessAt.Equal(sendNow.Add(time.Minute)) || sendStatus.ConsecutiveErrors != 0 || sendStatus.LastErrorAt == nil || !sendStatus.LastErrorAt.Equal(sendNow) || sendStatus.LastError != "handoff_send_failed" {
+		t.Fatalf("send retry success status mismatch: %+v", sendStatus)
+	}
+}
+
+func TestStatusRejectsSymlinkOversizeAndMissingPass(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	now := fixtureBaseTime()
+
+	realStatus := filepath.Join(t.TempDir(), "real-status.json")
+	original := []byte(`{"keep":"unchanged"}`)
+	if err := os.WriteFile(realStatus, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(t.TempDir(), "status.json")
+	if err := os.Symlink(realStatus, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	linkEngine, err := NewEngine(fixture.config, fixture.statePath, linkPath, fixture.sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkEngine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("symlink status path must be rejected")
+	}
+	raw, err := os.ReadFile(realStatus)
+	if err != nil || string(raw) != string(original) {
+		t.Fatalf("symlink target was modified: %q err=%v", raw, err)
+	}
+
+	if _, err := NewEngine(fixture.config, fixture.statePath, fixture.statePath, fixture.sender); err == nil {
+		t.Fatal("state and status paths must not be identical")
+	}
+
+	oversizePath := filepath.Join(t.TempDir(), "status.json")
+	if err := os.WriteFile(oversizePath, []byte(strings.Repeat("x", MaxStatusFileBytes+1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oversizeEngine, err := NewEngine(fixture.config, fixture.statePath, oversizePath, fixture.sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oversizeEngine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("oversize status file must be rejected")
+	}
+
+	missingPassPath := filepath.Join(t.TempDir(), "status.json")
+	missing := map[string]any{
+		"schema_version":       StatusSchemaVersion,
+		"last_success_at":      nil,
+		"last_error_at":        nil,
+		"last_error":           "",
+		"consecutive_errors":   0,
+		"process_heartbeat_at": now.Format(time.RFC3339),
+		"checks": map[string]any{
+			"web":          map[string]any{"last_pass_at": nil, "last_success_at": nil, "last_error_at": nil, "last_error": "", "consecutive_errors": 0, "interval_minutes": 1},
+			"cli":          map[string]any{"last_pass_at": nil, "last_success_at": nil, "last_error_at": nil, "last_error": "", "consecutive_errors": 0, "interval_minutes": 1},
+			"registry_ack": map[string]any{"last_pass_at": nil, "last_success_at": nil, "last_error_at": nil, "last_error": "", "consecutive_errors": 0, "interval_minutes": 1},
+		},
+	}
+	encoded, err := json.Marshal(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(missingPassPath, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	missingEngine, err := NewEngine(fixture.config, fixture.statePath, missingPassPath, fixture.sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := missingEngine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("status without required last_pass_at must be rejected")
+	}
+
+	// Direct validation rejects non-UTC timestamps and secret-like errors.
+	baseline := thenStatus(fixture.config, now)
+	if err := saveStatus(fixture.statusPath, baseline); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	secretError := status
+	secretError.LastError = "handoff_send_failed_bearer_token_http://example"
+	if saveStatus(fixture.statusPath, secretError) == nil {
+		t.Fatal("secret-like status error classification must be rejected")
+	}
+	nonUTC := now.In(time.FixedZone("offset", 3600))
+	badTime := thenStatus(fixture.config, now)
+	badTime.LastPassAt = nonUTC
+	if saveStatus(fixture.statusPath, badTime) == nil {
+		t.Fatal("non-UTC timestamp must be rejected")
+	}
+}
+
+func thenStatus(config Config, now time.Time) Status {
+	status := newStatus(config)
+	status.LastPassAt = now
+	status.ProcessHeartbeatAt = now
+	for name, check := range status.Checks {
+		check.LastPassAt = utcTimePointer(now)
+		status.Checks[name] = check
+	}
+	return status
+}

@@ -76,10 +76,14 @@ Observation-only receipts can report only an indeterminate 2xx with
 availability or credential diagnosis, and synthetic schema fixtures do not
 prove live provider behavior.
 
-`datapan.health-product-delivery-config.v1.schema.json` and
-`datapan.health-product-delivery-report.v1.schema.json` are Health-owned
+`datapan.health-product-delivery-config.v1.schema.json`,
+`datapan.health-product-delivery-report.v1.schema.json`, and
+`datapan.health-product-delivery-status.v1.schema.json` are Health-owned
 contracts for the separate product-delivery mismatch monitor (`cmd/health-product-delivery`,
 `internal/productdelivery`). They are not provider-observation, public-status,
 or deployment schemas. The configuration schema rejects credential-bearing and
-non-HTTP(S) URLs; the report schema carries only fixed source/target keys,
-states, reasons, alert status, and handoff event kinds.
+non-HTTP(S) URLs and permits independent per-check intervals with legacy
+top-level fallback; the report schema carries only fixed source/target keys,
+states, reasons, alert status, and handoff event kinds; the status schema
+carries only liveness/freshness timestamps, fixed error classifications,
+consecutive error counts, heartbeat, and per-check intervals.

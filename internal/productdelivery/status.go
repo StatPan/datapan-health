@@ -1,0 +1,243 @@
+package productdelivery
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var errProductDeliveryStatus = errors.New("product delivery status unavailable")
+
+const (
+	statusCheckWeb      = "web"
+	statusCheckCLI      = "cli"
+	statusCheckRegistry = "registry_ack"
+)
+
+type CheckStatus struct {
+	LastPassAt        *time.Time `json:"last_pass_at"`
+	LastSuccessAt     *time.Time `json:"last_success_at"`
+	LastErrorAt       *time.Time `json:"last_error_at"`
+	LastError         string     `json:"last_error"`
+	ConsecutiveErrors int        `json:"consecutive_errors"`
+	IntervalMinutes   int        `json:"interval_minutes"`
+}
+
+// Status is the separate, non-SQLite JSON liveness/freshness file consumed by
+// external monitors. It is intentionally independent of the alert state file.
+type Status struct {
+	SchemaVersion      string                 `json:"schema_version"`
+	LastPassAt         time.Time              `json:"last_pass_at"`
+	LastSuccessAt      *time.Time             `json:"last_success_at"`
+	LastErrorAt        *time.Time             `json:"last_error_at"`
+	LastError          string                 `json:"last_error"`
+	ConsecutiveErrors  int                    `json:"consecutive_errors"`
+	ProcessHeartbeatAt time.Time              `json:"process_heartbeat_at"`
+	Checks             map[string]CheckStatus `json:"checks"`
+}
+
+func newStatus(config Config) Status {
+	status := Status{
+		SchemaVersion: StatusSchemaVersion,
+		Checks:        make(map[string]CheckStatus),
+	}
+	for _, name := range []string{statusCheckWeb, statusCheckCLI, statusCheckRegistry} {
+		status.Checks[name] = CheckStatus{IntervalMinutes: statusIntervalMinutes(config, name)}
+	}
+	return status
+}
+
+func statusIntervalMinutes(config Config, name string) int {
+	source, ok := checkSourceForName(name)
+	if !ok {
+		return 0
+	}
+	minutes := int(config.intervalForSource(source) / time.Minute)
+	if minutes < 1 {
+		return 1
+	}
+	return minutes
+}
+
+func (status *Status) refreshIntervals(config Config) {
+	if status.Checks == nil {
+		status.Checks = make(map[string]CheckStatus)
+	}
+	for _, name := range []string{statusCheckWeb, statusCheckCLI, statusCheckRegistry} {
+		check := status.Checks[name]
+		check.IntervalMinutes = statusIntervalMinutes(config, name)
+		status.Checks[name] = check
+	}
+}
+
+func (status *Status) recordCheck(name string, result Result, now time.Time, config Config) {
+	if status.Checks == nil {
+		status.Checks = make(map[string]CheckStatus)
+	}
+	check := status.Checks[name]
+	check.IntervalMinutes = statusIntervalMinutes(config, name)
+	check.LastPassAt = utcTimePointer(now)
+	if result.State == StateObservationFailed {
+		check.LastErrorAt = utcTimePointer(now)
+		check.LastError = result.Reason
+		check.ConsecutiveErrors++
+	} else {
+		check.LastSuccessAt = utcTimePointer(now)
+		check.LastError = ""
+		check.ConsecutiveErrors = 0
+	}
+	status.Checks[name] = check
+}
+
+func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, acted bool) {
+	errorClasses = uniqueStrings(errorClasses)
+	if len(errorClasses) > 0 {
+		status.LastErrorAt = utcTimePointer(now)
+		status.LastError = strings.Join(errorClasses, ",")
+		if len(status.LastError) > 128 {
+			status.LastError = status.LastError[:128]
+		}
+		status.ConsecutiveErrors++
+		return
+	}
+	if acted {
+		status.LastSuccessAt = utcTimePointer(now)
+		status.ConsecutiveErrors = 0
+	}
+}
+
+func loadStatus(path string, config Config) (Status, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return newStatus(config), nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return Status{}, errProductDeliveryStatus
+	}
+	directoryInfo, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !directoryInfo.IsDir() || directoryInfo.Mode()&os.ModeSymlink != 0 {
+		return Status{}, errProductDeliveryStatus
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return Status{}, errProductDeliveryStatus
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxStatusFileBytes+1))
+	if err != nil || len(data) == 0 || len(data) > MaxStatusFileBytes {
+		return Status{}, errProductDeliveryStatus
+	}
+	var status Status
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&status) != nil || decoder.Decode(new(any)) != io.EOF {
+		return Status{}, errProductDeliveryStatus
+	}
+	if err := validateStatus(status); err != nil {
+		return Status{}, errProductDeliveryStatus
+	}
+	return status, nil
+}
+
+func saveStatus(path string, status Status) error {
+	if err := validateStatus(status); err != nil {
+		return errProductDeliveryStatus
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil || len(encoded) > MaxStatusFileBytes {
+		return errProductDeliveryStatus
+	}
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return errProductDeliveryStatus
+	}
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errProductDeliveryStatus
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return errProductDeliveryStatus
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return errProductDeliveryStatus
+	}
+	temp, err := os.CreateTemp(directory, ".product-delivery-status-")
+	if err != nil {
+		return errProductDeliveryStatus
+	}
+	tempName := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}
+	if err := temp.Chmod(0600); err != nil {
+		cleanup()
+		return errProductDeliveryStatus
+	}
+	if _, err := temp.Write(encoded); err != nil {
+		cleanup()
+		return errProductDeliveryStatus
+	}
+	if err := temp.Sync(); err != nil {
+		cleanup()
+		return errProductDeliveryStatus
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempName)
+		return errProductDeliveryStatus
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		_ = os.Remove(tempName)
+		return errProductDeliveryStatus
+	}
+	return nil
+}
+
+func validateStatus(status Status) error {
+	if status.SchemaVersion != StatusSchemaVersion || !isUTCTimestamp(status.LastPassAt) || !isUTCTimestamp(status.ProcessHeartbeatAt) || status.ConsecutiveErrors < 0 || !validateStatusError(status.LastError) {
+		return errProductDeliveryStatus
+	}
+	if status.LastSuccessAt != nil && !isUTCTimestamp(*status.LastSuccessAt) {
+		return errProductDeliveryStatus
+	}
+	if status.LastErrorAt != nil && !isUTCTimestamp(*status.LastErrorAt) {
+		return errProductDeliveryStatus
+	}
+	if len(status.Checks) != 3 {
+		return errProductDeliveryStatus
+	}
+	for _, name := range []string{statusCheckWeb, statusCheckCLI, statusCheckRegistry} {
+		check, ok := status.Checks[name]
+		if !ok || check.IntervalMinutes < 1 || check.IntervalMinutes > MaxIntervalMinutes || check.ConsecutiveErrors < 0 || !validateStatusError(check.LastError) {
+			return errProductDeliveryStatus
+		}
+		if check.LastPassAt != nil && !isUTCTimestamp(*check.LastPassAt) {
+			return errProductDeliveryStatus
+		}
+		if check.LastSuccessAt != nil && !isUTCTimestamp(*check.LastSuccessAt) {
+			return errProductDeliveryStatus
+		}
+		if check.LastErrorAt != nil && !isUTCTimestamp(*check.LastErrorAt) {
+			return errProductDeliveryStatus
+		}
+	}
+	return nil
+}
+
+func isUTCTimestamp(value time.Time) bool {
+	if value.IsZero() {
+		return false
+	}
+	_, offset := value.Zone()
+	return offset == 0
+}
+
+func utcTimePointer(value time.Time) *time.Time {
+	utc := value.UTC()
+	return &utc
+}

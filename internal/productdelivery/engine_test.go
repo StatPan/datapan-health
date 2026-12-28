@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/StatPan/datapan-health/schemas"
 )
 
 type recordingSender struct {
@@ -59,6 +61,7 @@ type productFixture struct {
 	publication    publicationDocument
 	config         Config
 	statePath      string
+	statusPath     string
 	sender         *recordingSender
 }
 
@@ -76,8 +79,9 @@ func newProductFixture(t *testing.T) *productFixture {
 			SourceSHA:     strings.Repeat("a", 40),
 			PublishedAt:   "2026-12-28T07:00:00Z",
 		},
-		statePath: filepath.Join(root, "state", "product-delivery-state.json"),
-		sender:    &recordingSender{},
+		statePath:  filepath.Join(root, "state", "product-delivery-state.json"),
+		statusPath: filepath.Join(root, "status", "product-delivery-status.json"),
+		sender:     &recordingSender{},
 	}
 
 	approvedServer := httptestServer(t, func(writer http.ResponseWriter) {
@@ -251,7 +255,7 @@ func (fixture *productFixture) setPublishedAt(value string) {
 
 func (fixture *productFixture) engine() *Engine {
 	fixture.t.Helper()
-	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.sender)
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, fixture.sender)
 	if err != nil {
 		fixture.t.Fatal(err)
 	}
@@ -294,7 +298,7 @@ func TestEngineNormalMatchAndThreeMismatchCounterexamples(t *testing.T) {
 	fixture.setCLI("old")
 	fixture.setACK("missing")
 	fixture.setPublishedAt(now.Add(-7 * time.Hour).Format(time.RFC3339))
-	report, err = fixture.engine().RunOnce(context.Background(), now)
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +381,7 @@ func TestEngineNaturalRecoveryAndRecurrence(t *testing.T) {
 	for index := 0; index < 3; index++ {
 		alert := responderLinePattern.FindStringSubmatch(alertLines[index])
 		resolved := responderLinePattern.FindStringSubmatch(lines[index+3])
-		if resolved == nil || resolved[1] != "🟢 RESOLVED" || resolved[2] != alert[2] || resolved[3] != alert[3] {
+		if resolved == nil || resolved[1] != "✅ RESOLVED" || resolved[2] != alert[2] || resolved[3] != alert[3] {
 			t.Fatalf("resolved line must match open alert source/target: alert=%q resolved=%q", alertLines[index], lines[index+3])
 		}
 	}
@@ -474,7 +478,7 @@ func TestEngineObservationFailureNeverResolvesOrLooksNormal(t *testing.T) {
 
 	fixture.setWeb("match")
 	report, err = fixture.engine().RunOnce(context.Background(), now.Add(5*time.Minute))
-	if err != nil || report.Checks[0].State != StateOK || !strings.HasPrefix(fixture.sender.Lines()[beforeFailure], "🟢 RESOLVED [datapan-web-freshness] [web-catalog] ") {
+	if err != nil || report.Checks[0].State != StateOK || !strings.HasPrefix(fixture.sender.Lines()[beforeFailure], "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") {
 		t.Fatalf("recovery must only occur after matching readback: report=%+v err=%v lines=%q", report, err, fixture.sender.Lines())
 	}
 
@@ -566,7 +570,7 @@ func TestEngineDedupSeverityEscalationAndRestart(t *testing.T) {
 	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved || len(fixture.sender.Lines()) != lineCount+1 {
 		t.Fatalf("expected one RESOLVED after restart: report=%+v err=%v", report, err)
 	}
-	if last := fixture.sender.Lines()[lineCount]; !strings.HasPrefix(last, "🟢 RESOLVED [datapan-registry-publication-ack] [registry-ack] ") {
+	if last := fixture.sender.Lines()[lineCount]; !strings.HasPrefix(last, "✅ RESOLVED [datapan-registry-publication-ack] [registry-ack] ") {
 		t.Fatalf("unexpected registry resolved line: %q", last)
 	}
 	report, err = fixture.engine().RunOnce(context.Background(), start.Add(8*time.Hour))
@@ -674,6 +678,7 @@ func TestEnginePeriodicInvocationPath(t *testing.T) {
 				events = append(events, event.Kind)
 				if event.Kind == EventAlert {
 					fixture.setWeb("match")
+					now = now.Add(time.Minute)
 				}
 				if event.Kind == EventResolved {
 					cancel()
@@ -707,6 +712,334 @@ func findCheck(report Report, source string) ReportCheck {
 	return ReportCheck{}
 }
 
+type attemptSender struct {
+	mu         sync.Mutex
+	attempts   []HandoffMessage
+	failBefore int
+	err        error
+}
+
+func (sender *attemptSender) Send(_ context.Context, message HandoffMessage) error {
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	sender.attempts = append(sender.attempts, message)
+	if len(sender.attempts) <= sender.failBefore {
+		if sender.err != nil {
+			return sender.err
+		}
+		return errHandoffUnavailable
+	}
+	return nil
+}
+
+func (sender *attemptSender) Attempts() []HandoffMessage {
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	return append([]HandoffMessage(nil), sender.attempts...)
+}
+
+func TestEnginePerCheckSchedulesPersistNextRunAndForce(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 1440
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 360
+	now := fixtureBaseTime()
+
+	engine := fixture.engine()
+	report, err := engine.RunOnce(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range report.Checks {
+		if check.State != StateOK {
+			t.Fatalf("first pass must execute every check immediately: %+v", report.Checks)
+		}
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]time.Time{
+		"web":          now.Add(1440 * time.Minute),
+		"cli":          now.Add(10080 * time.Minute),
+		"registry_ack": now.Add(360 * time.Minute),
+	} {
+		if !state.Checks[name].NextRunAt.Equal(want) {
+			t.Fatalf("next_run_at for %s = %v, want %v", name, state.Checks[name].NextRunAt, want)
+		}
+	}
+	status, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Checks["web"].IntervalMinutes != 1440 || status.Checks["cli"].IntervalMinutes != 10080 || status.Checks["registry_ack"].IntervalMinutes != 360 {
+		t.Fatalf("status intervals mismatch: %+v", status.Checks)
+	}
+
+	// A new engine instance reloads schedule state: only Registry ACK is due at +6h.
+	atSixHours := now.Add(6 * time.Hour)
+	report, err = fixture.engine().RunOnce(context.Background(), atSixHours)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findCheck(report, SourceWeb); got.State != StateNotDue || got.Reason != "check_not_due" {
+		t.Fatalf("web must not run before daily due time: %+v", got)
+	}
+	if got := findCheck(report, SourceCLI); got.State != StateNotDue || got.Reason != "check_not_due" {
+		t.Fatalf("cli must not run before weekly due time: %+v", got)
+	}
+	encodedNotDue, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemas.ValidateProductDeliveryReportV1(encodedNotDue); err != nil {
+		t.Fatalf("not_due report failed schema validation: %v", err)
+	}
+	if got := findCheck(report, SourceRegistry); got.State != StateOK {
+		t.Fatalf("registry_ack must run at +6h: %+v", got)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(now.Add(1440*time.Minute)) || !state.Checks["cli"].NextRunAt.Equal(now.Add(10080*time.Minute)) || !state.Checks["registry_ack"].NextRunAt.Equal(atSixHours.Add(360*time.Minute)) {
+		t.Fatalf("schedule state after +6h pass mismatch: %+v", state.Checks)
+	}
+
+	// At +24h web is due; cli remains not due.
+	atDay := now.Add(24 * time.Hour)
+	report, err = fixture.engine().RunOnce(context.Background(), atDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findCheck(report, SourceWeb); got.State != StateOK {
+		t.Fatalf("web must run at daily boundary: %+v", got)
+	}
+	if got := findCheck(report, SourceCLI); got.State != StateNotDue {
+		t.Fatalf("cli must stay not due at +24h: %+v", got)
+	}
+	if got := findCheck(report, SourceRegistry); got.State != StateOK {
+		t.Fatalf("registry_ack must catch up when due: %+v", got)
+	}
+
+	// At +7d cli becomes due.
+	atWeek := now.Add(7 * 24 * time.Hour)
+	report, err = fixture.engine().RunOnce(context.Background(), atWeek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findCheck(report, SourceCLI); got.State != StateOK {
+		t.Fatalf("cli must run at weekly boundary: %+v", got)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["cli"].NextRunAt.Equal(atWeek.Add(10080 * time.Minute)) {
+		t.Fatalf("cli next_run_at was not advanced at weekly run: %v", state.Checks["cli"].NextRunAt)
+	}
+
+	// Forced one-shot bypasses next_run_at and advances all schedules from now.
+	forcedAt := atWeek.Add(time.Minute)
+	report, err = fixture.engine().RunForced(context.Background(), forcedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range report.Checks {
+		if check.State != StateOK {
+			t.Fatalf("forced pass must execute all checks: %+v", report.Checks)
+		}
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(forcedAt.Add(1440*time.Minute)) || !state.Checks["cli"].NextRunAt.Equal(forcedAt.Add(10080*time.Minute)) || !state.Checks["registry_ack"].NextRunAt.Equal(forcedAt.Add(360*time.Minute)) {
+		t.Fatalf("forced pass schedule state mismatch: %+v", state.Checks)
+	}
+}
+
+func TestEngineStableKeyDetailChangeDedupReleaseAndImmediateRecurrence(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	now := fixtureBaseTime()
+
+	report, err := fixture.engine().RunOnce(context.Background(), now)
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventAlert {
+		t.Fatalf("expected initial alert: report=%+v err=%v", report, err)
+	}
+	firstAttempts := fixture.sender.messages
+	if len(firstAttempts) != 1 {
+		t.Fatalf("expected one delivered alert, got %+v", firstAttempts)
+	}
+	firstID := firstAttempts[0].DeliveryID
+	firstSummary := firstAttempts[0].gatewaySummary()
+	if !strings.HasPrefix(firstSummary, "[web-catalog] ") || !strings.HasPrefix(firstAttempts[0].Line(), "🟠 WARN [datapan-web-freshness] [web-catalog] ") {
+		t.Fatalf("unexpected initial alert key: %q / %q", firstAttempts[0].Line(), firstSummary)
+	}
+
+	// Trailing detail changes inside the 6h window must still be suppressed
+	// under the same stable incident key.
+	fixture.setWeb("count")
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSuppressed {
+		t.Fatalf("changed detail must remain suppressed inside 6h: report=%+v err=%v", report, err)
+	}
+	if len(fixture.sender.messages) != 1 {
+		t.Fatalf("suppressed changed detail must not send another alert: %+v", fixture.sender.Lines())
+	}
+
+	// After 6h dedup releases for the same incident key with the changed detail.
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(6*time.Hour))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventReminder || len(fixture.sender.messages) != 2 {
+		t.Fatalf("expected 6h dedup release reminder: report=%+v err=%v lines=%q", report, err, fixture.sender.Lines())
+	}
+	reminder := fixture.sender.messages[1]
+	if reminder.DeliveryID == firstID || !strings.HasPrefix(reminder.gatewaySummary(), "[web-catalog] ") || !strings.HasPrefix(reminder.Line(), "🟠 WARN [datapan-web-freshness] [web-catalog] mismatch: web_count_mismatch") {
+		t.Fatalf("unexpected reminder identity/key: %+v line=%q", reminder, reminder.Line())
+	}
+
+	// Confirmed recovery uses the standard wire marker and the same target key.
+	fixture.setWeb("match")
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(6*time.Hour+time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved || len(fixture.sender.messages) != 3 {
+		t.Fatalf("expected recovery: report=%+v err=%v lines=%q", report, err, fixture.sender.Lines())
+	}
+	resolved := fixture.sender.messages[2]
+	if !strings.HasPrefix(resolved.Line(), "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") || !strings.HasPrefix(resolved.gatewaySummary(), "[web-catalog] ") || resolved.DeliveryID == firstID || resolved.DeliveryID == reminder.DeliveryID {
+		t.Fatalf("unexpected recovered message: %+v line=%q", resolved, resolved.Line())
+	}
+	if got := resolved.Level; got != LevelRESOLVED {
+		t.Fatalf("unexpected recovery level: %q", got)
+	}
+
+	// Same-cause recurrence after recovery re-alerts immediately even inside 6h
+	// of the previous alert/reminder transition.
+	fixture.setWeb("lag")
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(6*time.Hour+2*time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventAlert || len(fixture.sender.messages) != 4 {
+		t.Fatalf("recurrence after recovery must re-alert immediately: report=%+v err=%v lines=%q", report, err, fixture.sender.Lines())
+	}
+	recurrence := fixture.sender.messages[3]
+	if recurrence.DeliveryID == firstID || recurrence.DeliveryID == resolved.DeliveryID || !strings.HasPrefix(recurrence.gatewaySummary(), "[web-catalog] ") {
+		t.Fatalf("unexpected recurrence message: %+v", recurrence)
+	}
+}
+
+func TestEngineCustomRecoveryMarker(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Handoff.RecoveryMarker = "🛠 RECOVERED"
+	now := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("match")
+	report, err := fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved {
+		t.Fatalf("expected custom-marker recovery: report=%+v err=%v", report, err)
+	}
+	if last := fixture.sender.Lines()[len(fixture.sender.Lines())-1]; !strings.HasPrefix(last, "🛠 RECOVERED [datapan-web-freshness] [web-catalog] ") {
+		t.Fatalf("custom recovery marker not used on wire line: %q", last)
+	}
+}
+
+func TestEngineRecoveryOnlyAfterSuccessfulWarningSend(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	now := fixtureBaseTime()
+	fixture.sender.FailNext(1)
+	report, err := fixture.engine().RunOnce(context.Background(), now)
+	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed {
+		t.Fatalf("expected failed warning send: report=%+v err=%v", report, err)
+	}
+	// Product recovers before the failed warning is retried: cancel the unsent
+	// alert and send neither warning nor RESOLVED because no prior warning was
+	// successfully delivered for this incident.
+	fixture.setWeb("match")
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Handoff) != 0 || len(fixture.sender.Lines()) != 0 {
+		t.Fatalf("recovery without prior successful warning must emit nothing: report=%+v lines=%q", report, fixture.sender.Lines())
+	}
+	for _, check := range report.Checks {
+		if check.AlertOpen {
+			t.Fatalf("canceled unsent alert must not be open: %+v", check)
+		}
+	}
+
+	// Once a warning send succeeds, a failed recovery is retried with the same
+	// delivery identity and marker until delivered.
+	fixture2 := newProductFixture(t)
+	fixture2.setWeb("lag")
+	fixture2.setAllOtherMatchForWeb()
+	fixture2.sender.FailNext(1)
+	if _, err := fixture2.engine().RunOnce(context.Background(), now); err == nil {
+		t.Fatal("expected first warning attempt to fail")
+	}
+	report, err = fixture2.engine().RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventAlert || !report.Checks[0].AlertOpen {
+		t.Fatalf("warning retry must succeed and open alert: report=%+v err=%v", report, err)
+	}
+	warningID := fixture2.sender.messages[0].DeliveryID
+	fixture2.setWeb("match")
+	fixture2.sender.FailNext(1)
+	report, err = fixture2.engine().RunOnce(context.Background(), now.Add(2*time.Minute))
+	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed || !report.Checks[0].AlertOpen {
+		t.Fatalf("failed recovery must keep prior warning open: report=%+v err=%v", report, err)
+	}
+	report, err = fixture2.engine().RunOnce(context.Background(), now.Add(3*time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved || report.Checks[0].AlertOpen {
+		t.Fatalf("recovery retry must succeed: report=%+v err=%v", report, err)
+	}
+	if _, err := fixture2.engine().RunOnce(context.Background(), now.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	resolvedLine := fixture2.sender.Lines()[len(fixture2.sender.Lines())-1]
+	if !strings.HasPrefix(resolvedLine, "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") || len(fixture2.sender.messages) != 2 || fixture2.sender.messages[1].DeliveryID == warningID {
+		t.Fatalf("unexpected recovery delivery: lines=%q messages=%+v", fixture2.sender.Lines(), fixture2.sender.messages)
+	}
+}
+
+func TestEngineRetryReusesSameDeliveryIDAndBody(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	sender := &attemptSender{failBefore: 1}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("expected first send attempt to fail")
+	}
+	report, err := engine.RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventAlert || !report.Checks[0].AlertOpen {
+		t.Fatalf("expected retry success: report=%+v err=%v", report, err)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 2 {
+		t.Fatalf("expected one failed and one successful attempt, got %d", len(attempts))
+	}
+	first, second := attempts[0], attempts[1]
+	if first.DeliveryID == "" || !validUUIDv5(first.DeliveryID) || first.DeliveryID != second.DeliveryID {
+		t.Fatalf("retry must reuse the same UUID v5 delivery_id: %q vs %q", first.DeliveryID, second.DeliveryID)
+	}
+	if first.Source != second.Source || first.Target != second.Target || first.Level != second.Level || first.Detail != second.Detail || !first.ObservedAt.Equal(second.ObservedAt) || first.RecoveryMarker != second.RecoveryMarker {
+		t.Fatalf("retry must reuse the exact same body: first=%+v second=%+v", first, second)
+	}
+	if first.gatewayPayload() != second.gatewayPayload() {
+		t.Fatalf("retry gateway payload changed: %+v vs %+v", first.gatewayPayload(), second.gatewayPayload())
+	}
+}
+
 func TestEngineRegistryPendingWindowDoesNotResolveOpenAlert(t *testing.T) {
 	fixture := newProductFixture(t)
 	now := fixtureBaseTime()
@@ -723,7 +1056,7 @@ func TestEngineRegistryPendingWindowDoesNotResolveOpenAlert(t *testing.T) {
 	// A newer publication with no ACK yet is inside the 6h window. Its pending
 	// result is not a confirmed match, so the existing alert must not resolve.
 	fixture.setPublishedAt(now.Add(-time.Hour).Format(time.RFC3339))
-	report, err = fixture.engine().RunOnce(context.Background(), now)
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +1069,7 @@ func TestEngineRegistryPendingWindowDoesNotResolveOpenAlert(t *testing.T) {
 	}
 
 	fixture.setACK("confirmed")
-	report, err = fixture.engine().RunOnce(context.Background(), now)
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(2*time.Minute))
 	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved {
 		t.Fatalf("confirmed ACK must close the open alert: report=%+v err=%v", report, err)
 	}

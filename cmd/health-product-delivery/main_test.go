@@ -79,10 +79,24 @@ func writeReadyFixture(t *testing.T) (configPath string) {
 func TestRunOnceProducesRedactedMatchReport(t *testing.T) {
 	configPath := writeReadyFixture(t)
 	statePath := filepath.Join(t.TempDir(), "state.json")
+	statusPath := filepath.Join(t.TempDir(), "status.json")
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-once"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-once"}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d stderr=%q", code, stderr.String())
+	}
+	statusRaw, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatalf("status file was not written: %v", err)
+	}
+	if err := json.Unmarshal(statusRaw, new(map[string]any)); err != nil {
+		t.Fatalf("invalid status JSON: %v", err)
+	}
+	if strings.Contains(string(statusRaw), "http://") || strings.Contains(string(statusRaw), "127.0.0.1") {
+		t.Fatalf("status file leaked a URL: %s", statusRaw)
+	}
+	if info, err := os.Lstat(statusPath); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatalf("status file must be regular 0600: info=%v err=%v", info, err)
 	}
 	var report productdelivery.Report
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
@@ -118,15 +132,56 @@ func (writer *cancelOnFirstWrite) Write(data []byte) (int, error) {
 func TestRunPeriodicExitsCleanlyOnContextCancel(t *testing.T) {
 	configPath := writeReadyFixture(t)
 	statePath := filepath.Join(t.TempDir(), "state.json")
+	statusPath := filepath.Join(t.TempDir(), "status.json")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	writer := &cancelOnFirstWrite{cancel: cancel}
 	var stderr bytes.Buffer
-	code := run(ctx, []string{"-config", configPath, "-state", statePath, "-interval", "5ms"}, writer, &stderr)
+	code := run(ctx, []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-interval", "5ms"}, writer, &stderr)
 	if code != 0 {
 		t.Fatalf("expected clean periodic exit, got %d stderr=%q", code, stderr.String())
 	}
 	if writer.buffer.Len() == 0 || !strings.Contains(writer.buffer.String(), productdelivery.ReportSchemaVersion) {
 		t.Fatalf("periodic path produced no report: %q", writer.buffer.String())
+	}
+}
+
+func TestRunOnceForceBypassesPerCheckSchedule(t *testing.T) {
+	configPath := writeReadyFixture(t)
+	root := t.TempDir()
+	statePath := filepath.Join(root, "state.json")
+	statusPath := filepath.Join(root, "status.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-once"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("first once failed: code=%d stderr=%q", code, stderr.String())
+	}
+	stdout.Reset()
+	if code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-once"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("scheduled not-due once failed: code=%d stderr=%q", code, stderr.String())
+	}
+	var notDue productdelivery.Report
+	if err := json.Unmarshal(stdout.Bytes(), &notDue); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range notDue.Checks {
+		if check.State != productdelivery.StateNotDue {
+			t.Fatalf("second scheduled pass must skip not-due checks: %+v", notDue.Checks)
+		}
+	}
+	stdout.Reset()
+	if code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-once", "-force"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("forced once failed: code=%d stderr=%q", code, stderr.String())
+	}
+	var forced productdelivery.Report
+	if err := json.Unmarshal(stdout.Bytes(), &forced); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range forced.Checks {
+		if check.State != productdelivery.StateOK {
+			t.Fatalf("forced pass must execute all checks: %+v", forced.Checks)
+		}
+	}
+	if code := run(context.Background(), []string{"-config", configPath, "-state", statePath, "-status", statusPath, "-force"}, &bytes.Buffer{}, &bytes.Buffer{}); code != 2 {
+		t.Fatalf("force without once must be rejected, got %d", code)
 	}
 }

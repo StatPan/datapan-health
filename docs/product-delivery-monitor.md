@@ -42,8 +42,27 @@ product data.
      6 hours, and CRITICAL after 24 hours. Wrong `source_sha` or non-confirmed
      status is a mismatch. Lookup errors, timeouts, other HTTP failures, and
      invalid receipts are `observation_failed`.
-   - The command's default loop and `-once` mode both invoke the full check, so
-     periodic timers or the built-in loop share one periodic path.
+   - One-shot scheduled passes and the built-in periodic loop share the same
+     due-selection path driven by persisted `next_run_at` state; `-once -force`
+     executes every check immediately when an explicit forced pass is needed.
+
+## Scheduling
+
+Each check has its own `interval_minutes` in configuration (`web`, `cli`, and
+`registry_ack`, each 1 through 525,600 minutes), for example daily web,
+weekly CLI, and 6-hour Registry ACK. The optional top-level `interval_minutes`
+remains supported as a fallback for older configurations; a per-check value
+takes precedence. The normalized effective interval is also written to the
+status file for each check.
+
+The durable state file records `checks.<name>.next_run_at` for `web`, `cli`,
+and `registry_ack`. A fresh state runs every check on the first pass. Later
+`-once` or periodic passes execute only checks whose `next_run_at` is due,
+reporting skipped checks as `not_due` with reason `check_not_due`, and advance
+each executed check's `next_run_at` from the pass time plus that check's
+interval. Restarting the process preserves the schedule. The built-in loop
+polls on a one-minute default heartbeat (or `-interval`) so the process
+liveness file stays fresh even when no check is due.
 
 ## State and handoff contract
 
@@ -56,7 +75,14 @@ Message format is one line, no newlines, bounded to 2,000 characters:
 
 - `🔴 CRITICAL [source] [target] summary`
 - `🟠 WARN [source] [target] summary`
-- `🟢 RESOLVED [source] [target] summary`
+- `✅ RESOLVED [source] [target] summary`
+
+The required recovery wire marker defaults to `✅ RESOLVED` and may be
+overridden with `handoff.recovery_marker` (printable, single-line, at most 64
+characters). When the gateway receives `level="RESOLVED"`, the structured
+payload keeps the standard `level`, `source`, and `summary` fields, where
+`summary` starts with the fixed target key and renders as the standard
+`✅ RESOLVED [source] summary` wire format.
 
 The source and target keys are fixed:
 
@@ -66,25 +92,73 @@ The source and target keys are fixed:
 | CLI deployed copy | `datapan-cli-fallback` | `[cli-release]` |
 | Registry publication ACK | `datapan-registry-publication-ack` | `[registry-ack]` |
 
+The stable common incident key is the fixed leading bracketed target key in
+`summary` for both occurrence and recovery: `[web-catalog]`,
+`[cli-release]`, or `[registry-ack]`. Only alphanumeric characters and `-`,
+`_`, `.`, `:` are allowed inside the brackets; no spaces are allowed. All
+three sources emit the same target key identically so trailing detail text
+changes do not change the responder's incident identity or block the 6-hour
+dedup release or immediate same-cause re-alert after recovery.
+
 Rules:
 
 - Only `ok` results with an actual confirmed match (`MatchConfirmed`) can
   resolve an open alert. A pending Registry ACK inside the 6-hour window, an
   observation failure, a timeout, or an invalid response never emits
   `RESOLVED`.
+- Recovery is sent only for an incident with a prior successful warning/alert
+  send record. A failed initial warning that recovers before retry is canceled
+  without sending `RESOLVED`; a failed recovery keeps the open alert and
+  retries the same transition.
 - Observation failures remain their own state and hand off a WARN alert; an
   open mismatch alert stays open through observation failures.
 - Duplicate alerts for the same source/target and severity are suppressed for
   6 hours. Crossing from WARN to CRITICAL sends one escalation immediately.
-  After recovery, the alert is closed; a later mismatch opens a new alert.
-- A successful handoff is the acceptance boundary. If sending fails, the
-  previous state is preserved and the same event is retried on the next pass.
-- The `gateway` handoff mode posts the existing structured notify-gateway
-  contract (`tag=alerts`, `level`, `source`, `summary="[target] detail"`). URLs
-  and bearer tokens are read only from named environment variables; they are
-  never stored in the configuration, report, state, or outbox. The `file` mode
-  writes the exact canonical line to a private JSONL outbox for isolated
+  After recovery, the alert is closed; a later mismatch opens a new alert
+  immediately even inside 6 hours of the previous incident.
+- A successful handoff is the acceptance boundary. Before sending, the
+  transition and its deterministic UUID v5 `delivery_id` are persisted as a
+  pending delivery. Send failures preserve the exact pending delivery body and
+  idempotency key, and every later pass retries the same `delivery_id` and
+  body until accepted. The gateway is expected to return 200 for a retry with
+  the same `delivery_id` and identical body and 409 for the same `delivery_id`
+  with a different body.
+- The `gateway` handoff mode posts the structured notify-gateway contract:
+  `tag=alerts`, `level` (`WARN`, `CRITICAL`, or `RESOLVED`), `source`,
+  `summary="[target] detail"`, and `delivery_id` (UUID v5). URLs and bearer
+  tokens are read only from named environment variables; they are never stored
+  in the configuration, report, state, or outbox. The `file` mode writes the
+  exact canonical line and `delivery_id` to a private JSONL outbox for isolated
   validation and local operation without external dispatch.
+
+## Liveness and freshness status file
+
+The monitor writes a separate non-SQLite canonical JSON status file for an
+external liveness/freshness monitor. Its path is `-status` (or
+`PRODUCT_DELIVERY_STATUS`, default `data/product-delivery-status.json`). The
+file is written atomically by temp-file rename, must be a regular non-symlink
+file with mode `0600`, and is bounded to 1 MiB. Its schema is
+`datapan.health-product-delivery-status.v1`:
+
+- `schema_version`
+- `last_pass_at` (required RFC3339 UTC timestamp of the last scheduled pass)
+- `last_success_at` (RFC3339 UTC timestamp or `null`)
+- `last_error_at` (RFC3339 UTC timestamp or `null`)
+- `last_error` (short fixed error classification, never URLs, tokens, or rows)
+- `consecutive_errors` (integer >= 0)
+- `process_heartbeat_at` (RFC3339 UTC timestamp updated on every loop pass)
+- `checks` with fixed keys `web`, `cli`, `registry_ack`, each containing
+  `last_pass_at`, `last_success_at`, `last_error_at`, `last_error`,
+  `consecutive_errors`, and `interval_minutes`
+
+A stopped process leaves `process_heartbeat_at` stale while the file remains
+valid. A running process with a send failure updates `last_error` and
+`consecutive_errors` with `handoff_send_failed` while the checks themselves
+can still show successful observations; an observation failure records
+`check_observation_failed` globally and the fixed reason code under that
+check. A not-due heartbeat tick advances `last_pass_at` and
+`process_heartbeat_at` but preserves each check's last execution/success
+times.
 
 ## Configuration and operation
 
@@ -93,15 +167,29 @@ and rejects credential-bearing or non-HTTP(S) URLs. Relative binary/outbox
 paths resolve against the configuration directory. No configuration or
 deployment resources are added to this repository; runtime owners must supply
 the approved canonical input URLs, deployed binary path, handoff environment
-variables, and periodic invocation/state path. Existing public status,
-scheduler readiness, and Gatus canary contracts are unchanged.
+variables, per-check intervals, and periodic invocation/state/status paths.
+The runtime image contains `/health-product-delivery`; use
+`--entrypoint /health-product-delivery` when invoking it. Existing public
+status, scheduler readiness, and Gatus canary contracts are unchanged.
 
 ```sh
-# Built-in periodic loop (immediate pass, then configured interval)
-go run ./cmd/health-product-delivery -config /secure/product-delivery.json
+# Built-in periodic loop (immediate scheduled pass, then poll/heartbeat ticks)
+go run ./cmd/health-product-delivery \
+  -config /secure/product-delivery.json \
+  -state /secure/product-delivery-state.json \
+  -status /secure/product-delivery-status.json
 
-# For an external scheduler/timer, one bounded pass with redacted JSON report
-go run ./cmd/health-product-delivery -config /secure/product-delivery.json -once
+# For an external scheduler/timer, one scheduled pass with redacted JSON report
+go run ./cmd/health-product-delivery \
+  -config /secure/product-delivery.json \
+  -state /secure/product-delivery-state.json \
+  -status /secure/product-delivery-status.json -once
+
+# Controlled validation: force every check immediately regardless of next_run_at
+go run ./cmd/health-product-delivery \
+  -config /secure/product-delivery.json \
+  -state /secure/product-delivery-state.json \
+  -status /secure/product-delivery-status.json -once -force
 ```
 
 Reports contain only fixed source/target keys, states, reasons, alert status,
@@ -119,11 +207,26 @@ live site, provider, Registry, or gateway is contacted. They cover:
   failure, and 404 missing handling;
 - normal match, natural recovery, observation failure never resolving,
   recurrence after recovery, 6-hour dedup, WARN->CRITICAL escalation, send
-  failure retry, stop/restart state continuity, and periodic invocation.
+  failure retry, stop/restart state continuity, and periodic invocation;
+- independent per-check schedules, persisted `next_run_at`, forced passes, and
+  repeated pass compatibility with `-once` and the periodic loop;
+- stable target-key summaries across detail changes and recovery, 6-hour dedup
+  release, immediate re-alert after recovery, recovery only after a successful
+  warning send, and configurable recovery marker;
+- deterministic UUID v5 `delivery_id`, exact pending-body retry reuse, fake
+  loopback gateway 200 idempotency and 409 conflict rejection;
+- separate status JSON fields, 0600 regular non-symlink file, 1 MiB bound,
+  heartbeat/freshness transitions, and send-failure versus observation-failure
+  classification.
 
 ```sh
 go test ./internal/productdelivery ./cmd/health-product-delivery
 ```
+
+The runtime image includes `/health-product-delivery`. Isolated container
+checks may run one-shot or periodic validation with `--network none` against
+loopback-only fixture servers and a local fake gateway; no live canonical site,
+Registry, CLI download, or external gateway is contacted.
 
 ## Rollback and boundaries
 
