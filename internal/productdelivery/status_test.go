@@ -314,6 +314,70 @@ func TestStatusConcurrentStateLockFailurePreservesNewerHistory(t *testing.T) {
 	}
 }
 
+type replayHeartbeatSender struct {
+	path       string
+	config     Config
+	delay      time.Duration
+	heartbeats []time.Time
+}
+
+func (sender *replayHeartbeatSender) Send(_ context.Context, _ HandoffMessage) error {
+	time.Sleep(sender.delay)
+	status, err := loadStatus(sender.path, sender.config)
+	if err != nil {
+		return err
+	}
+	sender.heartbeats = append(sender.heartbeats, status.ProcessHeartbeatAt)
+	return nil
+}
+
+func TestStatusHeartbeatAdvancesDuringSuccessfulReplay(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	mismatch := CheckWeb(context.Background(), fixture.config.Web, base)
+	fixture.setWeb("match")
+	match := CheckWeb(context.Background(), fixture.config.Web, base)
+	const transitions = 20
+	for index := 0; index < transitions; index++ {
+		result := mismatch
+		if index%2 != 0 {
+			result = match
+		}
+		appendDeferredObservation(&state, alertKey(SourceWeb, TargetWeb), deferredObservationFromResult(result, base.Add(time.Duration(index+1)*time.Minute)))
+	}
+	for name, check := range state.Checks {
+		check.NextRunAt = base.Add(24 * time.Hour)
+		state.Checks[name] = check
+	}
+	if err := saveState(fixture.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	sender := &replayHeartbeatSender{path: fixture.statusPath, config: fixture.config, delay: 20 * time.Millisecond}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.now = func() time.Time { return base.Add(time.Hour) }
+	if _, err := engine.RunOnce(context.Background(), base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.heartbeats) != transitions {
+		t.Fatalf("expected %d successful replay sends, got %d", transitions, len(sender.heartbeats))
+	}
+	if !sender.heartbeats[0].After(base) || !sender.heartbeats[len(sender.heartbeats)-1].After(sender.heartbeats[0]) {
+		t.Fatalf("heartbeat did not advance during successful replay: first=%s last=%s baseline=%s", sender.heartbeats[0], sender.heartbeats[len(sender.heartbeats)-1], base)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

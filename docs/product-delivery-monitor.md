@@ -185,9 +185,11 @@ file with mode `0600`, and is bounded to 1 MiB. Its schema is
   `consecutive_errors`, and `interval_minutes`
 
 A stopped process leaves `process_heartbeat_at` stale while the file remains
-valid. A running process with a send failure updates `last_error` and
-`consecutive_errors` with `handoff_send_failed` while the checks themselves
-can still show successful observations; an observation failure records
+valid. During a long-running pass that retries a pending handoff or replays
+deferred observations, `process_heartbeat_at` is refreshed at handoff
+boundaries (at most every 250 ms, using pass start plus elapsed time) so an
+active process delivering a large replay backlog does not look stopped before
+the pass completes. A running process with a send failure updates `last_error` and
 `check_observation_failed` globally and the fixed reason code under that
 check. A not-due heartbeat tick advances `last_pass_at` and
 `process_heartbeat_at` but preserves each check's last execution/success

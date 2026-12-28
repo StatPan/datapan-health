@@ -82,6 +82,23 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		return Report{}, errEngineUnavailable
 	}
 	now = utcNow(now)
+	passStart := time.Now()
+	const heartbeatRefreshInterval = 250 * time.Millisecond
+	var lastHeartbeatRefresh time.Time
+	touchHeartbeat := func() {
+		realNow := time.Now()
+		if !lastHeartbeatRefresh.IsZero() && realNow.Sub(lastHeartbeatRefresh) < heartbeatRefreshInterval {
+			return
+		}
+		heartbeatAt := now.Add(realNow.Sub(passStart))
+		_ = updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			if status.LastPassAt.IsZero() {
+				status.LastPassAt = now
+			}
+			status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, heartbeatAt)
+		})
+		lastHeartbeatRefresh = realNow
+	}
 	initialStatus, err := loadStatus(engine.statusPath, engine.config)
 	if err != nil {
 		return Report{}, err
@@ -281,10 +298,13 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 					passErrors = append(passErrors, ctxErr)
 					errorClasses = append(errorClasses, "context_canceled")
 				}
-			} else if sendErr := engine.deliverPending(ctx, &state, &report, pending, now); sendErr != nil {
-				pendingBlocked = true
-				passErrors = append(passErrors, sendErr)
-				errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
+			} else {
+				touchHeartbeat()
+				if sendErr := engine.deliverPending(ctx, &state, &report, pending, now); sendErr != nil {
+					pendingBlocked = true
+					passErrors = append(passErrors, sendErr)
+					errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
+				}
 			}
 		}
 		if !pendingBlocked && ctx.Err() == nil {
@@ -302,7 +322,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				acted = true
 				deferred := chain[0]
 				setDeferredChain(&state, key, chain[1:])
-				_, applyErr := engine.applyResult(ctx, &state, &report, deferred.result(), now)
+				_, applyErr := engine.applyResult(ctx, &state, &report, deferred.result(), now, touchHeartbeat)
 				_, stillPending := state.Pending[key]
 				if applyErr != nil {
 					passErrors = append(passErrors, applyErr)
@@ -532,7 +552,7 @@ func applyPendingSuccess(state *State, report *Report, pending PendingDelivery, 
 	}
 }
 
-func (engine *Engine) applyResult(ctx context.Context, state *State, report *Report, result Result, now time.Time) (ReportCheck, error) {
+func (engine *Engine) applyResult(ctx context.Context, state *State, report *Report, result Result, now time.Time, beforeSend func()) (ReportCheck, error) {
 	definition, ok := definitionForSource(result.Source)
 	if !ok || result.Target != definition.target {
 		return ReportCheck{}, errEngineUnavailable
@@ -545,11 +565,17 @@ func (engine *Engine) applyResult(ctx context.Context, state *State, report *Rep
 		return reportCheck, nil
 	}
 
+	sendTransition := func(kind, level, detail, reason string) error {
+		if beforeSend != nil {
+			beforeSend()
+		}
+		return engine.sendTransition(ctx, state, report, kind, definition.source, definition.target, level, detail, reason, now)
+	}
 	var sendErr error
 	switch {
 	case result.State == StateOK && result.MatchConfirmed:
 		if open && !alert.AlertSentAt.IsZero() {
-			sendErr = engine.sendTransition(ctx, state, report, EventResolved, definition.source, definition.target, LevelRESOLVED, resolvedDetail(definition.source), result.Reason, now)
+			sendErr = sendTransition(EventResolved, LevelRESOLVED, resolvedDetail(definition.source), result.Reason)
 		}
 	case result.State == StateOK:
 		// Within-window non-match (for example a new Registry publication whose
@@ -567,16 +593,16 @@ func (engine *Engine) applyResult(ctx context.Context, state *State, report *Rep
 		if open {
 			switch {
 			case severityRank(desiredSeverity) > severityRank(alert.Severity):
-				sendErr = engine.sendTransition(ctx, state, report, EventEscalation, definition.source, definition.target, desiredSeverity, detail, result.Reason, now)
+				sendErr = sendTransition(EventEscalation, desiredSeverity, detail, result.Reason)
 			case now.Sub(alert.LastSentAt) < DedupWindow:
 				if !reportHasTransition(report, definition.source, definition.target) {
 					appendHandoffEvent(report, HandoffEvent{Source: definition.source, Target: definition.target, Kind: EventSuppressed, Severity: alert.Severity})
 				}
 			default:
-				sendErr = engine.sendTransition(ctx, state, report, EventReminder, definition.source, definition.target, alert.Severity, detail, result.Reason, now)
+				sendErr = sendTransition(EventReminder, alert.Severity, detail, result.Reason)
 			}
 		} else {
-			sendErr = engine.sendTransition(ctx, state, report, EventAlert, definition.source, definition.target, desiredSeverity, detail, result.Reason, now)
+			sendErr = sendTransition(EventAlert, desiredSeverity, detail, result.Reason)
 		}
 	default:
 		return reportCheck, errEngineUnavailable
