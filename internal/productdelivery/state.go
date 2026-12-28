@@ -129,24 +129,75 @@ func validateState(state State) error {
 			return errProductDeliveryState
 		}
 	}
-	for key, deferred := range state.Deferred {
-		definition, ok := definitionForSource(deferred.Source)
-		if !ok || deferred.Target != definition.target || alertKey(deferred.Source, deferred.Target) != key || deferred.ObservedAt.IsZero() || deferred.ObservedAt.Location() != time.UTC || strings.TrimSpace(deferred.Reason) == "" || strings.ContainsAny(deferred.Reason, "\r\n") || strings.ContainsAny(deferred.Detail, "\r\n") || utf8.RuneCountInString(deferred.Detail) > maxHandoffDetailRunes {
+	for key, latest := range state.Deferred {
+		if len(latest.Earlier) >= MaxDeferredObservations {
 			return errProductDeliveryState
 		}
-		switch deferred.State {
-		case StateOK, StateMismatch, StateObservationFailed:
-		default:
-			return errProductDeliveryState
-		}
-		if deferred.Severity != "" && !validSeverity(deferred.Severity) {
-			return errProductDeliveryState
-		}
-		if deferred.MatchConfirmed && deferred.State != StateOK {
-			return errProductDeliveryState
+		var previous time.Time
+		for index, deferred := range append(append([]DeferredObservation(nil), latest.Earlier...), latest) {
+			if index < len(latest.Earlier) && len(deferred.Earlier) != 0 {
+				return errProductDeliveryState
+			}
+			if validateDeferredObservation(key, deferred) != nil || (!previous.IsZero() && deferred.ObservedAt.Before(previous)) {
+				return errProductDeliveryState
+			}
+			previous = deferred.ObservedAt
 		}
 	}
 	return nil
+}
+
+func validateDeferredObservation(key string, deferred DeferredObservation) error {
+	definition, ok := definitionForSource(deferred.Source)
+	if !ok || deferred.Target != definition.target || alertKey(deferred.Source, deferred.Target) != key || deferred.ObservedAt.IsZero() || deferred.ObservedAt.Location() != time.UTC || strings.TrimSpace(deferred.Reason) == "" || strings.ContainsAny(deferred.Reason, "\r\n") || strings.ContainsAny(deferred.Detail, "\r\n") || utf8.RuneCountInString(deferred.Detail) > maxHandoffDetailRunes {
+		return errProductDeliveryState
+	}
+	switch deferred.State {
+	case StateOK, StateMismatch, StateObservationFailed:
+	default:
+		return errProductDeliveryState
+	}
+	if deferred.Severity != "" && !validSeverity(deferred.Severity) {
+		return errProductDeliveryState
+	}
+	if deferred.MatchConfirmed && deferred.State != StateOK {
+		return errProductDeliveryState
+	}
+	return nil
+}
+
+func deferredChain(latest DeferredObservation) []DeferredObservation {
+	if latest.State == "" && len(latest.Earlier) == 0 && latest.Source == "" {
+		return nil
+	}
+	chain := make([]DeferredObservation, 0, len(latest.Earlier)+1)
+	for _, earlier := range latest.Earlier {
+		earlier.Earlier = nil
+		chain = append(chain, earlier)
+	}
+	latest.Earlier = nil
+	chain = append(chain, latest)
+	return chain
+}
+
+func setDeferredChain(state *State, key string, chain []DeferredObservation) {
+	if len(chain) == 0 {
+		delete(state.Deferred, key)
+		return
+	}
+	if len(chain) > MaxDeferredObservations {
+		chain = chain[len(chain)-MaxDeferredObservations:]
+	}
+	latest := chain[len(chain)-1]
+	latest.Earlier = nil
+	if len(chain) > 1 {
+		latest.Earlier = make([]DeferredObservation, len(chain)-1)
+		for index, item := range chain[:len(chain)-1] {
+			item.Earlier = nil
+			latest.Earlier[index] = item
+		}
+	}
+	state.Deferred[key] = latest
 }
 
 func saveState(path string, state State) error {

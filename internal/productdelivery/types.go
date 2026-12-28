@@ -61,18 +61,19 @@ const (
 )
 
 const (
-	EventAlert         = "alert"
-	EventEscalation    = "escalation"
-	EventReminder      = "reminder"
-	EventResolved      = "resolved"
-	EventSuppressed    = "suppressed"
-	EventSendFailed    = "send_failed"
-	MaxReportEvents    = 32
-	MaxStateFileBytes  = 1 << 20
-	MaxStatusFileBytes = 1 << 20
-	MaxConfigBytes     = 1 << 20
-	MaxHTTPBodyBytes   = 64 << 20
-	MaxIntervalMinutes = 525600
+	EventAlert              = "alert"
+	EventEscalation         = "escalation"
+	EventReminder           = "reminder"
+	EventResolved           = "resolved"
+	EventSuppressed         = "suppressed"
+	EventSendFailed         = "send_failed"
+	MaxReportEvents         = 32
+	MaxStateFileBytes       = 1 << 20
+	MaxStatusFileBytes      = 1 << 20
+	MaxConfigBytes          = 1 << 20
+	MaxHTTPBodyBytes        = 64 << 20
+	MaxIntervalMinutes      = 525600
+	MaxDeferredObservations = 64
 )
 
 // Config is the runtime configuration. It contains no credentials: gateway
@@ -178,14 +179,15 @@ type PendingDelivery struct {
 }
 
 type DeferredObservation struct {
-	Source         string    `json:"source"`
-	Target         string    `json:"target"`
-	State          string    `json:"state"`
-	Reason         string    `json:"reason"`
-	Severity       string    `json:"severity,omitempty"`
-	Detail         string    `json:"detail,omitempty"`
-	MatchConfirmed bool      `json:"match_confirmed,omitempty"`
-	ObservedAt     time.Time `json:"observed_at"`
+	Source         string                `json:"source"`
+	Target         string                `json:"target"`
+	State          string                `json:"state"`
+	Reason         string                `json:"reason"`
+	Severity       string                `json:"severity,omitempty"`
+	Detail         string                `json:"detail,omitempty"`
+	MatchConfirmed bool                  `json:"match_confirmed,omitempty"`
+	ObservedAt     time.Time             `json:"observed_at"`
+	Earlier        []DeferredObservation `json:"earlier,omitempty"`
 }
 
 func deferredObservationFromResult(result Result, observedAt time.Time) DeferredObservation {

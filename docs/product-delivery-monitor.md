@@ -77,12 +77,15 @@ Message format is one line, no newlines, bounded to 2,000 characters:
 - `🟠 WARN [source] [target] summary`
 - `✅ RESOLVED [source] [target] summary`
 
-The required recovery wire marker defaults to `✅ RESOLVED` and may be
-overridden with `handoff.recovery_marker` (printable, single-line, at most 64
-characters). When the gateway receives `level="RESOLVED"`, the structured
-payload keeps the standard `level`, `source`, and `summary` fields, where
-`summary` starts with the fixed target key and renders as the standard
-`✅ RESOLVED [source] summary` wire format.
+When the gateway receives `level="RESOLVED"`, the structured payload keeps the
+standard `level`, `source`, `summary`, and `delivery_id` fields, where
+`summary` starts with the fixed target key. Platform owns rendering of the
+standard `✅ RESOLVED [source] summary` wire format; no recovery-marker field
+is sent to the gateway. `handoff.recovery_marker` is a local `file`-handoff
+override only (default `✅ RESOLVED`, printable, single-line, at most 64
+characters), affecting the local one-line outbox message; `gateway` mode
+rejects any non-default override so the setting cannot silently appear to
+change gateway rendering.
 
 The source and target keys are fixed:
 
@@ -115,11 +118,12 @@ Rules:
   recurs while that recovery retry is pending, the pending `RESOLVED` is
   delivered first and the current mismatch then opens a new alert. A due
   observation that completes while its pending retry still fails keeps the
-  configured cadence (its next run is advanced and its result is persisted as
-  a deferred observation); once the pending transition is accepted, the
-  deferred observation is applied before any newer result. Send outages
-  therefore never cause checks to run at heartbeat frequency or lose the
-  observed recurrence.
+  configured cadence (its next run is advanced and its result is persisted in
+  an ordered deferred-observation queue, bounded to 64 entries per key); once
+  the pending transition is accepted, deferred observations are replayed in
+  observation order before any newer result, stopping if replay creates a new
+  pending send failure. Send outages therefore never cause checks to run at
+  heartbeat frequency or lose observed recurrence/recovery transitions.
 - Observation failures remain their own state and hand off a WARN alert; an
   open mismatch alert stays open through observation failures.
 - Duplicate alerts for the same source/target and severity are suppressed for

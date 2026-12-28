@@ -116,6 +116,11 @@ func validateConfig(config *Config) error {
 	}
 	switch config.Handoff.Mode {
 	case HandoffModeGateway:
+		// Platform owns standard RESOLVED rendering for gateway messages.
+		// recovery_marker is a local file-handoff override only.
+		if config.Handoff.RecoveryMarker != DefaultRecoveryMarker {
+			return errInvalidConfig
+		}
 		if config.Handoff.GatewayURLEnv == "" {
 			config.Handoff.GatewayURLEnv = DefaultGatewayURLEnv
 		}

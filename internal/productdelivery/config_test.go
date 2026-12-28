@@ -92,6 +92,9 @@ func TestLoadConfigResolvesRelativePathsAndRejectsInvalid(t *testing.T) {
 		{name: "file_mode_without_path", mutate: func(value map[string]any) {
 			value["handoff"] = map[string]any{"mode": HandoffModeFile}
 		}},
+		{name: "gateway_mode_recovery_marker_override", mutate: func(value map[string]any) {
+			value["handoff"] = map[string]any{"mode": HandoffModeGateway, "recovery_marker": "CUSTOM RESOLVED"}
+		}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

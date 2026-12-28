@@ -66,7 +66,7 @@
         "gateway_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,80}$" },
         "gateway_token_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,80}$" },
         "outbox_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "recovery_marker": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\r\\n\\t]+$" }
+        "recovery_marker": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\r\\n\\t]+$", "description": "File-handoff local RESOLVED line override only; gateway mode owns Platform standard rendering and rejects non-default values." }
       },
       "if": { "properties": { "mode": { "const": "file" } }, "required": ["mode"] },
       "then": { "required": ["outbox_path"] }

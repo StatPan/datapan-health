@@ -1244,6 +1244,74 @@ func TestEngineDeferredRecurrenceDuringPendingRecoveryIsNotSwallowed(t *testing.
 	}
 }
 
+func TestEngineDeferredQueueReplaysRecurrenceAndRecoveryDuringExtendedOutage(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 1440
+	sender := &attemptSender{}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	sender.SetFailBefore(10)
+	fixture.setWeb("match")
+	if _, err := engine.RunOnce(context.Background(), now.Add(time.Hour)); err == nil {
+		t.Fatal("expected recovery send failure")
+	}
+	fixture.setWeb("lag")
+	if _, err := engine.RunOnce(context.Background(), now.Add(2*time.Hour)); err == nil {
+		t.Fatal("expected recovery retry failure")
+	}
+	fixture.setWeb("match")
+	if _, err := engine.RunOnce(context.Background(), now.Add(3*time.Hour)); err == nil {
+		t.Fatal("expected recovery retry failure")
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := deferredChain(state.Deferred[alertKey(SourceWeb, TargetWeb)])
+	if len(queue) != 2 || queue[0].State != StateMismatch || queue[1].State != StateOK {
+		t.Fatalf("extended outage must retain ordered deferred observations: %+v", queue)
+	}
+	sender.SetFailBefore(0)
+	restarted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := restarted.RunOnce(context.Background(), now.Add(3*time.Hour+time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Handoff) != 3 || report.Handoff[0].Kind != EventResolved || report.Handoff[1].Kind != EventAlert || report.Handoff[2].Kind != EventResolved {
+		t.Fatalf("deferred queue must replay recovery, recurrence, and recovery: %+v", report.Handoff)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 7 {
+		t.Fatalf("expected warning, failed recovery, two failed retries, recovered, recurring alert, and recovery; got %d", len(attempts))
+	}
+	if attempts[1].DeliveryID != attempts[4].DeliveryID || attempts[1].gatewayPayload() != attempts[4].gatewayPayload() {
+		t.Fatalf("pending recovery retry must keep exact identity/body: %+v vs %+v", attempts[1], attempts[4])
+	}
+	if attempts[5].Level != SeverityWARN || attempts[5].DeliveryID == attempts[4].DeliveryID || attempts[6].Level != LevelRESOLVED || attempts[6].DeliveryID == attempts[5].DeliveryID {
+		t.Fatalf("deferred recurrence/recovery transitions mismatch: %+v", attempts[4:])
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Pending) != 0 || len(state.Deferred) != 0 || len(state.Alerts) != 0 {
+		t.Fatalf("replayed extended outage must converge to closed state: pending=%+v deferred=%+v alerts=%+v", state.Pending, state.Deferred, state.Alerts)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")

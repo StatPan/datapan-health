@@ -213,6 +213,11 @@ func (message HandoffMessage) gatewaySummary() string {
 	return message.stableIncidentKey() + " " + message.Detail
 }
 
+// gatewayPayload is the fixed Platform notify-gateway contract. It deliberately
+// has no recovery-marker field: Platform owns rendering of the standard
+// "✅ RESOLVED [source] summary" wire line from level=RESOLVED. Configuration
+// recovery_marker is a local file-handoff override only and gateway mode
+// rejects non-default values.
 type gatewayPayload struct {
 	Tag        string `json:"tag"`
 	Level      string `json:"level"`

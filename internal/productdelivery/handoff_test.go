@@ -97,7 +97,15 @@ func TestNotifyGatewaySenderUsesStructuredContract(t *testing.T) {
 		t.Fatalf("gateway payload does not render canonical line: %q", rendered)
 	}
 
-	resolved := newHandoffMessageForTransition(SourceCLI, TargetCLI, LevelRESOLVED, resolvedDetail(SourceCLI), time.Now(), "CUSTOM RESOLVED", 7)
+	resolvedAt := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	defaultResolved := newHandoffMessageForTransition(SourceCLI, TargetCLI, LevelRESOLVED, resolvedDetail(SourceCLI), resolvedAt, DefaultRecoveryMarker, 7)
+	resolved := newHandoffMessageForTransition(SourceCLI, TargetCLI, LevelRESOLVED, resolvedDetail(SourceCLI), resolvedAt, "CUSTOM RESOLVED", 7)
+	if defaultResolved.gatewayPayload() != resolved.gatewayPayload() {
+		t.Fatalf("gateway payload must be Platform-owned and independent of local file marker: %+v vs %+v", defaultResolved.gatewayPayload(), resolved.gatewayPayload())
+	}
+	if resolved.Line() != "CUSTOM RESOLVED [datapan-cli-fallback] [cli-release] "+resolvedDetail(SourceCLI) {
+		t.Fatalf("file-mode local recovery marker override mismatch: %q", resolved.Line())
+	}
 	if err := sender.Send(context.Background(), resolved); err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +113,24 @@ func TestNotifyGatewaySenderUsesStructuredContract(t *testing.T) {
 		t.Fatalf("unexpected RESOLVED gateway payload: %+v", received)
 	}
 	standardWire := "✅ RESOLVED [" + received.Source + "] " + received.Summary
-	if standardWire != resolved.Line() && resolved.Line() != "CUSTOM RESOLVED [datapan-cli-fallback] [cli-release] "+resolvedDetail(SourceCLI) {
-		t.Fatalf("non-standard resolved marker behavior: %q", resolved.Line())
+	if standardWire != "✅ RESOLVED [datapan-cli-fallback] [cli-release] "+resolvedDetail(SourceCLI) {
+		t.Fatalf("gateway standard wire mismatch: %q", standardWire)
+	}
+	encoded, err := json.Marshal(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 5 {
+		t.Fatalf("gateway payload must contain only the five Platform fields without a marker field: %s", encoded)
+	}
+	for _, field := range []string{"tag", "level", "source", "summary", "delivery_id"} {
+		if _, ok := fields[field]; !ok {
+			t.Fatalf("gateway payload missing %q: %s", field, encoded)
+		}
 	}
 }
 
