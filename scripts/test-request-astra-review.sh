@@ -17,8 +17,197 @@ SCRIPT="$ROOT_DIR/scripts/request-astra-review.sh"
 PASS=0
 FAIL=0
 SKIP=0
-TMP_DIR="$(mktemp -d)"
-printf 'Review test artifacts: %s\n' "$TMP_DIR" >&2
+cleanup_tmp_python() {
+  local mode="$1"
+  local target="$2"
+  command -v python3 >/dev/null 2>&1 || return 127
+  python3 -B -I - "$mode" "$TMP_DIR_REAL" "$TMP_DIR_SNAPSHOT" "$target" <<'PY'
+import os
+import shutil
+import stat
+import sys
+
+mode, root, expected_id, target = sys.argv[1:5]
+
+def reject(code=2):
+    sys.exit(code)
+
+if not root or root != os.path.realpath(root) or root in ("/", "/tmp", "/var/tmp"):
+    reject()
+try:
+    root_st = os.lstat(root)
+except OSError:
+    reject()
+if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+    reject()
+if f"{root_st.st_dev}:{root_st.st_ino}" != expected_id:
+    reject()
+
+if mode == "all":
+    if target != root:
+        reject()
+elif mode == "child":
+    if not target or target == root or os.path.dirname(target) != root:
+        reject()
+    base = os.path.basename(target)
+    if base in ("", ".", ".."):
+        reject()
+else:
+    reject()
+
+try:
+    target_st = os.lstat(target)
+except FileNotFoundError:
+    sys.exit(0)
+except OSError:
+    reject()
+if stat.S_ISLNK(target_st.st_mode):
+    reject()
+if not (stat.S_ISDIR(target_st.st_mode) or stat.S_ISREG(target_st.st_mode)):
+    reject()
+
+def restore_permissions(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    if stat.S_ISDIR(st.st_mode):
+        try:
+            os.chmod(path, st.st_mode | stat.S_IRWXU, follow_symlinks=False)
+        except OSError:
+            pass
+        try:
+            with os.scandir(path) as entries_iter:
+                entries = list(entries_iter)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    restore_permissions(entry.path)
+            except OSError:
+                continue
+
+restore_permissions(target)
+try:
+    if stat.S_ISDIR(target_st.st_mode):
+        shutil.rmtree(target)
+    else:
+        os.unlink(target)
+except OSError:
+    reject(3)
+PY
+}
+
+restore_tmp_permissions_shell() {
+  local path="$1"
+  [ -L "$path" ] && return 0
+  [ -d "$path" ] || return 0
+  chmod u+rwx -- "$path" 2>/dev/null || true
+  local child
+  for child in "$path"/* "$path"/.[!.]* "$path"/..?*; do
+    [ -e "$child" ] || [ -L "$child" ] || continue
+    [ -L "$child" ] && continue
+    restore_tmp_permissions_shell "$child"
+  done
+}
+
+tmp_root_matches_snapshot() {
+  [ -n "${TMP_DIR_REAL:-}" ] && [ -n "${TMP_DIR_SNAPSHOT:-}" ] || return 1
+  [ ! -L "$TMP_DIR_REAL" ] && [ -d "$TMP_DIR_REAL" ] || return 1
+  local current_id
+  current_id="$(stat -c '%d:%i' -- "$TMP_DIR_REAL" 2>/dev/null)" || return 1
+  [ "$current_id" = "$TMP_DIR_SNAPSHOT" ]
+}
+
+cleanup_tmp_path() {
+  local target="${1:-}"
+  [ -n "$target" ] || return 0
+  tmp_root_matches_snapshot || return 0
+  case "$target" in
+    "$TMP_DIR_REAL"/?*) ;;
+    *) return 0 ;;
+  esac
+  local name="${target#"$TMP_DIR_REAL"/}"
+  case "$name" in
+    ""|"."|".."|*/*) return 0 ;;
+  esac
+  [ -L "$target" ] && return 0
+  [ -e "$target" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    cleanup_tmp_python child "$target" >/dev/null 2>&1 || true
+  else
+    restore_tmp_permissions_shell "$target"
+    rm -rf -- "$target" 2>/dev/null || true
+  fi
+}
+
+cleanup_all_tmp() {
+  local status="${1:-0}"
+  trap - EXIT INT TERM
+  if tmp_root_matches_snapshot; then
+    if command -v python3 >/dev/null 2>&1; then
+      cleanup_tmp_python all "$TMP_DIR_REAL" >/dev/null 2>&1 || true
+    else
+      restore_tmp_permissions_shell "$TMP_DIR_REAL"
+      rm -rf -- "$TMP_DIR_REAL" 2>/dev/null || true
+    fi
+  fi
+  exit "$status"
+}
+
+TMP_PARENT_RAW="${TMPDIR:-/tmp}"
+[ -n "$TMP_PARENT_RAW" ] && [ "$TMP_PARENT_RAW" != "/" ] || {
+  printf 'error: unsafe temp parent rejected\n' >&2
+  exit 1
+}
+TMP_PARENT="$(CDPATH= cd -P -- "$TMP_PARENT_RAW" 2>/dev/null && pwd -P)" || {
+  printf 'error: could not resolve temp parent\n' >&2
+  exit 1
+}
+[ -n "$TMP_PARENT" ] && [ "$TMP_PARENT" != "/" ] && [ -d "$TMP_PARENT" ] && [ ! -L "$TMP_PARENT" ] || {
+  printf 'error: unsafe temp parent rejected\n' >&2
+  exit 1
+}
+TMP_PREFIX="datapan-health-astra-review-test."
+TMP_DIR="$(mktemp -d "$TMP_PARENT/${TMP_PREFIX}XXXXXXXX")" || {
+  printf 'error: could not create temp directory\n' >&2
+  exit 1
+}
+case "$TMP_DIR" in
+  "$TMP_PARENT/$TMP_PREFIX"?*) TMP_REMAINDER="${TMP_DIR#"$TMP_PARENT/$TMP_PREFIX"}" ;;
+  *) TMP_REMAINDER="" ;;
+esac
+case "$TMP_REMAINDER" in
+  ""|*/*) TMP_REMAINDER="" ;;
+esac
+if [ -z "$TMP_REMAINDER" ] || [ -L "$TMP_DIR" ] || [ ! -d "$TMP_DIR" ]; then
+  printf 'error: unsafe temp directory rejected: %s\n' "$TMP_DIR" >&2
+  exit 1
+fi
+TMP_DIR_REAL="$(CDPATH= cd -P -- "$TMP_DIR" 2>/dev/null && pwd -P)" || {
+  printf 'error: could not resolve temp directory\n' >&2
+  exit 1
+}
+if [ "$TMP_DIR_REAL" != "$TMP_DIR" ] \
+  || [ "$TMP_DIR_REAL" = "/" ] \
+  || [ "$TMP_DIR_REAL" = "/tmp" ] \
+  || [ "$TMP_DIR_REAL" = "/var/tmp" ] \
+  || [ "$TMP_DIR_REAL" = "${HOME:-}" ] \
+  || [ "$TMP_DIR_REAL" = "$TMP_PARENT" ]; then
+  printf 'error: unsafe temp directory rejected: %s\n' "$TMP_DIR_REAL" >&2
+  exit 1
+fi
+TMP_DIR_SNAPSHOT="$(stat -c '%d:%i' -- "$TMP_DIR_REAL")"
+readonly TMP_PARENT TMP_PREFIX TMP_DIR TMP_DIR_REAL TMP_DIR_SNAPSHOT
+trap 'cleanup_all_tmp $?' EXIT
+trap 'cleanup_all_tmp 130' INT
+trap 'cleanup_all_tmp 143' TERM
+printf 'Review test artifacts: %s (removed on exit)\n' "$TMP_DIR" >&2
 REAL_GIRA="$(command -v gira || true)"
 export REAL_GIRA
 TEST_XDG_CONFIG_HOME="$TMP_DIR/xdg-config"
@@ -493,12 +682,14 @@ if [ "$(git -C "$SHALLOW_DIR" rev-parse --is-shallow-repository)" = "true" ]; th
 else
   record_fail "test setup could not create shallow clone"
 fi
+cleanup_tmp_path "$SHALLOW_DIR"
 
 ALT_CLONE="$TMP_DIR/alternates-clone"
 git clone -q --no-local "$ROOT_DIR" "$ALT_CLONE"
 mkdir -p "$ALT_CLONE/.git/objects/info"
 printf '%s\n' "$ISO_DIR/.git/objects" > "$ALT_CLONE/.git/objects/info/alternates"
 expect_exit_and_no_send "request clone with object alternates rejected" 2 "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$ALT_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+cleanup_tmp_path "$ALT_CLONE"
 
 # A failing cleanliness inspection must fail closed, never look like a clean clone.
 REAL_GIT="$(command -v git)"
@@ -668,6 +859,7 @@ else
   record_fail "fixture ignored untracked file setup plain=[$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all)] ignored=[$(git -C "$IGNORED_FILE_CLONE" status --porcelain --untracked-files=all --ignored=matching)]"
 fi
 expect_workdir_rejected "request clone ignored untracked file rejected" 2 "must be a clean clone" "$IGNORED_FILE_CLONE"
+cleanup_tmp_path "$IGNORED_FILE_CLONE"
 
 IGNORED_DIR_CLONE="$TMP_DIR/ignored-nested-dir-clone"
 git clone -q --no-local "$ROOT_DIR" "$IGNORED_DIR_CLONE"
@@ -681,6 +873,7 @@ else
   record_fail "fixture nested ignored directory setup plain=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all)] ignored=[$(git -C "$IGNORED_DIR_CLONE" status --porcelain --untracked-files=all --ignored=matching)]"
 fi
 expect_workdir_rejected "request clone nested ignored directory rejected" 2 "must be a clean clone" "$IGNORED_DIR_CLONE"
+cleanup_tmp_path "$IGNORED_DIR_CLONE"
 
 # Review regression: a clone-local clean filter can conceal same-size tracked edits from
 # git status and index flags. Validation must compare raw file content/modes against the
@@ -734,6 +927,7 @@ else
   record_fail "request clone same-size clean filter concealed edit rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) marker=$([ -e "$FILTER_MARKER_NEG" ] && echo present || echo absent) out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request clone same-size clean filter concealed edit combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$FILTER_SAME_SIZE_CLONE"
 
 # Positive control: a clean clone carrying a clone-local filter configuration is accepted,
 # and validation does not invoke its filter helper.
@@ -763,6 +957,7 @@ else
   record_fail "request clean clone with clone-local filter rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) marker=$([ -e "$FILTER_MARKER_POS" ] && echo present || echo absent) out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request clean clone with clone-local filter combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$FILTER_CLEAN_CLONE"
 
 # Relevant cleanliness failures: unreadable tracked file, executable mode mismatch, symlink
 # content mismatch, unsupported tracked entry, and unsupported worktree entry all fail closed.
@@ -776,11 +971,13 @@ else
   expect_workdir_rejected "request clone unreadable tracked file fails closed" 1 "could not read tracked file: AGENTS.md" "$UNREADABLE_FILE_CLONE"
 fi
 chmod "$UNREADABLE_FILE_MODE" "$UNREADABLE_FILE_CLONE/AGENTS.md"
+cleanup_tmp_path "$UNREADABLE_FILE_CLONE"
 
 MODE_MISMATCH_CLONE="$TMP_DIR/mode-mismatch-clone"
 git clone -q --no-local "$ROOT_DIR" "$MODE_MISMATCH_CLONE"
 chmod 755 "$MODE_MISMATCH_CLONE/AGENTS.md"
 expect_workdir_rejected "request clone tracked file mode mismatch rejected" 2 "tracked file mode differs from HEAD: AGENTS.md" "$MODE_MISMATCH_CLONE"
+cleanup_tmp_path "$MODE_MISMATCH_CLONE"
 
 SYMLINK_MISMATCH_CLONE="$TMP_DIR/symlink-mismatch-clone"
 git clone -q --no-local "$ROOT_DIR" "$SYMLINK_MISMATCH_CLONE"
@@ -795,6 +992,7 @@ else
   record_fail "fixture tracked symlink content mismatch setup tree=[$(git -C "$SYMLINK_MISMATCH_CLONE" ls-tree HEAD link-probe)]"
 fi
 expect_workdir_rejected "request clone tracked symlink content mismatch rejected" 2 "tracked symlink differs from HEAD: link-probe" "$SYMLINK_MISMATCH_CLONE"
+cleanup_tmp_path "$SYMLINK_MISMATCH_CLONE"
 
 GITLINK_CLONE="$TMP_DIR/unsupported-tracked-entry-clone"
 git clone -q --no-local "$ROOT_DIR" "$GITLINK_CLONE"
@@ -809,11 +1007,13 @@ else
   record_fail "fixture HEAD tree unsupported gitlink setup tree=[$(git -C "$GITLINK_CLONE" ls-tree HEAD gitlink-probe)]"
 fi
 expect_workdir_rejected "request clone unsupported tracked gitlink rejected" 2 "unsupported tracked entry: gitlink-probe" "$GITLINK_CLONE"
+cleanup_tmp_path "$GITLINK_CLONE"
 
 UNSUPPORTED_ENTRY_CLONE="$TMP_DIR/unsupported-worktree-entry-clone"
 git clone -q --no-local "$ROOT_DIR" "$UNSUPPORTED_ENTRY_CLONE"
 mkfifo "$UNSUPPORTED_ENTRY_CLONE/unsupported-fifo"
 expect_workdir_rejected "request clone unsupported worktree entry rejected" 2 "unsupported worktree entry: unsupported-fifo" "$UNSUPPORTED_ENTRY_CLONE"
+cleanup_tmp_path "$UNSUPPORTED_ENTRY_CLONE"
 
 # Preserve the staged-change guarantee: a clone whose raw working tree matches HEAD but whose
 # index carries a staged change must still be rejected.
@@ -830,6 +1030,7 @@ else
   record_fail "fixture staged-only index change setup status=[$(git -C "$STAGED_INDEX_CLONE" status --porcelain --untracked-files=all)]"
 fi
 expect_workdir_rejected "request clone staged-only index change rejected" 2 "index differs from HEAD: AGENTS.md" "$STAGED_INDEX_CLONE"
+cleanup_tmp_path "$STAGED_INDEX_CLONE"
 
 # Review regression: replacement refs, loose or packed, must be rejected before gh/gira
 # or launch, and inherited Git environment must not mask the replacement-ref check.
@@ -864,6 +1065,7 @@ else
   record_fail "fixture packed replacement ref setup loose=[$(test -e "$REPLACE_PACKED_CLONE/.git/refs/replace/$REQ_HEAD" && echo present || echo absent)] refs=[$(git -C "$REPLACE_PACKED_CLONE" for-each-ref --format='%(refname)' refs/replace)] status=[$(git -C "$REPLACE_PACKED_CLONE" status --porcelain --untracked-files=all)]"
 fi
 expect_workdir_rejected "request clone with packed Git replacement ref rejected" 2 "Git replacement refs" "$REPLACE_PACKED_CLONE"
+cleanup_tmp_path "$REPLACE_PACKED_CLONE"
 
 reset_spy
 run_capture env PATH="$SPY_BIN:$PATH" GIT_NO_REPLACE_OBJECTS=1 GIT_REPLACE_REF_BASE=refs/alt/ \
@@ -875,6 +1077,7 @@ else
   record_fail "request inherited Git replacement environment rc=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request inherited Git replacement environment combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$REPLACE_LOOSE_CLONE"
 
 REPLACE_ENV_CLONE="$TMP_DIR/replacement-ref-env-clone"
 git clone -q --no-local "$ROOT_DIR" "$REPLACE_ENV_CLONE"
@@ -897,6 +1100,7 @@ else
   record_fail "request inherited GIT_REPLACE_REF_BASE rc=$LAST_RC calls=$(spy_count) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR"
 fi
 check_no_verdict_words "request inherited GIT_REPLACE_REF_BASE combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$REPLACE_ENV_CLONE"
 
 # A failing replacement-ref inspection must fail closed, never look like a clean clone.
 BAD_REPLACE_BIN="$TMP_DIR/bad-replace-refs-bin"
@@ -997,6 +1201,7 @@ else
   record_fail "request caller workdir with spaces rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
 fi
 check_no_verdict_words "request caller workdir with spaces combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$SPACES_CLONE"
 
 # Regression F1 CDPATH: relative --workdir must resolve from the caller cwd, never CDPATH.
 CDPATH_FIXTURE="$TMP_DIR/f1-cdpath"
@@ -1045,6 +1250,8 @@ else
   record_fail "request caller workdir CDPATH positive rc=$CDPATH_POS_RC calls=$CDPATH_POS_CALLS out=$CDPATH_POS_OUT err=$CDPATH_POS_ERR log=$CDPATH_POS_LOG"
 fi
 check_no_verdict_words "request caller workdir CDPATH positive combined stdout+stderr" "$CDPATH_POS_BOTH"
+cleanup_tmp_path "$CDPATH_FIXTURE"
+cleanup_tmp_path "$F1_ROOT"
 
 # Regression #190 F2: legacy .git/info/grafts metadata can rewrite Git ancestry
 # while leaving HEAD, tree bytes, and clean status intact; it must fail closed
@@ -1058,11 +1265,13 @@ else
   record_fail "fixture legacy .git/info/grafts setup failed"
 fi
 expect_workdir_rejected "request clone legacy .git/info/grafts rejected" 1 "legacy .git/info/grafts" "$GRAFT_CLONE"
+cleanup_tmp_path "$GRAFT_CLONE"
 
 GRAFT_SYMLINK_CLONE="$TMP_DIR/legacy-graft-symlink-clone"
 git clone -q --no-local "$ROOT_DIR" "$GRAFT_SYMLINK_CLONE"
 ln -s missing-graft-target "$GRAFT_SYMLINK_CLONE/.git/info/grafts"
 expect_workdir_rejected "request clone symlinked legacy graft path rejected" 1 "legacy .git/info/grafts" "$GRAFT_SYMLINK_CLONE"
+cleanup_tmp_path "$GRAFT_SYMLINK_CLONE"
 
 GRAFT_UNREADABLE_CLONE="$TMP_DIR/legacy-graft-unreadable-clone"
 git clone -q --no-local "$ROOT_DIR" "$GRAFT_UNREADABLE_CLONE"
@@ -1074,6 +1283,7 @@ else
   expect_workdir_rejected "request clone uninspectable legacy graft path fails closed" 1 "could not inspect clone legacy .git/info/grafts" "$GRAFT_UNREADABLE_CLONE"
 fi
 chmod "$GRAFT_INFO_MODE" "$GRAFT_UNREADABLE_CLONE/.git/info"
+cleanup_tmp_path "$GRAFT_UNREADABLE_CLONE"
 
 # Regression #190 F1: effective Gira state/output paths (explicit, default/configured,
 # relative, and symlink-parent forms) must physically stay outside both checkouts and
@@ -1262,6 +1472,24 @@ else
 fi
 expect_workdir_rejected "request clone .git/objects symlink to original rejected" 2 "must not share object storage" "$OBJ_ROOT_LINK_CLONE"
 
+# Inherited Git redirection variables cannot mask shared object storage.
+reset_spy
+run_capture env PATH="$SPY_BIN:$PATH" \
+  GIT_DIR="$ROOT_DIR/.git" \
+  GIT_WORK_TREE="$ROOT_DIR" \
+  GIT_COMMON_DIR="$ROOT_DIR/.git" \
+  GIT_OBJECT_DIRECTORY="$ROOT_DIR/.git/objects" \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$ROOT_DIR/.git/objects" \
+  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$OBJ_ROOT_LINK_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
+if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
+  && printf '%s' "$LAST_ERR" | grep -qF "must not share object storage"; then
+  record_pass "request inherited Git redirection cannot hide shared object storage"
+else
+  record_fail "request inherited Git redirection shared object storage rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
+fi
+check_no_verdict_words "request inherited Git redirection shared object storage combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$OBJ_ROOT_LINK_CLONE"
+
 OBJ_NESTED_CLONE="$TMP_DIR/objects-nested-link-clone"
 git clone -q --no-local "$ROOT_DIR" "$OBJ_NESTED_CLONE"
 mv "$OBJ_NESTED_CLONE/.git/objects/pack" "$OBJ_NESTED_CLONE/.git/objects.real-pack"
@@ -1272,6 +1500,7 @@ else
   record_fail "fixture nested objects/pack symlink missing"
 fi
 expect_workdir_rejected "request clone nested objects/pack symlink rejected" 2 "nested symlink in object store" "$OBJ_NESTED_CLONE"
+cleanup_tmp_path "$OBJ_NESTED_CLONE"
 
 HL_BARE="$TMP_DIR/hardlink-source-bare"
 git clone -q --bare --no-local "$ROOT_DIR" "$HL_BARE"
@@ -1291,6 +1520,8 @@ else
   record_fail "fixture hardlinked pack objects missing (linked=$HL_LINKED)"
 fi
 expect_workdir_rejected "request clone hardlinked pack objects rejected" 2 "hardlinked object file in object store" "$OBJ_HARDLINK_CLONE"
+cleanup_tmp_path "$OBJ_HARDLINK_CLONE"
+cleanup_tmp_path "$HL_BARE"
 
 OBJ_UNREADABLE_CLONE="$TMP_DIR/objects-unreadable-clone"
 git clone -q --no-local "$ROOT_DIR" "$OBJ_UNREADABLE_CLONE"
@@ -1304,17 +1535,20 @@ fi
 chmod 755 "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable"
 mkfifo "$OBJ_UNREADABLE_CLONE/.git/objects/zz-unreadable/entry-fifo"
 expect_workdir_rejected "request clone unexpected object store entry fails closed" 1 "could not inspect clone object store" "$OBJ_UNREADABLE_CLONE"
+cleanup_tmp_path "$OBJ_UNREADABLE_CLONE"
 
 OBJ_COMMONDIR_CLONE="$TMP_DIR/objects-commondir-clone"
 git clone -q --no-local "$ROOT_DIR" "$OBJ_COMMONDIR_CLONE"
 printf '%s\n' "$ISO_DIR/.git" > "$OBJ_COMMONDIR_CLONE/.git/commondir"
 expect_workdir_rejected "request clone commondir metadata redirection rejected" 2 "own physical Git metadata directory" "$OBJ_COMMONDIR_CLONE"
+cleanup_tmp_path "$OBJ_COMMONDIR_CLONE"
 
 OBJ_GITLINK_CLONE="$TMP_DIR/objects-gitlink-clone"
 git clone -q --no-local "$ROOT_DIR" "$OBJ_GITLINK_CLONE"
 mv "$OBJ_GITLINK_CLONE/.git" "$OBJ_GITLINK_CLONE/.git.real"
 ln -s "$ISO_DIR/.git" "$OBJ_GITLINK_CLONE/.git"
 expect_workdir_rejected "request clone .git symlink redirection rejected" 2 "physical .git directory" "$OBJ_GITLINK_CLONE"
+cleanup_tmp_path "$OBJ_GITLINK_CLONE"
 
 # Review regression: physical clone metadata, including the index, must be private to the
 # clone. A clean-status clone whose index links to another clone must fail closed before gh/gira.
@@ -1333,6 +1567,7 @@ else
   record_fail "fixture shared metadata index symlink setup target=$SHARED_INDEX_TARGET status=[$(git -C "$SHARED_INDEX_CLONE" status --porcelain --untracked-files=all)]"
 fi
 expect_workdir_rejected "request clone shared metadata index symlink rejected" 2 "share or link Git metadata" "$SHARED_INDEX_CLONE"
+cleanup_tmp_path "$SHARED_INDEX_CLONE"
 
 HARDLINKED_INDEX_CLONE="$TMP_DIR/hardlinked-index-clone"
 git clone -q --no-local "$ROOT_DIR" "$HARDLINKED_INDEX_CLONE"
@@ -1344,6 +1579,8 @@ else
   record_fail "fixture hardlinked metadata index nlink=$(stat -c '%h' "$HARDLINKED_INDEX_CLONE/.git/index")"
 fi
 expect_workdir_rejected "request clone hardlinked metadata index rejected" 2 "hardlinked metadata: index" "$HARDLINKED_INDEX_CLONE"
+cleanup_tmp_path "$HARDLINKED_INDEX_CLONE"
+cleanup_tmp_path "$SHARED_INDEX_PEER"
 
 # Review regression: partial/promisor clones must be rejected offline before dispatch.
 PARTIAL_SOURCE="$TMP_DIR/partial-source"
@@ -1362,6 +1599,8 @@ else
   record_fail "fixture partial clone setup promisor=[$(git -C "$PARTIAL_CLONE" config --local --get remote.origin.promisor 2>/dev/null)] markers=[$(find "$PARTIAL_CLONE/.git/objects/pack" -name '*.promisor' -print 2>/dev/null)]"
 fi
 expect_workdir_rejected "request partial clone rejected" 2 "partial or promisor clone" "$PARTIAL_CLONE"
+cleanup_tmp_path "$PARTIAL_CLONE"
+cleanup_tmp_path "$PARTIAL_SOURCE"
 
 PROMISOR_MARKER_CLONE="$TMP_DIR/promisor-marker-clone"
 git clone -q --no-local "$ROOT_DIR" "$PROMISOR_MARKER_CLONE"
@@ -1373,6 +1612,7 @@ else
   record_fail "fixture promisor pack marker setup status=[$(git -C "$PROMISOR_MARKER_CLONE" status --porcelain --untracked-files=all)]"
 fi
 expect_workdir_rejected "request promisor pack marker clone rejected" 2 "partial or promisor clone" "$PROMISOR_MARKER_CLONE"
+cleanup_tmp_path "$PROMISOR_MARKER_CLONE"
 
 # Review regression: a full-clone check must prove complete local object integrity offline.
 # A committed blob missing from the object database must fail closed before dispatch.
@@ -1401,6 +1641,9 @@ else
   record_pass "fixture missing committed blob fails git fsck --full"
 fi
 expect_workdir_rejected "request clone missing committed object rejected before gh/gira" 1 "could not inspect clone object integrity" "$MISSING_OBJECT_CLONE"
+cleanup_tmp_path "$MISSING_OBJECT_CLONE"
+cleanup_tmp_path "$MISSING_OBJECT_RETAINED"
+cleanup_tmp_path "$MISSING_OBJECT_SOURCE"
 
 # Positive control: a fresh independent full clone with an intact object database is accepted.
 INTACT_CONTROL_CLONE="$TMP_DIR/intact-control-clone"
@@ -1424,23 +1667,7 @@ else
   record_fail "request intact independent full clone positive control rc=$LAST_RC calls=$(spy_count) gh=$(wc -c < "$REQ_GH_LOG" 2>/dev/null || echo 0) launch=$(wc -c < "$APPLY_LAUNCH_LOG" 2>/dev/null || echo 0) out=$LAST_OUT err=$LAST_ERR log=$(cat "$SPY_LOG" 2>/dev/null || true)"
 fi
 check_no_verdict_words "request intact independent full clone positive control combined stdout+stderr" "$LAST_BOTH"
-
-# Inherited Git redirection variables cannot mask shared object storage.
-reset_spy
-run_capture env PATH="$SPY_BIN:$PATH" \
-  GIT_DIR="$ROOT_DIR/.git" \
-  GIT_WORK_TREE="$ROOT_DIR" \
-  GIT_COMMON_DIR="$ROOT_DIR/.git" \
-  GIT_OBJECT_DIRECTORY="$ROOT_DIR/.git/objects" \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES="$ROOT_DIR/.git/objects" \
-  "$SCRIPT" request --repo StatPan/test --pr 191 --ticket 190 --workdir "$OBJ_ROOT_LINK_CLONE" --head "$REQ_HEAD" --scope "s" --acceptance "a"
-if [ "$LAST_RC" -eq 2 ] && [ "$(spy_count)" -eq 0 ] && [ ! -s "$APPLY_LAUNCH_LOG" ] \
-  && printf '%s' "$LAST_ERR" | grep -qF "must not share object storage"; then
-  record_pass "request inherited Git redirection cannot hide shared object storage"
-else
-  record_fail "request inherited Git redirection shared object storage rc=$LAST_RC calls=$(spy_count) out=$LAST_OUT err=$LAST_ERR"
-fi
-check_no_verdict_words "request inherited Git redirection shared object storage combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$INTACT_CONTROL_CLONE"
 
 expect_exit_and_no_send "request --dry-run original workdir rejected" 2 "$SCRIPT" request --dry-run --repo StatPan/test --pr 191 --ticket 190 --workdir "$ROOT_DIR" --head "$REQ_HEAD" --scope "s" --acceptance "a"
 expect_exit_and_no_send "request positional requires explicit --ticket" 2 "$SCRIPT" request 191 "s" "a" --workdir "$ISO_DIR"
@@ -1834,6 +2061,7 @@ else
   record_fail "request apply unsupported engine rc=$LAST_RC launch=$(wc -c < "$APPLY_LAUNCH_LOG") out=$LAST_OUT err=$LAST_ERR log=$(cat "$UNSUPPORTED_LOG")"
 fi
 check_no_verdict_words "request apply unsupported engine combined stdout+stderr" "$LAST_BOTH"
+cleanup_tmp_path "$ISO_DIR"
 
 # =====================================================================
 # 4. status subcommand state separation (completed != approval)
