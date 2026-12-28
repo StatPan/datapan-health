@@ -423,6 +423,131 @@ func TestStatusHeartbeatAdvancesDuringSlowObservation(t *testing.T) {
 	}
 }
 
+type activeStatusSender struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (sender *activeStatusSender) Send(ctx context.Context, message HandoffMessage) error {
+	switch message.Source {
+	case SourceWeb:
+		return errHandoffUnavailable
+	case SourceCLI:
+		close(sender.entered)
+		select {
+		case <-sender.release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestStatusActivePassPublishesCompletedObservationAndSendFailure(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	baseline := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("status503")
+	fixture.setCLI("old")
+	sender := &activeStatusSender{entered: make(chan struct{}), release: make(chan struct{})}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := baseline.Add(2 * time.Minute)
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.RunOnce(context.Background(), now)
+		done <- err
+	}()
+	select {
+	case <-sender.entered:
+	case <-time.After(5 * time.Second):
+		close(sender.release)
+		t.Fatal("CLI handoff did not start")
+	}
+	mid, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(sender.release)
+		t.Fatal(err)
+	}
+	close(sender.release)
+	if err := <-done; err == nil {
+		t.Fatal("expected completed handoff failure")
+	}
+	final, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web := mid.Checks["web"]; web.LastPassAt == nil || !web.LastPassAt.Equal(now) || web.LastErrorAt == nil || !web.LastErrorAt.Equal(now) || web.LastError != "web_public_catalog_lookup_failed" {
+		t.Fatalf("active pass status omitted completed web observation failure: %+v", web)
+	}
+	if mid.LastErrorAt == nil || !mid.LastErrorAt.Equal(now) || mid.LastError != "check_observation_failed,handoff_send_failed" || mid.ConsecutiveErrors != 1 {
+		t.Fatalf("active pass status omitted completed send failure: %+v", mid)
+	}
+	if final.LastError != mid.LastError || final.ConsecutiveErrors != 1 || final.LastErrorAt == nil || !final.LastErrorAt.Equal(now) {
+		t.Fatalf("pass finalization double-counted or changed completed failure: %+v", final)
+	}
+}
+
+type interruptedStatusSender struct{}
+
+func (interruptedStatusSender) Send(_ context.Context, message HandoffMessage) error {
+	if message.Source == SourceWeb {
+		return errHandoffUnavailable
+	}
+	if message.Source == SourceCLI {
+		panic("simulate interruption during next handoff")
+	}
+	return nil
+}
+
+func TestStatusInterruptedPassRetainsKnownSendFailure(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	baseline := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	fixture.setCLI("old")
+	interruptedAt := baseline.Add(2 * time.Minute)
+	interrupted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, interruptedStatusSender{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected simulated interruption")
+			}
+		}()
+		_, _ = interrupted.RunOnce(context.Background(), interruptedAt)
+	}()
+	mid, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mid.LastErrorAt == nil || !mid.LastErrorAt.Equal(interruptedAt) || mid.LastError != "handoff_send_failed" || mid.ConsecutiveErrors != 1 {
+		t.Fatalf("known send failure was not persisted before subsequent handoff: %+v", mid)
+	}
+	restartAt := interruptedAt.Add(10 * time.Second)
+	if _, err := fixture.engine().RunOnce(context.Background(), restartAt); err != nil {
+		t.Fatal(err)
+	}
+	after, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastErrorAt == nil || !after.LastErrorAt.Equal(interruptedAt) || after.LastError == "" || after.LastSuccessAt == nil || !after.LastSuccessAt.Equal(restartAt) {
+		t.Fatalf("restart lost known send failure history: %+v", after)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

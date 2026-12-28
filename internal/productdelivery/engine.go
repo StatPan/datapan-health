@@ -162,6 +162,29 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	var outcomes []scheduledOutcome
 	acted := false
 	var contextErr error
+	publishedChecks := make(map[string]bool)
+	publishedErrorSignature := ""
+	progressErrorCounted := false
+	publishProgressErrors := func() {
+		if len(errorClasses) == 0 {
+			return
+		}
+		classes := uniqueStrings(errorClasses)
+		signature := strings.Join(classes, ",")
+		if signature == publishedErrorSignature {
+			return
+		}
+		counted := false
+		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			counted = status.recordProgressErrors(now, classes)
+		})
+		if statusErr == nil {
+			publishedErrorSignature = signature
+			if counted {
+				progressErrorCounted = true
+			}
+		}
+	}
 
 	previousObserved := make(map[string]*CheckObservedState, len(checkDefinitions))
 	for _, definition := range checkDefinitions {
@@ -250,6 +273,12 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			stageFailedOutcomes[outcome.name] = true
 			passErrors = append(passErrors, stageErr)
 			errorClasses = append(errorClasses, "state_unavailable")
+			return
+		}
+		if statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			status.recordCheck(outcome.name, outcome.result, now, engine.config)
+		}); statusErr == nil {
+			publishedChecks[outcome.name] = true
 		}
 	}
 
@@ -288,11 +317,13 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			errorClasses = append(errorClasses, "check_observation_failed")
 		}
 		stageOutcome(outcome)
+		publishProgressErrors()
 		outcomes = append(outcomes, outcome)
 	}
 	if contextErr != nil {
 		passErrors = append(passErrors, contextErr)
 		errorClasses = append(errorClasses, "context_canceled")
+		publishProgressErrors()
 	}
 
 	// Reconcile any pending delivery before replaying a deferred or current
@@ -332,6 +363,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 					pendingBlocked = true
 					passErrors = append(passErrors, sendErr)
 					errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
+					publishProgressErrors()
 				}
 			}
 		}
@@ -355,6 +387,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				if applyErr != nil {
 					passErrors = append(passErrors, applyErr)
 					errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
+					publishProgressErrors()
 					if !stillPending {
 						restore := append([]DeferredObservation{deferred}, chain[1:]...)
 						setDeferredChain(&state, key, restore)
@@ -401,12 +434,12 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
 		}
 		for _, record := range checkRecords {
-			if cancelledThisPass[record.name] || stageFailedOutcomes[record.name] {
+			if cancelledThisPass[record.name] || stageFailedOutcomes[record.name] || publishedChecks[record.name] {
 				continue
 			}
 			status.recordCheck(record.name, record.result, now, engine.config)
 		}
-		status.recordPassOutcome(now, errorClasses, acted)
+		status.recordPassOutcomeWithProgress(now, errorClasses, acted, progressErrorCounted)
 	})
 	if statusErr != nil {
 		passErrors = append(passErrors, statusErr)

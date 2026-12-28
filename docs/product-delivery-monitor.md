@@ -190,7 +190,11 @@ valid. While a pass is active, a background heartbeat refreshes
 and deferred replay (at most every 250 ms, using pass start plus elapsed
 monotonic time, with immediate refreshes at handoff boundaries), so a slow
 healthy observation or a large replay backlog does not make the live process
-look stopped before the pass completes. A running process with a send failure updates `last_error` and
+look stopped before the pass completes. Completed per-check observations and
+known send-failure classifications are also published to the status file
+before the next interruptible check or handoff, and progress errors are
+counted once per pass so finalization does not double-count them; restart
+retains this history even when retry immediately succeeds. A running process with a send failure updates `last_error` and
 `check_observation_failed` globally and the fixed reason code under that
 check. A not-due heartbeat tick advances `last_pass_at` and
 `process_heartbeat_at` but preserves each check's last execution/success

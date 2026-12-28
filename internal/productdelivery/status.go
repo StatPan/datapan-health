@@ -117,6 +117,10 @@ func mergeHistoricalCheckOutcome(check *CheckStatus, result Result, now time.Tim
 }
 
 func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, acted bool) {
+	status.recordPassOutcomeWithProgress(now, errorClasses, acted, false)
+}
+
+func (status *Status) recordPassOutcomeWithProgress(now time.Time, errorClasses []string, acted bool, errorsAlreadyCounted bool) {
 	now = now.UTC()
 	errorClasses = uniqueStrings(errorClasses)
 	status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, now)
@@ -143,13 +147,43 @@ func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, ac
 		if len(status.LastError) > 128 {
 			status.LastError = status.LastError[:128]
 		}
-		status.ConsecutiveErrors++
+		if !errorsAlreadyCounted {
+			status.ConsecutiveErrors++
+		}
 		return
 	}
 	if acted {
 		status.LastSuccessAt = utcTimePointer(now)
 		status.ConsecutiveErrors = 0
 	}
+}
+
+// recordProgressErrors publishes a completed pass error while the pass is
+// still active, before a later interruptible operation. It counts the pass at
+// most once so final pass recording does not double-count the failure.
+func (status *Status) recordProgressErrors(now time.Time, errorClasses []string) bool {
+	now = now.UTC()
+	errorClasses = uniqueStrings(errorClasses)
+	if len(errorClasses) == 0 {
+		return false
+	}
+	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
+		return false
+	}
+	errorClass := strings.Join(errorClasses, ",")
+	if len(errorClass) > 128 {
+		errorClass = errorClass[:128]
+	}
+	if status.LastErrorAt == nil || now.After(*status.LastErrorAt) {
+		status.LastErrorAt = utcTimePointer(now)
+		status.LastError = errorClass
+		status.ConsecutiveErrors++
+		return true
+	}
+	if now.Equal(*status.LastErrorAt) {
+		status.LastError = errorClass
+	}
+	return false
 }
 
 func laterUTC(current, candidate time.Time) time.Time {
