@@ -134,6 +134,9 @@ func (status *Status) recordPassOutcomeWithProgressOptions(now time.Time, errorC
 	status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, now)
 	hasError := len(errorClasses) > 0
 	if hasError {
+		if preserveExistingClassification && !statusErrorUnresolved(status) {
+			preserveExistingClassification = false
+		}
 		updateStatusErrorClassification(status, now, errorClasses, preserveExistingClassification)
 	} else if acted && (status.LastSuccessAt == nil || now.After(*status.LastSuccessAt)) {
 		status.LastSuccessAt = utcTimePointer(now)
@@ -210,6 +213,18 @@ func updateStatusErrorClassification(status *Status, now time.Time, errorClasses
 		status.LastError = joinStatusErrorClasses(errorClasses)
 	}
 	return newer
+}
+
+// statusErrorUnresolved reports whether the recorded error still represents an
+// unrecovered failure that can overlap a concurrent contention classification.
+func statusErrorUnresolved(status *Status) bool {
+	if status.LastError == "" || status.LastErrorAt == nil {
+		return false
+	}
+	if status.ConsecutiveErrors > 0 {
+		return true
+	}
+	return status.LastSuccessAt == nil || status.LastSuccessAt.Before(*status.LastErrorAt)
 }
 
 func statusErrorClasses(existing string) []string {

@@ -894,6 +894,74 @@ func TestStatusLockStorageFailureAfterSendRecoveryReplacesClassification(t *test
 	}
 }
 
+func TestStatusContentionAfterSendRecoveryDoesNotRelabelRecoveredFailure(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	fixture.sender.FailNext(1)
+	failAt := base.Add(2 * time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), failAt); err == nil {
+		t.Fatal("expected send failure")
+	}
+	recoverAt := failAt.Add(time.Second)
+	if _, err := fixture.engine().RunOnce(context.Background(), recoverAt); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.LastError != "handoff_send_failed" || recovered.ConsecutiveErrors != 0 || recovered.LastSuccessAt == nil || !recovered.LastSuccessAt.Equal(recoverAt) {
+		t.Fatalf("send recovery precondition mismatch: %+v", recovered)
+	}
+	fixture.setWeb("match")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = writer.Write(fixture.webPublic)
+	}))
+	defer server.Close()
+	fixture.config.Web.PublicCatalogURL = server.URL
+	holderStart := recoverAt.Add(time.Second)
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.engine().RunForced(context.Background(), holderStart)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		<-done
+		t.Fatal("healthy holder did not start observation")
+	}
+	contentionAt := recoverAt.Add(2 * time.Second)
+	if _, err := fixture.engine().RunOnce(context.Background(), contentionAt); err == nil {
+		close(release)
+		<-done
+		t.Fatal("expected real state lock contention")
+	}
+	status, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(release)
+		<-done
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(status.LastError, "handoff_send_failed") || status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(contentionAt) || status.ConsecutiveErrors != 1 {
+		t.Fatalf("contention relabeled recovered send failure: %+v", status)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now
