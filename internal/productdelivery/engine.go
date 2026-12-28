@@ -161,9 +161,55 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		return report, err
 	}
 
-	// Collect due observations first. A check interrupted by cancellation is
-	// left due in durable state so a restarted pass cannot postpone it for a
-	// full interval.
+	// Persist each completed due observation with its schedule, last observed
+	// outcome, and queued transition work before checking the next due source or
+	// starting a potentially interruptible handoff. An interruption or later
+	// cancellation must not lose a completed observation or strand it without a
+	// durable schedule while an incomplete check remains due.
+	type stagedSnapshot struct {
+		checkName   string
+		key         string
+		check       CheckScheduleState
+		deferred    DeferredObservation
+		hadDeferred bool
+	}
+	stagedSnapshots := make(map[string]stagedSnapshot)
+	stageFailedOutcomes := make(map[string]bool)
+	restoreStaged := func(name string) {
+		snapshot, ok := stagedSnapshots[name]
+		if !ok {
+			return
+		}
+		state.Checks[snapshot.checkName] = snapshot.check
+		if snapshot.hadDeferred {
+			state.Deferred[snapshot.key] = snapshot.deferred
+		} else {
+			delete(state.Deferred, snapshot.key)
+		}
+		delete(stagedSnapshots, name)
+	}
+	stageOutcome := func(outcome scheduledOutcome) {
+		key := alertKey(outcome.definition.source, outcome.definition.target)
+		deferred, hadDeferred := state.Deferred[key]
+		stagedSnapshots[outcome.name] = stagedSnapshot{
+			checkName:   outcome.name,
+			key:         key,
+			check:       state.Checks[outcome.name],
+			deferred:    deferred,
+			hadDeferred: hadDeferred,
+		}
+		appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
+		state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
+		if stageErr := saveState(engine.statePath, state); stageErr != nil {
+			restoreStaged(outcome.name)
+			stageFailedOutcomes[outcome.name] = true
+			passErrors = append(passErrors, stageErr)
+			errorClasses = append(errorClasses, "state_unavailable")
+		}
+	}
+
+	// Collect due observations. A check that does not complete remains due in
+	// durable state so a restarted pass cannot postpone it for a full interval.
 	for _, definition := range checkDefinitions {
 		name := checkDocumentName(definition.source)
 		outcome := scheduledOutcome{definition: definition, name: name}
@@ -196,69 +242,12 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		if result.State == StateObservationFailed {
 			errorClasses = append(errorClasses, "check_observation_failed")
 		}
+		stageOutcome(outcome)
 		outcomes = append(outcomes, outcome)
 	}
 	if contextErr != nil {
 		passErrors = append(passErrors, contextErr)
 		errorClasses = append(errorClasses, "context_canceled")
-	}
-
-	// Persist every completed due observation with its schedule, last observed
-	// outcome, and queued transition work before the first potentially
-	// interruptible handoff. An interruption during one check's handoff must
-	// not strand a sibling's completed observation without a durable schedule,
-	// causing the sibling to run twice on restart.
-	type stagedSnapshot struct {
-		checkName   string
-		key         string
-		check       CheckScheduleState
-		deferred    DeferredObservation
-		hadDeferred bool
-	}
-	stagedSnapshots := make(map[string]stagedSnapshot)
-	restoreStaged := func(name string) {
-		snapshot, ok := stagedSnapshots[name]
-		if !ok {
-			return
-		}
-		state.Checks[snapshot.checkName] = snapshot.check
-		if snapshot.hadDeferred {
-			state.Deferred[snapshot.key] = snapshot.deferred
-		} else {
-			delete(state.Deferred, snapshot.key)
-		}
-		delete(stagedSnapshots, name)
-	}
-	stageFailed := false
-	if ctx.Err() == nil {
-		stagedAny := false
-		for _, outcome := range outcomes {
-			if !outcome.ran {
-				continue
-			}
-			key := alertKey(outcome.definition.source, outcome.definition.target)
-			deferred, hadDeferred := state.Deferred[key]
-			stagedSnapshots[outcome.name] = stagedSnapshot{
-				checkName:   outcome.name,
-				key:         key,
-				check:       state.Checks[outcome.name],
-				deferred:    deferred,
-				hadDeferred: hadDeferred,
-			}
-			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
-			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
-			stagedAny = true
-		}
-		if stagedAny {
-			if stageErr := saveState(engine.statePath, state); stageErr != nil {
-				for name := range stagedSnapshots {
-					restoreStaged(name)
-				}
-				passErrors = append(passErrors, stageErr)
-				errorClasses = append(errorClasses, "state_unavailable")
-				stageFailed = true
-			}
-		}
 	}
 
 	// Reconcile any pending delivery before replaying a deferred or current
@@ -362,13 +351,11 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
 		}
-		if !stageFailed {
-			for _, record := range checkRecords {
-				if cancelledThisPass[record.name] {
-					continue
-				}
-				status.recordCheck(record.name, record.result, now, engine.config)
+		for _, record := range checkRecords {
+			if cancelledThisPass[record.name] || stageFailedOutcomes[record.name] {
+				continue
 			}
+			status.recordCheck(record.name, record.result, now, engine.config)
 		}
 		status.recordPassOutcome(now, errorClasses, acted)
 	})

@@ -1966,8 +1966,11 @@ func TestEngineCancellationDoesNotPostponeUncompletedChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.Checks["cli"].NextRunAt.IsZero() || !state.Checks["registry_ack"].NextRunAt.IsZero() || !state.Checks["web"].NextRunAt.IsZero() {
-		t.Fatalf("canceled pass must not postpone checks by advancing schedules: %+v", state.Checks)
+	if !state.Checks["web"].NextRunAt.Equal(now.Add(1440*time.Minute)) || state.Checks["web"].LastObserved == nil || state.Checks["web"].LastObserved.State != StateOK {
+		t.Fatalf("completed web observation must keep its schedule and last outcome: %+v", state.Checks["web"])
+	}
+	if !state.Checks["cli"].NextRunAt.IsZero() || !state.Checks["registry_ack"].NextRunAt.IsZero() {
+		t.Fatalf("incomplete canceled checks must remain due: %+v", state.Checks)
 	}
 	if len(fixture.sender.Lines()) != 0 {
 		t.Fatalf("cancellation must not emit observations: %q", fixture.sender.Lines())
@@ -1982,7 +1985,10 @@ func TestEngineCancellationDoesNotPostponeUncompletedChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range []string{SourceWeb, SourceCLI, SourceRegistry} {
+	if got := findCheck(report, SourceWeb); got.State != StateNotDue {
+		t.Fatalf("completed web check must not rerun on restart: %+v", got)
+	}
+	for _, source := range []string{SourceCLI, SourceRegistry} {
 		if got := findCheck(report, source); got.State != StateOK {
 			t.Fatalf("canceled check %s must run on restart: %+v", source, got)
 		}
@@ -1991,8 +1997,8 @@ func TestEngineCancellationDoesNotPostponeUncompletedChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.Checks["web"].NextRunAt.Equal(next.Add(1440*time.Minute)) || !state.Checks["cli"].NextRunAt.Equal(next.Add(10080*time.Minute)) || !state.Checks["registry_ack"].NextRunAt.Equal(next.Add(360*time.Minute)) {
-		t.Fatalf("restarted checks must reschedule from restart pass: %+v", state.Checks)
+	if !state.Checks["web"].NextRunAt.Equal(now.Add(1440*time.Minute)) || !state.Checks["cli"].NextRunAt.Equal(next.Add(10080*time.Minute)) || !state.Checks["registry_ack"].NextRunAt.Equal(next.Add(360*time.Minute)) {
+		t.Fatalf("restarted checks must reschedule only incomplete checks: %+v", state.Checks)
 	}
 }
 

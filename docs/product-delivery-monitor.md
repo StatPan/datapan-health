@@ -127,16 +127,16 @@ Rules:
   pending send failure and processing at most 4,096 deferred transitions per
   pass so a very large queue drains across heartbeat passes. A current
   observation arriving while older deferred entries remain is appended behind
-  them rather than overtaking them. Before the first potentially interruptible
-  handoff in a pass, every completed due observation is persisted together
-  with its advanced next run, durable last-observed outcome, and queued
-  transition work, so process death during one handoff cannot leave a
-  completed sibling without a schedule and rerun it early on restart.
-  Graceful cancellation preserves already-completed staged sibling
-  observations and schedules (their queued transitions replay on a later pass)
-  instead of rerunning those checks, while checks whose observations did not
-  complete remain due and capacity failures leave every unsaved due check due
-  for a later pass. Pending transitions are stored
+  them rather than overtaking them. Immediately after each due observation
+  completes, it is persisted together with its advanced next run, durable
+  last-observed outcome, and queued transition work before the next check runs
+  or any potentially interruptible handoff starts, so interruption or later
+  cancellation cannot leave a completed observation without a schedule or
+  rerun it early on restart. Graceful cancellation preserves already-completed
+  staged observations and schedules (their queued transitions replay on a
+  later pass) instead of rerunning those checks, while checks whose
+  observations did not complete remain due and capacity failures leave that
+  unsaved due check due for a later pass. Pending transitions are stored
   compactly (source/target come from the map key, default marker and canonical
   resolved detail are implicit) to reserve state budget for replay, and a
   replayed observation is removed from the queue as its pending transition is
