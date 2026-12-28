@@ -1621,6 +1621,194 @@ func TestEngineInterruptedObservationStatusReconciledOnRestart(t *testing.T) {
 	}
 }
 
+func TestEngineMultiDueInterruptionPersistsSiblingSchedulesAndReplays(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.setWeb("lag")
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 60
+	fixture.config.RegistryACK.IntervalMinutes = 60
+	countPath := filepath.Join(t.TempDir(), "cli-executions")
+	binary := fixture.config.CLI.BinaryPath
+	script, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = []byte(strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\nprintf x >> '"+countPath+"'\n", 1))
+	if err := os.WriteFile(binary, script, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	interrupted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, panicSender{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected simulated interruption")
+			}
+		}()
+		_, _ = interrupted.RunOnce(ctx, start)
+	}()
+	before, err := os.ReadFile(countPath)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("CLI should have completed once before interruption: %q err=%v", before, err)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := state.Pending[alertKey(SourceWeb, TargetWeb)]; !exists || !state.Checks["web"].NextRunAt.Equal(start.Add(time.Hour)) {
+		t.Fatalf("interrupted web observation must persist pending transition and schedule: pending=%+v checks=%+v", state.Pending, state.Checks)
+	}
+	for _, entry := range []struct {
+		name   string
+		source string
+		target string
+	}{
+		{name: "cli", source: SourceCLI, target: TargetCLI},
+		{name: "registry_ack", source: SourceRegistry, target: TargetRegistry},
+	} {
+		if !state.Checks[entry.name].NextRunAt.Equal(start.Add(time.Hour)) || state.Checks[entry.name].LastObserved == nil || state.Checks[entry.name].LastObserved.State != StateOK {
+			t.Fatalf("completed sibling %s must persist schedule and last observation: %+v", entry.name, state.Checks[entry.name])
+		}
+		if _, exists := state.Deferred[alertKey(entry.source, entry.target)]; !exists {
+			t.Fatalf("completed sibling %s observation must stay durably queued: %+v", entry.name, state.Deferred)
+		}
+	}
+	report, err := fixture.engine().RunOnce(ctx, start.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(countPath)
+	if err != nil || len(after) != 1 {
+		t.Fatalf("restart must not rerun completed CLI before its interval: %q err=%v", after, err)
+	}
+	if web := findCheck(report, SourceWeb); web.State != StateNotDue || !web.AlertOpen {
+		t.Fatalf("restart must reconcile pending web alert without rerunning web: %+v", report)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Pending) != 0 || len(state.Deferred) != 0 {
+		t.Fatalf("restart must replay queued siblings and clear transition state: pending=%+v deferred=%+v", state.Pending, state.Deferred)
+	}
+	if _, open := state.Alerts[alertKey(SourceWeb, TargetWeb)]; !open {
+		t.Fatalf("reconciled web alert must remain open: %+v", state.Alerts)
+	}
+}
+
+func TestEngineDueRestartReconcilesPriorInterruptedErrorStatus(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	due := start.Add(time.Hour)
+	fixture.setWeb("status503")
+	interrupted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, panicSender{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected simulated interruption")
+			}
+		}()
+		_, _ = interrupted.RunOnce(ctx, due)
+	}()
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed := state.Checks["web"].LastObserved; observed == nil || observed.State != StateObservationFailed || !observed.ObservedAt.Equal(due) {
+		t.Fatalf("interrupted error observation must stay durable: %+v", observed)
+	}
+	fixture.setWeb("match")
+	restartAt := due.Add(time.Hour)
+	if _, err := fixture.engine().RunOnce(ctx, restartAt); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	check := status.Checks["web"]
+	if check.LastErrorAt == nil || !check.LastErrorAt.Equal(due) || check.LastPassAt == nil || !check.LastPassAt.Equal(restartAt) || check.LastSuccessAt == nil || !check.LastSuccessAt.Equal(restartAt) || check.LastError != "" || check.ConsecutiveErrors != 0 {
+		t.Fatalf("due restart lost prior interrupted error history: %+v", check)
+	}
+}
+
+type cancelAfterAcceptSender struct {
+	cancel context.CancelFunc
+}
+
+func (sender cancelAfterAcceptSender) Send(context.Context, HandoffMessage) error {
+	sender.cancel()
+	return nil
+}
+
+func TestEngineCancellationRollsBackStagedSiblingObservations(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.setWeb("lag")
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 360
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, cancelAfterAcceptSender{cancel: cancel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := fixtureBaseTime()
+	if _, err := engine.RunOnce(ctx, start); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation error, got %v", err)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(start.Add(time.Hour)) {
+		t.Fatalf("accepted web observation must keep its schedule: %+v", state.Checks["web"])
+	}
+	for _, entry := range []struct {
+		name   string
+		source string
+		target string
+	}{
+		{name: "cli", source: SourceCLI, target: TargetCLI},
+		{name: "registry_ack", source: SourceRegistry, target: TargetRegistry},
+	} {
+		check := state.Checks[entry.name]
+		if !check.NextRunAt.IsZero() || check.LastObserved != nil {
+			t.Fatalf("canceled sibling %s must remain due: %+v", entry.name, check)
+		}
+		if _, exists := state.Deferred[alertKey(entry.source, entry.target)]; exists {
+			t.Fatalf("canceled sibling %s observation must be rolled back: %+v", entry.name, state.Deferred)
+		}
+	}
+	report, err := fixture.engine().RunOnce(context.Background(), start.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cli := findCheck(report, SourceCLI); cli.State != StateOK {
+		t.Fatalf("canceled CLI check must run on restart: %+v", report)
+	}
+	if registry := findCheck(report, SourceRegistry); registry.State != StateOK {
+		t.Fatalf("canceled Registry check must run on restart: %+v", report)
+	}
+	if web := findCheck(report, SourceWeb); web.State != StateNotDue || !web.AlertOpen {
+		t.Fatalf("completed web observation must not rerun early: %+v", report)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")

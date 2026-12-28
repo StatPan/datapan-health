@@ -143,6 +143,15 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	acted := false
 	var contextErr error
 
+	previousObserved := make(map[string]*CheckObservedState, len(checkDefinitions))
+	for _, definition := range checkDefinitions {
+		name := checkDocumentName(definition.source)
+		if observed := state.Checks[name].LastObserved; observed != nil {
+			copy := *observed
+			previousObserved[name] = &copy
+		}
+	}
+
 	// Collect due observations first. A check interrupted by cancellation is
 	// left due in durable state so a restarted pass cannot postpone it for a
 	// full interval.
@@ -185,7 +194,65 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		errorClasses = append(errorClasses, "context_canceled")
 	}
 
-	// Reconcile any pending delivery before applying a deferred or current
+	// Persist every completed due observation with its schedule, last observed
+	// outcome, and queued transition work before the first potentially
+	// interruptible handoff. An interruption during one check's handoff must
+	// not strand a sibling's completed observation without a durable schedule,
+	// causing the sibling to run twice on restart.
+	type stagedSnapshot struct {
+		checkName   string
+		key         string
+		check       CheckScheduleState
+		deferred    DeferredObservation
+		hadDeferred bool
+	}
+	stagedSnapshots := make(map[string]stagedSnapshot)
+	restoreStaged := func(name string) {
+		snapshot, ok := stagedSnapshots[name]
+		if !ok {
+			return
+		}
+		state.Checks[snapshot.checkName] = snapshot.check
+		if snapshot.hadDeferred {
+			state.Deferred[snapshot.key] = snapshot.deferred
+		} else {
+			delete(state.Deferred, snapshot.key)
+		}
+		delete(stagedSnapshots, name)
+	}
+	stageFailed := false
+	if ctx.Err() == nil {
+		stagedAny := false
+		for _, outcome := range outcomes {
+			if !outcome.ran {
+				continue
+			}
+			key := alertKey(outcome.definition.source, outcome.definition.target)
+			deferred, hadDeferred := state.Deferred[key]
+			stagedSnapshots[outcome.name] = stagedSnapshot{
+				checkName:   outcome.name,
+				key:         key,
+				check:       state.Checks[outcome.name],
+				deferred:    deferred,
+				hadDeferred: hadDeferred,
+			}
+			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
+			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
+			stagedAny = true
+		}
+		if stagedAny {
+			if stageErr := saveState(engine.statePath, state); stageErr != nil {
+				for name := range stagedSnapshots {
+					restoreStaged(name)
+				}
+				passErrors = append(passErrors, stageErr)
+				errorClasses = append(errorClasses, "state_unavailable")
+				stageFailed = true
+			}
+		}
+	}
+
+	// Reconcile any pending delivery before replaying a deferred or current
 	// observation. Retries use the persisted transition identity and body; a
 	// completed observation is retained and its schedule is advanced even while
 	// its transition remains blocked, so a send outage cannot increase check
@@ -197,6 +264,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			outcome.result = Result{}
 			outcome.canceled = true
 			cancelledThisPass[outcome.name] = true
+			restoreStaged(outcome.name)
 			if contextErr == nil {
 				contextErr = ctx.Err()
 				passErrors = append(passErrors, contextErr)
@@ -252,31 +320,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				}
 			}
 		}
-		_, pendingRemains := state.Pending[key]
-		queueRemains := false
-		if latest, exists := state.Deferred[key]; exists && len(deferredChain(latest)) > 0 {
-			queueRemains = true
-		}
 		switch {
-		case outcome.ran && !pendingRemains && !queueRemains:
-			// Advance the observation's schedule in the same state write that
-			// persists any pending transition before send, so a process death
-			// during handoff cannot re-run a completed check early.
-			previousCheck := state.Checks[outcome.name]
-			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
-			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
-			report.Checks = append(report.Checks, checkReport)
-			if applyErr != nil {
-				passErrors = append(passErrors, applyErr)
-				errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
-			}
-			_, pendingAfter := state.Pending[key]
-			if applyErr != nil && !pendingAfter {
-				state.Checks[outcome.name] = previousCheck
-			}
 		case outcome.ran:
-			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
-			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
 			report.Checks = append(report.Checks, checkReportFromResult(state, outcome.definition, outcome.result))
 		case outcome.skipped:
 			report.Checks = append(report.Checks, skippedCheckReport(state, outcome.definition))
@@ -297,14 +342,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	}
 	errorClasses = uniqueStrings(errorClasses)
 	statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
-		for _, record := range checkRecords {
-			if cancelledThisPass[record.name] {
-				continue
-			}
-			status.recordCheck(record.name, record.result, now, engine.config)
-		}
 		for _, name := range []string{"web", "cli", "registry_ack"} {
-			observed := state.Checks[name].LastObserved
+			observed := previousObserved[name]
 			if observed == nil {
 				continue
 			}
@@ -312,6 +351,14 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				continue
 			}
 			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
+		}
+		if !stageFailed {
+			for _, record := range checkRecords {
+				if cancelledThisPass[record.name] {
+					continue
+				}
+				status.recordCheck(record.name, record.result, now, engine.config)
+			}
 		}
 		status.recordPassOutcome(now, errorClasses, acted)
 	})
