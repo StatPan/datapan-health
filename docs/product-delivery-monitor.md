@@ -201,12 +201,12 @@ check. A not-due heartbeat tick advances `last_pass_at` and
 times. Status updates are serialized with a private adjacent lock file and
 merge by timestamp so a concurrent failed pass (for example
 `state_unavailable`) cannot erase a newer recorded error, discard a completed
-successful pass's `last_success_at`, or move timestamps backward. When an
-older-timestamp concurrent pass completes a different error classification
-(such as `handoff_send_failed`), its classes are merged into `last_error`
-without moving `last_error_at` backward or double-counting
-`consecutive_errors`, so the known failure remains visible during and after
-that pass and subsequent retries. Each check's
+successful pass's `last_success_at`, or move timestamps backward. Error
+classifications from concurrent passes are merged into `last_error` in either
+completion order (for example `handoff_send_failed` and `state_unavailable`),
+without moving `last_error_at` backward or double-counting the same pass in
+`consecutive_errors`, so a completed failure remains visible while the pass is
+active, if it is interrupted, and after subsequent retries. Each check's
 durable schedule state also records its last observed outcome (state, reason,
 timestamp) in the same atomic state write. At the start of each pass the
 engine reconciles any previously persisted durable observations into the
