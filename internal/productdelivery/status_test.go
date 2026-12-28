@@ -3,6 +3,8 @@ package productdelivery
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -375,6 +377,49 @@ func TestStatusHeartbeatAdvancesDuringSuccessfulReplay(t *testing.T) {
 	}
 	if !sender.heartbeats[0].After(base) || !sender.heartbeats[len(sender.heartbeats)-1].After(sender.heartbeats[0]) {
 		t.Fatalf("heartbeat did not advance during successful replay: first=%s last=%s baseline=%s", sender.heartbeats[0], sender.heartbeats[len(sender.heartbeats)-1], base)
+	}
+}
+
+func TestStatusHeartbeatAdvancesDuringSlowObservation(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	baseline := time.Now().UTC().Add(-2 * time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	public := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = writer.Write(fixture.webPublic)
+	}))
+	defer public.Close()
+	fixture.config.Web.PublicCatalogURL = public.URL
+	passStart := time.Now().UTC()
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.engine().RunOnce(context.Background(), passStart)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("slow observation did not start")
+	}
+	time.Sleep(400 * time.Millisecond)
+	mid, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !mid.ProcessHeartbeatAt.After(passStart) {
+		t.Fatalf("heartbeat did not advance while observation was active: heartbeat=%s pass_start=%s", mid.ProcessHeartbeatAt, passStart)
 	}
 }
 

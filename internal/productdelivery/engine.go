@@ -85,18 +85,20 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	passStart := time.Now()
 	const heartbeatRefreshInterval = 250 * time.Millisecond
 	var lastHeartbeatRefresh time.Time
+	writeHeartbeat := func(at time.Time) {
+		_ = updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			if status.LastPassAt.IsZero() {
+				status.LastPassAt = now
+			}
+			status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, at)
+		})
+	}
 	touchHeartbeat := func() {
 		realNow := time.Now()
 		if !lastHeartbeatRefresh.IsZero() && realNow.Sub(lastHeartbeatRefresh) < heartbeatRefreshInterval {
 			return
 		}
-		heartbeatAt := now.Add(realNow.Sub(passStart))
-		_ = updateStatus(engine.statusPath, engine.config, func(status *Status) {
-			if status.LastPassAt.IsZero() {
-				status.LastPassAt = now
-			}
-			status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, heartbeatAt)
-		})
+		writeHeartbeat(now.Add(realNow.Sub(passStart)))
 		lastHeartbeatRefresh = realNow
 	}
 	initialStatus, err := loadStatus(engine.statusPath, engine.config)
@@ -177,6 +179,32 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	if err := engine.reconcilePreviousObservedStatus(initialStatus, previousObserved); err != nil {
 		return report, err
 	}
+	writeHeartbeat(now)
+	heartbeatStop := make(chan struct{})
+	heartbeatStopped := make(chan struct{})
+	heartbeatClosed := false
+	stopHeartbeat := func() {
+		if heartbeatClosed {
+			return
+		}
+		close(heartbeatStop)
+		<-heartbeatStopped
+		heartbeatClosed = true
+	}
+	go func() {
+		defer close(heartbeatStopped)
+		ticker := time.NewTicker(heartbeatRefreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-heartbeatStop:
+				return
+			case <-ticker.C:
+				writeHeartbeat(now.Add(time.Since(passStart)))
+			}
+		}
+	}()
+	defer stopHeartbeat()
 
 	// Persist each completed due observation with its schedule, last observed
 	// outcome, and queued transition work before checking the next due source or
@@ -360,6 +388,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		errorClasses = append(errorClasses, "state_unavailable")
 	}
 	errorClasses = uniqueStrings(errorClasses)
+	stopHeartbeat()
 	statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
 		for _, name := range []string{"web", "cli", "registry_ack"} {
 			observed := previousObserved[name]
