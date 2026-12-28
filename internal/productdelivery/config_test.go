@@ -92,12 +92,97 @@ func TestLoadConfigResolvesRelativePathsAndRejectsInvalid(t *testing.T) {
 		{name: "file_mode_without_path", mutate: func(value map[string]any) {
 			value["handoff"] = map[string]any{"mode": HandoffModeFile}
 		}},
+		{name: "gateway_mode_recovery_marker_override", mutate: func(value map[string]any) {
+			value["handoff"] = map[string]any{"mode": HandoffModeGateway, "recovery_marker": "CUSTOM RESOLVED"}
+		}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			value := validConfigJSON()
 			testCase.mutate(value)
 			if _, err := LoadConfig(writeConfigFile(t, value)); err == nil {
+				t.Fatal("invalid configuration was accepted")
+			}
+		})
+	}
+}
+
+func TestLoadConfigPerCheckIntervalsAndRecoveryMarker(t *testing.T) {
+	value := validConfigJSON()
+	delete(value, "interval_minutes")
+	value["web"].(map[string]any)["interval_minutes"] = 1440
+	value["cli"].(map[string]any)["interval_minutes"] = 10080
+	value["registry_ack"].(map[string]any)["interval_minutes"] = 360
+	value["handoff"].(map[string]any)["recovery_marker"] = "RECOVERED"
+	configPath := writeConfigFile(t, value)
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemas.ValidateProductDeliveryConfigV1(raw); err != nil {
+		t.Fatalf("per-check interval config failed schema validation: %v", err)
+	}
+	config, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Web.IntervalMinutes != 1440 || config.CLI.IntervalMinutes != 10080 || config.RegistryACK.IntervalMinutes != 360 {
+		t.Fatalf("per-check intervals were not preserved: %+v", config)
+	}
+	if config.Handoff.RecoveryMarker != "RECOVERED" {
+		t.Fatalf("recovery marker was not preserved: %+v", config.Handoff)
+	}
+
+	legacy := validConfigJSON()
+	delete(legacy, "interval_minutes")
+	legacy["interval_minutes"] = 720
+	legacyConfig, err := LoadConfig(writeConfigFile(t, legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyConfig.Web.IntervalMinutes != 720 || legacyConfig.CLI.IntervalMinutes != 720 || legacyConfig.RegistryACK.IntervalMinutes != 720 {
+		t.Fatalf("legacy shared interval must remain a fallback: %+v", legacyConfig)
+	}
+
+	defaultMarker := validConfigJSON()
+	delete(defaultMarker, "interval_minutes")
+	defaultMarker["web"].(map[string]any)["interval_minutes"] = 1440
+	defaultMarker["cli"].(map[string]any)["interval_minutes"] = 10080
+	defaultMarker["registry_ack"].(map[string]any)["interval_minutes"] = 360
+	defaultConfig, err := LoadConfig(writeConfigFile(t, defaultMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultConfig.Handoff.RecoveryMarker != DefaultRecoveryMarker {
+		t.Fatalf("default recovery marker mismatch: %q", defaultConfig.Handoff.RecoveryMarker)
+	}
+
+	invalidValues := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{name: "partial_without_fallback", mutate: func(value map[string]any) {
+			delete(value, "interval_minutes")
+			value["web"].(map[string]any)["interval_minutes"] = 1440
+		}},
+		{name: "interval_over_max", mutate: func(value map[string]any) {
+			delete(value, "interval_minutes")
+			value["web"].(map[string]any)["interval_minutes"] = MaxIntervalMinutes + 1
+			value["cli"].(map[string]any)["interval_minutes"] = 10080
+			value["registry_ack"].(map[string]any)["interval_minutes"] = 360
+		}},
+		{name: "recovery_marker_newline", mutate: func(value map[string]any) {
+			value["handoff"].(map[string]any)["recovery_marker"] = "RESOLVED\nINJECT"
+		}},
+		{name: "recovery_marker_too_long", mutate: func(value map[string]any) {
+			value["handoff"].(map[string]any)["recovery_marker"] = strings.Repeat("R", 65)
+		}},
+	}
+	for _, testCase := range invalidValues {
+		t.Run(testCase.name, func(t *testing.T) {
+			invalid := validConfigJSON()
+			testCase.mutate(invalid)
+			if _, err := LoadConfig(writeConfigFile(t, invalid)); err == nil {
 				t.Fatal("invalid configuration was accepted")
 			}
 		})

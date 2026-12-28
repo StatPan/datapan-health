@@ -38,7 +38,7 @@
       "properties": {
         "source": { "enum": ["datapan-web-freshness", "datapan-cli-fallback", "datapan-registry-publication-ack"] },
         "target": { "enum": ["[web-catalog]", "[cli-release]", "[registry-ack]"] },
-        "state": { "enum": ["ok", "mismatch", "observation_failed"] },
+        "state": { "enum": ["ok", "mismatch", "observation_failed", "not_due"] },
         "reason": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-z0-9_]+(?:[,_][a-z0-9_]+)*$" },
         "alert_open": { "type": "boolean" },
         "alert_severity": { "enum": ["WARN", "CRITICAL"] }

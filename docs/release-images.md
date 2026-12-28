@@ -10,7 +10,7 @@ Ticket #66 adds the only repository-owned publisher:
 
 | Infra input | Docker target | Contents | Must not contain |
 | --- | --- | --- | --- |
-| `DATAPAN_HEALTH_IMAGE` | `runtime` | `/health-runner`, `/health-scheduler`, `/health-public` | `/health-archive`, `hf`, Python, Hugging Face dependencies |
+| `DATAPAN_HEALTH_IMAGE` | `runtime` | `/health-runner`, `/health-scheduler`, `/health-public`, `/health-product-delivery` | `/health-archive`, `hf`, Python, Hugging Face dependencies |
 | `DATAPAN_HEALTH_ARCHIVE_IMAGE` | `archive` | `/health-archive`, pinned `hf` CLI | Gatus runtime settings or an `HF_TOKEN` value |
 
 `runtime` is a scratch image. `archive` is intentionally separate because
@@ -46,7 +46,8 @@ image layers: that token must not appear in any of them. No network upload or
 real Hugging Face credential is used.
 
 Both image smoke and the build-only ARM64 inventory check the **linked**
-modules of all six Health binaries and the bundled CLI. The minimum versions
+modules of all eight Health binaries (including the product delivery monitor)
+and the bundled CLI. The minimum versions
 are Go 1.26.12 on the 1.26 line, `golang.org/x/net` v0.64.0 (CVE-2026-97044
 and CVE-2026-97047) and `golang.org/x/text` v0.41.0. Both modules must be
 present in the CLI. A passing version gate does not replace a new scan of
@@ -98,7 +99,7 @@ It does not deploy or grant package write access.
 The `datapan-health-runtime-evidence-<source_sha>` artifact contains
 `runtime.oci.tar`, `runtime-build-receipt.json`, `infra-image-inputs.env`,
 `sha256sums.txt` and `runtime-inventory.json`. The inventory describes linked
-packages in the six Health executables and bundled CLI, not just the source
+packages in the eight Health executables and bundled CLI, not just the source
 module graph. Verify the artifact ID and ZIP digest against the Actions API,
 then compare the archive SHA-256 and OCI manifest digest with the receipt and
 inventory. These are three distinct identities. Package versions are not a

@@ -181,8 +181,9 @@ execution, and Registry publication ACK timing. It keeps observation failures
 distinct from mismatch matches, never emits `RESOLVED` for an observation
 failure, and hands off only canonical product-delivery source/target incidents.
 See [product-delivery-monitor.md](docs/product-delivery-monitor.md) for the
-configuration, periodic invocation path, canonical one-line handoff contract,
-state/dedup/recovery rules, and isolated test boundary. This repository does
+configuration, independent per-check schedules, periodic invocation path,
+stable incident keys, UUID v5 delivery idempotency, separate liveness/freshness
+status file, recovery marker contract, and isolated test boundary. This repository does
 not deploy or activate it against live canonical inputs or external alert
 destinations.
 

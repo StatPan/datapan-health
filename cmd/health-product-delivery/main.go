@@ -31,14 +31,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if defaultState == "" {
 		defaultState = "data/product-delivery-state.json"
 	}
+	defaultStatus := os.Getenv("PRODUCT_DELIVERY_STATUS")
+	if defaultStatus == "" {
+		defaultStatus = "data/product-delivery-status.json"
+	}
 	configPath := flags.String("config", defaultConfig, "product delivery configuration path")
 	statePath := flags.String("state", defaultState, "durable product delivery state path")
-	once := flags.Bool("once", false, "run one pass and exit")
-	interval := flags.Duration("interval", 0, "override configured periodic interval")
+	statusPath := flags.String("status", defaultStatus, "separate liveness/freshness JSON status path")
+	once := flags.Bool("once", false, "run one scheduled pass and exit")
+	force := flags.Bool("force", false, "with -once, run every check immediately regardless of next_run_at")
+	interval := flags.Duration("interval", 0, "override periodic poll/heartbeat interval")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 {
+	if flags.NArg() != 0 || (*force && !*once) {
 		fmt.Fprintln(stderr, "product delivery configuration is not ready")
 		return 2
 	}
@@ -52,13 +58,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "product delivery handoff configuration is not ready")
 		return 1
 	}
-	engine, err := productdelivery.NewEngine(config, *statePath, sender)
+	engine, err := productdelivery.NewEngine(config, *statePath, *statusPath, sender)
 	if err != nil {
 		fmt.Fprintln(stderr, "product delivery engine is not ready")
 		return 1
 	}
 	if *once {
-		report, passErr := engine.RunOnce(ctx, time.Now().UTC())
+		var report productdelivery.Report
+		var passErr error
+		if *force {
+			report, passErr = engine.RunForced(ctx, time.Now().UTC())
+		} else {
+			report, passErr = engine.RunOnce(ctx, time.Now().UTC())
+		}
 		if encodeErr := encodeReport(stdout, report); encodeErr != nil {
 			fmt.Fprintln(stderr, "product delivery report could not be written")
 			return 1

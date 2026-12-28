@@ -87,6 +87,9 @@ var productDeliveryConfigV1Schema []byte
 //go:embed datapan.health-product-delivery-report.v1.schema.json
 var productDeliveryReportV1Schema []byte
 
+//go:embed datapan.health-product-delivery-status.v1.schema.json
+var productDeliveryStatusV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -160,6 +163,9 @@ var (
 	productDeliveryReportV1Once        sync.Once
 	productDeliveryReportV1            *jsonschema.Schema
 	productDeliveryReportV1Err         error
+	productDeliveryStatusV1Once        sync.Once
+	productDeliveryStatusV1            *jsonschema.Schema
+	productDeliveryStatusV1Err         error
 )
 
 var (
@@ -366,6 +372,15 @@ func ValidateProductDeliveryReportV1(data []byte) error {
 		productDeliveryReportV1, productDeliveryReportV1Err = compile(productDeliveryReportV1Schema, "https://schemas.datapan.dev/datapan.health-product-delivery-report.v1.schema.json")
 	})
 	return validate(data, productDeliveryReportV1, productDeliveryReportV1Err, "product delivery report")
+}
+
+// ValidateProductDeliveryStatusV1 validates the separate non-SQLite JSON
+// liveness/freshness status file.
+func ValidateProductDeliveryStatusV1(data []byte) error {
+	productDeliveryStatusV1Once.Do(func() {
+		productDeliveryStatusV1, productDeliveryStatusV1Err = compile(productDeliveryStatusV1Schema, "https://schemas.datapan.dev/datapan.health-product-delivery-status.v1.schema.json")
+	})
+	return validate(data, productDeliveryStatusV1, productDeliveryStatusV1Err, "product delivery status")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned
