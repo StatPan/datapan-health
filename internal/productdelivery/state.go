@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var errProductDeliveryState = errors.New("product delivery state unavailable")
@@ -25,8 +26,9 @@ func newState() State {
 			"cli":          {},
 			"registry_ack": {},
 		},
-		Alerts:  make(map[string]AlertState),
-		Pending: make(map[string]PendingDelivery),
+		Alerts:   make(map[string]AlertState),
+		Pending:  make(map[string]PendingDelivery),
+		Deferred: make(map[string]DeferredObservation),
 	}
 }
 
@@ -71,6 +73,9 @@ func normalizeState(state *State) {
 	if state.Alerts == nil {
 		state.Alerts = make(map[string]AlertState)
 	}
+	if state.Deferred == nil {
+		state.Deferred = make(map[string]DeferredObservation)
+	}
 	for key, alert := range state.Alerts {
 		if alert.AlertSentAt.IsZero() {
 			alert.AlertSentAt = alert.LastSentAt
@@ -86,7 +91,7 @@ func normalizeState(state *State) {
 }
 
 func validateState(state State) error {
-	if state.SchemaVersion != StateSchemaVersion || state.Alerts == nil || state.Checks == nil || state.Pending == nil {
+	if state.SchemaVersion != StateSchemaVersion || state.Alerts == nil || state.Checks == nil || state.Pending == nil || state.Deferred == nil {
 		return errProductDeliveryState
 	}
 	for name, check := range state.Checks {
@@ -121,6 +126,23 @@ func validateState(state State) error {
 				return errProductDeliveryState
 			}
 		default:
+			return errProductDeliveryState
+		}
+	}
+	for key, deferred := range state.Deferred {
+		definition, ok := definitionForSource(deferred.Source)
+		if !ok || deferred.Target != definition.target || alertKey(deferred.Source, deferred.Target) != key || deferred.ObservedAt.IsZero() || deferred.ObservedAt.Location() != time.UTC || strings.TrimSpace(deferred.Reason) == "" || strings.ContainsAny(deferred.Reason, "\r\n") || strings.ContainsAny(deferred.Detail, "\r\n") || utf8.RuneCountInString(deferred.Detail) > maxHandoffDetailRunes {
+			return errProductDeliveryState
+		}
+		switch deferred.State {
+		case StateOK, StateMismatch, StateObservationFailed:
+		default:
+			return errProductDeliveryState
+		}
+		if deferred.Severity != "" && !validSeverity(deferred.Severity) {
+			return errProductDeliveryState
+		}
+		if deferred.MatchConfirmed && deferred.State != StateOK {
 			return errProductDeliveryState
 		}
 	}

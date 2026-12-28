@@ -177,13 +177,50 @@ type PendingDelivery struct {
 	RecoveryMarker string    `json:"recovery_marker,omitempty"`
 }
 
+type DeferredObservation struct {
+	Source         string    `json:"source"`
+	Target         string    `json:"target"`
+	State          string    `json:"state"`
+	Reason         string    `json:"reason"`
+	Severity       string    `json:"severity,omitempty"`
+	Detail         string    `json:"detail,omitempty"`
+	MatchConfirmed bool      `json:"match_confirmed,omitempty"`
+	ObservedAt     time.Time `json:"observed_at"`
+}
+
+func deferredObservationFromResult(result Result, observedAt time.Time) DeferredObservation {
+	return DeferredObservation{
+		Source:         result.Source,
+		Target:         result.Target,
+		State:          result.State,
+		Reason:         result.Reason,
+		Severity:       result.Severity,
+		Detail:         result.Detail,
+		MatchConfirmed: result.MatchConfirmed,
+		ObservedAt:     observedAt.UTC(),
+	}
+}
+
+func (deferred DeferredObservation) result() Result {
+	return Result{
+		Source:         deferred.Source,
+		Target:         deferred.Target,
+		State:          deferred.State,
+		Reason:         deferred.Reason,
+		Severity:       deferred.Severity,
+		Detail:         deferred.Detail,
+		MatchConfirmed: deferred.MatchConfirmed,
+	}
+}
+
 type State struct {
-	SchemaVersion      string                        `json:"schema_version"`
-	LastPassAt         time.Time                     `json:"last_pass_at,omitempty"`
-	Checks             map[string]CheckScheduleState `json:"checks,omitempty"`
-	Alerts             map[string]AlertState         `json:"alerts"`
-	Pending            map[string]PendingDelivery    `json:"pending,omitempty"`
-	TransitionSequence uint64                        `json:"transition_sequence,omitempty"`
+	SchemaVersion      string                         `json:"schema_version"`
+	LastPassAt         time.Time                      `json:"last_pass_at,omitempty"`
+	Checks             map[string]CheckScheduleState  `json:"checks,omitempty"`
+	Alerts             map[string]AlertState          `json:"alerts"`
+	Pending            map[string]PendingDelivery     `json:"pending,omitempty"`
+	Deferred           map[string]DeferredObservation `json:"deferred,omitempty"`
+	TransitionSequence uint64                         `json:"transition_sequence,omitempty"`
 }
 
 type checkDefinition struct {

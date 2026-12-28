@@ -292,13 +292,14 @@ func TestStatusConcurrentStateLockFailurePreservesNewerHistory(t *testing.T) {
 	}
 	lock.Close()
 
-	// The earlier pass completes at an older timestamp and must not erase the
-	// newer error or move the heartbeat backward.
+	// The earlier successful pass completes at an older timestamp: its success
+	// history is merged independently while the newer error outcome and
+	// heartbeat are retained.
 	if _, err := fixture.engine().RunOnce(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
 	status, _, _ = readStatusFile(t, fixture.statusPath)
-	if status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now.Add(time.Minute)) || !status.ProcessHeartbeatAt.Equal(now.Add(time.Minute)) || !status.LastPassAt.Equal(now.Add(time.Minute)) || status.ConsecutiveErrors != 1 || status.LastSuccessAt != nil {
+	if status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now.Add(time.Minute)) || !status.ProcessHeartbeatAt.Equal(now.Add(time.Minute)) || !status.LastPassAt.Equal(now.Add(time.Minute)) || status.ConsecutiveErrors != 1 || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(now) {
 		t.Fatalf("older pass regressed concurrent status history: %+v", status)
 	}
 

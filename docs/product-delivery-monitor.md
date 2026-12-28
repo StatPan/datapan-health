@@ -113,7 +113,13 @@ Rules:
   a matching observation in the same pass emits `RESOLVED`. A failed recovery
   keeps the open alert and retries the same transition; if the incident
   recurs while that recovery retry is pending, the pending `RESOLVED` is
-  delivered first and the current mismatch then opens a new alert.
+  delivered first and the current mismatch then opens a new alert. A due
+  observation that completes while its pending retry still fails keeps the
+  configured cadence (its next run is advanced and its result is persisted as
+  a deferred observation); once the pending transition is accepted, the
+  deferred observation is applied before any newer result. Send outages
+  therefore never cause checks to run at heartbeat frequency or lose the
+  observed recurrence.
 - Observation failures remain their own state and hand off a WARN alert; an
   open mismatch alert stays open through observation failures.
 - Duplicate alerts for the same source/target and severity are suppressed for
@@ -165,10 +171,10 @@ check. A not-due heartbeat tick advances `last_pass_at` and
 `process_heartbeat_at` but preserves each check's last execution/success
 times. Status updates are serialized with a private adjacent lock file and
 merge by timestamp so a concurrent failed pass (for example
-`state_unavailable`) cannot erase a newer recorded error or move timestamps
-backward. An interrupted scheduled pass does not advance schedules or record
-status for checks it did not apply, so those checks remain due on the next
-pass.
+`state_unavailable`) cannot erase a newer recorded error, discard a completed
+successful pass's `last_success_at`, or move timestamps backward. An
+interrupted scheduled pass does not advance schedules or record status for
+checks it did not complete, so those checks remain due on the next pass.
 
 ## Configuration and operation
 

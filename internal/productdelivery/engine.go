@@ -185,9 +185,11 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		errorClasses = append(errorClasses, "context_canceled")
 	}
 
-	// Reconcile any pending delivery before applying the current observation.
-	// A retry uses the persisted transition identity and body; once delivered,
-	// the current result is applied against the resulting alert state.
+	// Reconcile any pending delivery before applying a deferred or current
+	// observation. Retries use the persisted transition identity and body; a
+	// completed observation is retained and its schedule is advanced even while
+	// its transition remains blocked, so a send outage cannot increase check
+	// cadence or discard observed state.
 	cancelledThisPass := make(map[string]bool)
 	for _, outcome := range outcomes {
 		if outcome.ran && ctx.Err() != nil {
@@ -218,8 +220,19 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
 			}
 		}
+		if !pendingBlocked {
+			if deferred, exists := state.Deferred[key]; exists {
+				acted = true
+				delete(state.Deferred, key)
+				if _, applyErr := engine.applyResult(ctx, &state, &report, deferred.result(), now); applyErr != nil {
+					passErrors = append(passErrors, applyErr)
+					errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
+				}
+			}
+		}
+		_, pendingRemains := state.Pending[key]
 		switch {
-		case outcome.ran && !pendingBlocked:
+		case outcome.ran && !pendingRemains:
 			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
 			report.Checks = append(report.Checks, checkReport)
 			if applyErr != nil {
@@ -228,6 +241,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
 		case outcome.ran:
+			state.Deferred[key] = deferredObservationFromResult(outcome.result, now)
+			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
 			report.Checks = append(report.Checks, checkReportFromResult(state, outcome.definition, outcome.result))
 		case outcome.skipped:
 			report.Checks = append(report.Checks, skippedCheckReport(state, outcome.definition))

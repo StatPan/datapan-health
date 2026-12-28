@@ -83,6 +83,7 @@ func (status *Status) recordCheck(name string, result Result, now time.Time, con
 	check := status.Checks[name]
 	check.IntervalMinutes = statusIntervalMinutes(config, name)
 	if check.LastPassAt != nil && now.Before(*check.LastPassAt) {
+		mergeHistoricalCheckOutcome(&check, result, now)
 		status.Checks[name] = check
 		return
 	}
@@ -99,15 +100,44 @@ func (status *Status) recordCheck(name string, result Result, now time.Time, con
 	status.Checks[name] = check
 }
 
+// mergeHistoricalCheckOutcome preserves independently timestamped success and
+// error history from a concurrent older pass without replacing the newer
+// pass's outcome or consecutive failure state.
+func mergeHistoricalCheckOutcome(check *CheckStatus, result Result, now time.Time) {
+	if result.State == StateObservationFailed {
+		if check.LastErrorAt == nil || now.After(*check.LastErrorAt) {
+			check.LastErrorAt = utcTimePointer(now)
+			check.LastError = result.Reason
+		}
+		return
+	}
+	if check.LastSuccessAt == nil || now.After(*check.LastSuccessAt) {
+		check.LastSuccessAt = utcTimePointer(now)
+	}
+}
+
 func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, acted bool) {
 	now = now.UTC()
 	errorClasses = uniqueStrings(errorClasses)
 	status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, now)
+	hasError := len(errorClasses) > 0
+	if hasError {
+		errorClass := strings.Join(errorClasses, ",")
+		if len(errorClass) > 128 {
+			errorClass = errorClass[:128]
+		}
+		if status.LastErrorAt == nil || now.After(*status.LastErrorAt) {
+			status.LastErrorAt = utcTimePointer(now)
+			status.LastError = errorClass
+		}
+	} else if acted && (status.LastSuccessAt == nil || now.After(*status.LastSuccessAt)) {
+		status.LastSuccessAt = utcTimePointer(now)
+	}
 	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
 		return
 	}
 	status.LastPassAt = now
-	if len(errorClasses) > 0 {
+	if hasError {
 		status.LastErrorAt = utcTimePointer(now)
 		status.LastError = strings.Join(errorClasses, ",")
 		if len(status.LastError) > 128 {

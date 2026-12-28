@@ -1112,6 +1112,138 @@ func TestEnginePendingRecoveryRecurrenceIsNotSwallowed(t *testing.T) {
 	}
 }
 
+func TestEnginePendingFailurePreservesCadenceAndAppliesDeferredObservation(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Web.IntervalMinutes = 360
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 1440
+	sender := &attemptSender{failBefore: 10}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("expected initial warning send failure")
+	}
+	due := now.Add(6 * time.Hour)
+	report, err := engine.RunOnce(context.Background(), due)
+	if err == nil || findCheck(report, SourceWeb).State != StateMismatch {
+		t.Fatalf("expected due mismatch observation with failed pending retry: report=%+v err=%v", report, err)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(due.Add(6 * time.Hour)) {
+		t.Fatalf("pending retry failure must still advance due schedule: next=%s", state.Checks["web"].NextRunAt)
+	}
+	if deferred, ok := state.Deferred[alertKey(SourceWeb, TargetWeb)]; !ok || deferred.State != StateMismatch {
+		t.Fatalf("completed blocked observation must be retained durably: %+v", state.Deferred)
+	}
+	report, err = engine.RunOnce(context.Background(), due.Add(time.Minute))
+	if err == nil || findCheck(report, SourceWeb).State != StateNotDue {
+		t.Fatalf("next heartbeat must not repeat due check: report=%+v err=%v", report, err)
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	if status.Checks["web"].LastPassAt == nil || !status.Checks["web"].LastPassAt.Equal(due) {
+		t.Fatalf("blocked observation status timestamp changed: %+v", status.Checks["web"])
+	}
+	sender.SetFailBefore(0)
+	report, err = engine.RunOnce(context.Background(), due.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("pending reconciliation pass failed: %v", err)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Pending) != 0 || len(state.Deferred) != 0 {
+		t.Fatalf("reconciled warning and deferred observation must clear state: pending=%+v deferred=%+v", state.Pending, state.Deferred)
+	}
+	alert, open := state.Alerts[alertKey(SourceWeb, TargetWeb)]
+	if !open || alert.Severity != SeverityWARN {
+		t.Fatalf("deferred mismatch must preserve open warning alert: %+v", state.Alerts)
+	}
+	if webCheck := findCheck(report, SourceWeb); webCheck.State != StateNotDue || !webCheck.AlertOpen || webCheck.AlertSeverity != SeverityWARN {
+		t.Fatalf("reconciled skipped report must expose open alert: %+v", webCheck)
+	}
+	if len(sender.Attempts()) != 4 {
+		t.Fatalf("expected one reconciled warning send without duplicate observation: attempts=%d", len(sender.Attempts()))
+	}
+}
+
+func TestEngineDeferredRecurrenceDuringPendingRecoveryIsNotSwallowed(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 1440
+	sender := &attemptSender{}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("match")
+	sender.SetFailBefore(2)
+	if _, err := engine.RunOnce(context.Background(), now.Add(time.Hour)); err == nil {
+		t.Fatal("expected failed recovery")
+	}
+	fixture.setWeb("lag")
+	sender.SetFailBefore(len(sender.Attempts()) + 1)
+	recurrenceAt := now.Add(2 * time.Hour)
+	report, err := engine.RunOnce(context.Background(), recurrenceAt)
+	if err == nil || findCheck(report, SourceWeb).State != StateMismatch {
+		t.Fatalf("expected due recurrence observation with failed recovery retry: report=%+v err=%v", report, err)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(recurrenceAt.Add(time.Hour)) {
+		t.Fatalf("blocked recovery retry must still advance due schedule: next=%s", state.Checks["web"].NextRunAt)
+	}
+	if deferred, ok := state.Deferred[alertKey(SourceWeb, TargetWeb)]; !ok || deferred.State != StateMismatch {
+		t.Fatalf("recurrence must be retained as deferred observation: %+v", state.Deferred)
+	}
+	sender.SetFailBefore(0)
+	report, err = engine.RunOnce(context.Background(), recurrenceAt.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("reconciled recurrence pass failed: %v", err)
+	}
+	if len(report.Handoff) != 2 || report.Handoff[0].Kind != EventResolved || report.Handoff[1].Kind != EventAlert {
+		t.Fatalf("deferred recurrence must resolve then re-alert: report=%+v", report.Handoff)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 5 {
+		t.Fatalf("expected alert, failed recovery, failed recovery retry, reconciled recovery, recurrence alert; got %d", len(attempts))
+	}
+	if attempts[1].DeliveryID != attempts[2].DeliveryID || attempts[2].DeliveryID != attempts[3].DeliveryID || attempts[2].gatewayPayload() != attempts[3].gatewayPayload() {
+		t.Fatalf("recovery retry must keep persisted identity/body: %+v vs %+v", attempts[2], attempts[3])
+	}
+	if attempts[4].Level != SeverityWARN || attempts[4].DeliveryID == attempts[3].DeliveryID || !strings.HasPrefix(attempts[4].gatewaySummary(), "[web-catalog] mismatch: web_snapshot_lag") {
+		t.Fatalf("deferred recurrence must emit a fresh alert: %+v", attempts[4])
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Pending) != 0 || len(state.Deferred) != 0 {
+		t.Fatalf("deferred recurrence reconciliation must clear state: pending=%+v deferred=%+v", state.Pending, state.Deferred)
+	}
+	alert, open := state.Alerts[alertKey(SourceWeb, TargetWeb)]
+	if !open || alert.Severity != SeverityWARN {
+		t.Fatalf("deferred recurrence must leave alert open: %+v", state.Alerts)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")
