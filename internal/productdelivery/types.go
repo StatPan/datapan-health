@@ -162,8 +162,26 @@ type AlertState struct {
 	LastReason  string    `json:"last_reason"`
 }
 
+type CheckObservedState struct {
+	State      string    `json:"state"`
+	Reason     string    `json:"reason"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
 type CheckScheduleState struct {
-	NextRunAt time.Time `json:"next_run_at,omitempty"`
+	NextRunAt    time.Time           `json:"next_run_at,omitempty"`
+	LastObserved *CheckObservedState `json:"last_observed,omitempty"`
+}
+
+func checkScheduleAfterObservation(result Result, nextRunAt, observedAt time.Time) CheckScheduleState {
+	return CheckScheduleState{
+		NextRunAt: nextRunAt,
+		LastObserved: &CheckObservedState{
+			State:      result.State,
+			Reason:     result.Reason,
+			ObservedAt: observedAt.UTC(),
+		},
+	}
 }
 
 type PendingDelivery struct {

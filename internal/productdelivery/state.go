@@ -247,6 +247,16 @@ func validateState(state State) error {
 		if !check.NextRunAt.IsZero() && check.NextRunAt.Location() != time.UTC {
 			return errProductDeliveryState
 		}
+		if observed := check.LastObserved; observed != nil {
+			if observed.ObservedAt.IsZero() || observed.ObservedAt.Location() != time.UTC || strings.TrimSpace(observed.Reason) == "" || strings.ContainsAny(observed.Reason, "\r\n") {
+				return errProductDeliveryState
+			}
+			switch observed.State {
+			case StateOK, StateMismatch, StateObservationFailed:
+			default:
+				return errProductDeliveryState
+			}
+		}
 	}
 	for key, alert := range state.Alerts {
 		definition, ok := definitionForSource(alert.Source)

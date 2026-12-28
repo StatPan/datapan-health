@@ -263,7 +263,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			// persists any pending transition before send, so a process death
 			// during handoff cannot re-run a completed check early.
 			previousCheck := state.Checks[outcome.name]
-			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
 			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
 			report.Checks = append(report.Checks, checkReport)
 			if applyErr != nil {
@@ -276,7 +276,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 		case outcome.ran:
 			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
-			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+			state.Checks[outcome.name] = checkScheduleAfterObservation(outcome.result, now.Add(engine.config.intervalForSource(outcome.definition.source)), now)
 			report.Checks = append(report.Checks, checkReportFromResult(state, outcome.definition, outcome.result))
 		case outcome.skipped:
 			report.Checks = append(report.Checks, skippedCheckReport(state, outcome.definition))
@@ -302,6 +302,16 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				continue
 			}
 			status.recordCheck(record.name, record.result, now, engine.config)
+		}
+		for _, name := range []string{"web", "cli", "registry_ack"} {
+			observed := state.Checks[name].LastObserved
+			if observed == nil {
+				continue
+			}
+			if current := status.Checks[name].LastPassAt; current != nil && !observed.ObservedAt.After(*current) {
+				continue
+			}
+			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
 		}
 		status.recordPassOutcome(now, errorClasses, acted)
 	})

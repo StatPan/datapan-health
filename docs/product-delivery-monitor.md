@@ -188,9 +188,13 @@ check. A not-due heartbeat tick advances `last_pass_at` and
 times. Status updates are serialized with a private adjacent lock file and
 merge by timestamp so a concurrent failed pass (for example
 `state_unavailable`) cannot erase a newer recorded error, discard a completed
-successful pass's `last_success_at`, or move timestamps backward. An
-interrupted scheduled pass does not advance schedules or record status for
-checks it did not complete, so those checks remain due on the next pass.
+successful pass's `last_success_at`, or move timestamps backward. Each check's durable schedule state also records its last observed
+outcome (state, reason, timestamp) in the same atomic state write; on restart
+the engine reconciles the separate status file from that durable observation
+if the process stopped between saving state and updating status, so per-check
+error/success history is not lost. An interrupted scheduled pass does not
+advance schedules or record status for checks it did not complete, so those
+checks remain due on the next pass.
 
 ## Configuration and operation
 

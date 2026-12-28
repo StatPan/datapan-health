@@ -1576,6 +1576,51 @@ func TestEnginePersistedPendingCarriesScheduleAcrossInterruption(t *testing.T) {
 	}
 }
 
+func TestEngineInterruptedObservationStatusReconciledOnRestart(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 10080
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	due := start.Add(7 * 24 * time.Hour)
+	fixture.mu.Lock()
+	fixture.webStatus = 503
+	fixture.mu.Unlock()
+	interrupted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, panicSender{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected simulated interruption")
+			}
+		}()
+		_, _ = interrupted.RunOnce(ctx, due)
+	}()
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, exists := state.Pending[alertKey(SourceWeb, TargetWeb)]
+	if !exists || pending.Reason != "web_public_catalog_lookup_failed" || !state.Checks["web"].NextRunAt.Equal(due.Add(7*24*time.Hour)) {
+		t.Fatalf("unexpected pending=%+v next=%v", pending, state.Checks["web"].NextRunAt)
+	}
+	if _, err := fixture.engine().RunOnce(ctx, due.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	check := status.Checks["web"]
+	if check.LastPassAt == nil || !check.LastPassAt.Equal(due) || check.LastErrorAt == nil || !check.LastErrorAt.Equal(due) || check.LastError != pending.Reason || check.ConsecutiveErrors != 1 {
+		t.Fatalf("interrupted observation status not reconciled: %+v", check)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")
