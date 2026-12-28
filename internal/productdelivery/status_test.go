@@ -548,6 +548,102 @@ func TestStatusInterruptedPassRetainsKnownSendFailure(t *testing.T) {
 	}
 }
 
+type concurrentProgressSender struct {
+	firstEntered  chan struct{}
+	releaseFirst  chan struct{}
+	secondEntered chan struct{}
+	releaseSecond chan struct{}
+}
+
+func (sender *concurrentProgressSender) Send(_ context.Context, message HandoffMessage) error {
+	if message.Source == SourceWeb {
+		close(sender.firstEntered)
+		<-sender.releaseFirst
+		return errHandoffUnavailable
+	}
+	if message.Source == SourceCLI {
+		close(sender.secondEntered)
+		<-sender.releaseSecond
+	}
+	return nil
+}
+
+func TestStatusConcurrentPassRetainsCompletedSendFailure(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	baseline := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	fixture.setCLI("old")
+	sender := &concurrentProgressSender{
+		firstEntered:  make(chan struct{}),
+		releaseFirst:  make(chan struct{}),
+		secondEntered: make(chan struct{}),
+		releaseSecond: make(chan struct{}),
+	}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := baseline.Add(2 * time.Minute)
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.RunOnce(context.Background(), start)
+		done <- err
+	}()
+	select {
+	case <-sender.firstEntered:
+	case <-time.After(5 * time.Second):
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("web handoff did not start")
+	}
+	if _, err := fixture.engine().RunOnce(context.Background(), start.Add(time.Second)); err == nil {
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("expected state lock contention failure")
+	}
+	close(sender.releaseFirst)
+	select {
+	case <-sender.secondEntered:
+	case <-time.After(5 * time.Second):
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("CLI handoff did not start")
+	}
+	mid, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal(err)
+	}
+	close(sender.releaseSecond)
+	if sendErr := <-done; sendErr == nil {
+		t.Fatal("expected completed handoff failure")
+	}
+	final, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.engine().RunOnce(context.Background(), start.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mid.LastError, "handoff_send_failed") || !strings.Contains(final.LastError, "handoff_send_failed") {
+		t.Fatalf("concurrent pass hid completed send failure: mid=%+v final=%+v", mid, final)
+	}
+	if !strings.Contains(after.LastError, "handoff_send_failed") || after.LastSuccessAt == nil || !after.LastSuccessAt.Equal(start.Add(10*time.Second)) {
+		t.Fatalf("successful retry lost concurrent send failure history: %+v", after)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

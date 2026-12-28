@@ -133,6 +133,8 @@ func (status *Status) recordPassOutcomeWithProgress(now time.Time, errorClasses 
 		if status.LastErrorAt == nil || now.After(*status.LastErrorAt) {
 			status.LastErrorAt = utcTimePointer(now)
 			status.LastError = errorClass
+		} else {
+			status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
 		}
 	} else if acted && (status.LastSuccessAt == nil || now.After(*status.LastSuccessAt)) {
 		status.LastSuccessAt = utcTimePointer(now)
@@ -143,10 +145,7 @@ func (status *Status) recordPassOutcomeWithProgress(now time.Time, errorClasses 
 	status.LastPassAt = now
 	if hasError {
 		status.LastErrorAt = utcTimePointer(now)
-		status.LastError = strings.Join(errorClasses, ",")
-		if len(status.LastError) > 128 {
-			status.LastError = status.LastError[:128]
-		}
+		status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
 		if !errorsAlreadyCounted {
 			status.ConsecutiveErrors++
 		}
@@ -167,12 +166,18 @@ func (status *Status) recordProgressErrors(now time.Time, errorClasses []string)
 	if len(errorClasses) == 0 {
 		return false
 	}
-	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
-		return false
-	}
 	errorClass := strings.Join(errorClasses, ",")
 	if len(errorClass) > 128 {
 		errorClass = errorClass[:128]
+	}
+	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
+		if status.LastErrorAt == nil || now.After(*status.LastErrorAt) {
+			status.LastErrorAt = utcTimePointer(now)
+			status.LastError = errorClass
+		} else {
+			status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
+		}
+		return false
 	}
 	if status.LastErrorAt == nil || now.After(*status.LastErrorAt) {
 		status.LastErrorAt = utcTimePointer(now)
@@ -181,9 +186,25 @@ func (status *Status) recordProgressErrors(now time.Time, errorClasses []string)
 		return true
 	}
 	if now.Equal(*status.LastErrorAt) {
-		status.LastError = errorClass
+		status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
 	}
 	return false
+}
+
+// mergeStatusErrorClasses retains classifications reported by concurrent
+// passes when a newer timestamp already owns the status slot. This keeps known
+// failures visible without moving timestamps backward or counting a pass twice.
+func mergeStatusErrorClasses(existing string, errorClasses []string) string {
+	classes := make([]string, 0, len(errorClasses)+1)
+	if existing != "" {
+		classes = append(classes, strings.Split(existing, ",")...)
+	}
+	classes = append(classes, errorClasses...)
+	merged := strings.Join(uniqueStrings(classes), ",")
+	if len(merged) > 128 {
+		merged = merged[:128]
+	}
+	return merged
 }
 
 func laterUTC(current, candidate time.Time) time.Time {
