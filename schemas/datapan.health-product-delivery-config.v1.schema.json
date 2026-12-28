@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-product-delivery-config.v1.schema.json",
+  "title": "Datapan Health product delivery monitor configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "interval_minutes", "web", "cli", "registry_ack", "handoff"],
+  "properties": {
+    "schema_version": { "const": "datapan.health-product-delivery-config.v1" },
+    "interval_minutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+    "web": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approved_catalog_url", "public_catalog_url", "request_timeout_seconds"],
+      "properties": {
+        "approved_catalog_url": { "$ref": "#/$defs/url" },
+        "public_catalog_url": { "$ref": "#/$defs/url" },
+        "request_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 30 }
+      }
+    },
+    "cli": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binary_path", "execution_timeout_seconds"],
+      "not": { "required": ["approved_version", "approved_version_url"] },
+      "anyOf": [
+        { "required": ["approved_version"] },
+        { "required": ["approved_version_url"] }
+      ],
+      "properties": {
+        "binary_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "approved_version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "approved_version_url": { "$ref": "#/$defs/url" },
+        "execution_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 30 }
+      }
+    },
+    "registry_ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approved_publication_url", "ack_url_template", "request_timeout_seconds"],
+      "properties": {
+        "approved_publication_url": { "$ref": "#/$defs/url" },
+        "ack_url_template": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\{source_sha\\}" },
+        "request_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 30 }
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["gateway", "file"] },
+        "gateway_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,80}$" },
+        "gateway_token_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,80}$" },
+        "outbox_path": { "type": "string", "minLength": 1, "maxLength": 1024 }
+      },
+      "if": { "properties": { "mode": { "const": "file" } }, "required": ["mode"] },
+      "then": { "required": ["outbox_path"] }
+    }
+  },
+  "$defs": {
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^https?://[^\\s@]+$"
+    }
+  }
+}

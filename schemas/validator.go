@@ -81,6 +81,12 @@ var healthSpecSweepV1Schema []byte
 //go:embed datapan.health-coverage-lookup.v1.schema.json
 var healthCoverageLookupV1Schema []byte
 
+//go:embed datapan.health-product-delivery-config.v1.schema.json
+var productDeliveryConfigV1Schema []byte
+
+//go:embed datapan.health-product-delivery-report.v1.schema.json
+var productDeliveryReportV1Schema []byte
+
 var (
 	healthProbeOnce                    sync.Once
 	healthProbe                        *jsonschema.Schema
@@ -148,6 +154,12 @@ var (
 	healthCoverageLookupV1Once         sync.Once
 	healthCoverageLookupV1             *jsonschema.Schema
 	healthCoverageLookupV1Err          error
+	productDeliveryConfigV1Once        sync.Once
+	productDeliveryConfigV1            *jsonschema.Schema
+	productDeliveryConfigV1Err         error
+	productDeliveryReportV1Once        sync.Once
+	productDeliveryReportV1            *jsonschema.Schema
+	productDeliveryReportV1Err         error
 )
 
 var (
@@ -336,6 +348,24 @@ func ValidateHealthCoverageLookupV1(data []byte) error {
 		healthCoverageLookupV1, healthCoverageLookupV1Err = compile(healthCoverageLookupV1Schema, "https://schemas.datapan.dev/datapan.health-coverage-lookup.v1.schema.json")
 	})
 	return validate(data, healthCoverageLookupV1, healthCoverageLookupV1Err, "health coverage lookup v1")
+}
+
+// ValidateProductDeliveryConfigV1 validates the bounded, credential-free
+// product delivery monitor configuration.
+func ValidateProductDeliveryConfigV1(data []byte) error {
+	productDeliveryConfigV1Once.Do(func() {
+		productDeliveryConfigV1, productDeliveryConfigV1Err = compile(productDeliveryConfigV1Schema, "https://schemas.datapan.dev/datapan.health-product-delivery-config.v1.schema.json")
+	})
+	return validate(data, productDeliveryConfigV1, productDeliveryConfigV1Err, "product delivery config")
+}
+
+// ValidateProductDeliveryReportV1 validates the redacted product delivery
+// monitor report emitted by the isolated command.
+func ValidateProductDeliveryReportV1(data []byte) error {
+	productDeliveryReportV1Once.Do(func() {
+		productDeliveryReportV1, productDeliveryReportV1Err = compile(productDeliveryReportV1Schema, "https://schemas.datapan.dev/datapan.health-product-delivery-report.v1.schema.json")
+	})
+	return validate(data, productDeliveryReportV1, productDeliveryReportV1Err, "product delivery report")
 }
 
 // HealthRegistryOperationsPageV2SchemaSHA256 returns the exact Health-owned

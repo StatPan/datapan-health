@@ -173,6 +173,19 @@ proves provider entitlement, quota, call safety, or live provider health; the
 ten service canaries remain a separate observation input and scheduler boundary.
 The October manifest is not a runtime probe-admission pin.
 
+## Product delivery monitor
+
+`cmd/health-product-delivery` is a separate read-only monitor for product
+delivery results: web public catalog readback, isolated deployed CLI version
+execution, and Registry publication ACK timing. It keeps observation failures
+distinct from mismatch matches, never emits `RESOLVED` for an observation
+failure, and hands off only canonical product-delivery source/target incidents.
+See [product-delivery-monitor.md](docs/product-delivery-monitor.md) for the
+configuration, periodic invocation path, canonical one-line handoff contract,
+state/dedup/recovery rules, and isolated test boundary. This repository does
+not deploy or activate it against live canonical inputs or external alert
+destinations.
+
 ## Registry API metadata directory
 
 `config/registry/api-metadata.v1.json` is a bounded, redacted projection of the

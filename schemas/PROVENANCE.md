@@ -75,3 +75,11 @@ Observation-only receipts can report only an indeterminate 2xx with
 `response_http_failure`. The schema does not treat either as a complete API
 availability or credential diagnosis, and synthetic schema fixtures do not
 prove live provider behavior.
+
+`datapan.health-product-delivery-config.v1.schema.json` and
+`datapan.health-product-delivery-report.v1.schema.json` are Health-owned
+contracts for the separate product-delivery mismatch monitor (`cmd/health-product-delivery`,
+`internal/productdelivery`). They are not provider-observation, public-status,
+or deployment schemas. The configuration schema rejects credential-bearing and
+non-HTTP(S) URLs; the report schema carries only fixed source/target keys,
+states, reasons, alert status, and handoff event kinds.
