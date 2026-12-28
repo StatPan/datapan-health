@@ -1367,6 +1367,158 @@ func TestEngineDeferredQueueCoalescesRepeatedObservationsAcrossOverflow(t *testi
 	}
 }
 
+func TestEngineCurrentObservationStaysBehindRemainingDeferredQueue(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 10
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	fixture.setWeb("lag")
+	fixture.sender.FailNext(1)
+	if _, err := fixture.engine().RunOnce(ctx, start); err == nil {
+		t.Fatal("expected initial pending warning")
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := alertKey(SourceWeb, TargetWeb)
+	fixture.setWeb("lag")
+	lag := CheckWeb(ctx, fixture.config.Web, start)
+	fixture.setWeb("count")
+	count := CheckWeb(ctx, fixture.config.Web, start)
+	fixture.setWeb("match")
+	match := CheckWeb(ctx, fixture.config.Web, start)
+	chain := make([]DeferredObservation, 0, MaxDeferredReplayPerPass+1)
+	for index := 0; index < MaxDeferredReplayPerPass; index++ {
+		result := lag
+		if index%2 != 0 {
+			result = count
+		}
+		chain = append(chain, deferredObservationFromResult(result, start.Add(time.Duration(index+1)*10*time.Minute)))
+	}
+	last := start.Add(time.Duration(MaxDeferredReplayPerPass+1) * 10 * time.Minute)
+	chain = append(chain, deferredObservationFromResult(match, last))
+	setDeferredChain(&state, key, chain)
+	due := last.Add(10 * time.Minute)
+	state.Checks["web"] = CheckScheduleState{NextRunAt: due}
+	for _, name := range []string{"cli", "registry_ack"} {
+		state.Checks[name] = CheckScheduleState{NextRunAt: due.Add(24 * time.Hour)}
+	}
+	state.LastPassAt = last
+	if err := saveState(fixture.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	report, err := fixture.engine().RunOnce(ctx, due)
+	if err != nil || findCheck(report, SourceWeb).State != StateMismatch {
+		t.Fatalf("cap-limited replay pass mismatch: report=%+v err=%v", report, err)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queue := deferredChain(state.Deferred[key]); len(queue) != 2 || queue[0].State != StateOK || queue[1].State != StateMismatch {
+		t.Fatalf("current mismatch must queue behind remaining recovery: %+v", queue)
+	}
+	if report, err = fixture.engine().RunOnce(ctx, due.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Deferred) != 0 {
+		t.Fatalf("remaining deferred queue must drain: %+v", state.Deferred)
+	}
+	if _, open := state.Alerts[key]; !open {
+		t.Fatalf("newer mismatch must remain open after deferred recovery: %+v", state.Alerts)
+	}
+	lines := fixture.sender.Lines()
+	if len(lines) != 3 || !strings.HasPrefix(lines[1], "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") || !strings.HasPrefix(lines[2], "🟠 WARN [datapan-web-freshness] [web-catalog] ") {
+		t.Fatalf("ordered replay mismatch: %q", lines)
+	}
+}
+
+func TestEngineCapacityPressureDoesNotAdvanceUnsavedCheck(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 1
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	fixture.setWeb("lag")
+	ctx := context.Background()
+	start := fixtureBaseTime()
+	fixture.sender.FailNext(1)
+	if _, err := fixture.engine().RunOnce(ctx, start); err == nil {
+		t.Fatal("expected initial pending web warning")
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	webKey := alertKey(SourceWeb, TargetWeb)
+	fixture.setWeb("lag")
+	lag := CheckWeb(ctx, fixture.config.Web, start)
+	fixture.setWeb("match")
+	match := CheckWeb(ctx, fixture.config.Web, start)
+	setQueue := func(count int) time.Time {
+		chain := make([]DeferredObservation, count)
+		for index := range chain {
+			result := lag
+			if index%2 == 0 {
+				result = match
+			}
+			chain[index] = deferredObservationFromResult(result, start.Add(time.Duration(index+1)*time.Minute))
+		}
+		setDeferredChain(&state, webKey, chain)
+		last := start.Add(time.Duration(count) * time.Minute)
+		due := last.Add(time.Minute)
+		state.LastPassAt = last
+		state.Checks["web"] = CheckScheduleState{NextRunAt: due.Add(time.Minute)}
+		state.Checks["cli"] = CheckScheduleState{NextRunAt: due}
+		state.Checks["registry_ack"] = CheckScheduleState{NextRunAt: due.Add(24 * time.Hour)}
+		return due
+	}
+	low, high := 1, 6000
+	for low < high {
+		middle := (low + high + 1) / 2
+		setQueue(middle)
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) <= MaxStateFileBytes-30 {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	due := setQueue(low)
+	if err := saveState(fixture.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setCLI("old")
+	fixture.sender.FailNext(1)
+	report, err := fixture.engine().RunOnce(ctx, due)
+	if !errors.Is(err, errProductDeliveryState) {
+		t.Fatalf("expected state-capacity error: report=%+v err=%v", report, err)
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliKey := alertKey(SourceCLI, TargetCLI)
+	_, cliPending := state.Pending[cliKey]
+	_, cliDeferred := state.Deferred[cliKey]
+	_, cliOpen := state.Alerts[cliKey]
+	if cliPending || cliDeferred || cliOpen || state.Checks["cli"].NextRunAt.After(due) {
+		t.Fatalf("unsaved CLI observation must stay due: pending=%t deferred=%t open=%t next=%s due=%s", cliPending, cliDeferred, cliOpen, state.Checks["cli"].NextRunAt, due)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")

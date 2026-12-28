@@ -125,13 +125,16 @@ Rules:
   the pending transition is accepted, deferred observations are replayed in
   observation order before any newer result, stopping if replay creates a new
   pending send failure and processing at most 4,096 deferred transitions per
-  pass so a very large queue drains across heartbeat passes. Pending
-  transitions are stored compactly (source/target come from the map key,
-  default marker and canonical resolved detail are implicit) to reserve state
-  budget for replay, and a replayed observation is removed from the queue as
-  its pending transition is persisted. Send outages therefore never cause
-  checks to run at heartbeat frequency or lose observed recurrence/recovery
-  transitions.
+  pass so a very large queue drains across heartbeat passes. A current
+  observation arriving while older deferred entries remain is appended behind
+  them rather than overtaking them, and a check's next run advances only when
+  its transition is persisted/applied; capacity failures leave it due for a
+  later pass. Pending transitions are stored compactly (source/target come
+  from the map key, default marker and canonical resolved detail are implicit)
+  to reserve state budget for replay, and a replayed observation is removed
+  from the queue as its pending transition is persisted. Send outages
+  therefore never cause checks to run at heartbeat frequency or lose observed
+  recurrence/recovery transitions.
 - Observation failures remain their own state and hand off a WARN alert; an
   open mismatch alert stays open through observation failures.
 - Duplicate alerts for the same source/target and severity are suppressed for

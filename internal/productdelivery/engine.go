@@ -253,15 +253,22 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 		}
 		_, pendingRemains := state.Pending[key]
+		queueRemains := false
+		if latest, exists := state.Deferred[key]; exists && len(deferredChain(latest)) > 0 {
+			queueRemains = true
+		}
 		switch {
-		case outcome.ran && !pendingRemains:
+		case outcome.ran && !pendingRemains && !queueRemains:
 			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
 			report.Checks = append(report.Checks, checkReport)
 			if applyErr != nil {
 				passErrors = append(passErrors, applyErr)
 				errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
 			}
-			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+			_, pendingAfter := state.Pending[key]
+			if applyErr == nil || pendingAfter {
+				state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+			}
 		case outcome.ran:
 			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
 			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
