@@ -227,14 +227,19 @@ func statusErrorUnresolved(status *Status) bool {
 	return status.LastSuccessAt == nil || status.LastSuccessAt.Before(*status.LastErrorAt)
 }
 
-func observedLatestFailure(previousObserved map[string]*CheckObservedState) (time.Time, bool) {
+func observedLatestFailure(status *Status, previousObserved map[string]*CheckObservedState) (time.Time, bool) {
 	var latest time.Time
 	found := false
-	for _, observed := range previousObserved {
+	for name, observed := range previousObserved {
 		if observed == nil || observed.State != StateObservationFailed {
 			continue
 		}
 		observedAt := observed.ObservedAt.UTC()
+		if check, ok := status.Checks[name]; ok && check.LastSuccessAt != nil && check.LastSuccessAt.After(observedAt) {
+			// The failure was already recorded and later recovered by a
+			// successful observation of this check.
+			continue
+		}
 		if !found || observedAt.After(latest) {
 			latest = observedAt
 			found = true
@@ -244,7 +249,7 @@ func observedLatestFailure(previousObserved map[string]*CheckObservedState) (tim
 }
 
 func observedGlobalErrorPending(status Status, previousObserved map[string]*CheckObservedState) bool {
-	latest, ok := observedLatestFailure(previousObserved)
+	latest, ok := observedLatestFailure(&status, previousObserved)
 	if !ok {
 		return false
 	}
@@ -264,7 +269,7 @@ func reconcileObservedGlobalError(status *Status, previousObserved map[string]*C
 	if !observedGlobalErrorPending(*status, previousObserved) {
 		return false
 	}
-	latest, _ := observedLatestFailure(previousObserved)
+	latest, _ := observedLatestFailure(status, previousObserved)
 	preserveExisting := statusErrorUnresolved(status)
 	advanced := updateStatusErrorClassification(status, latest, []string{"check_observation_failed"}, preserveExisting)
 	if advanced {

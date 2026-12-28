@@ -229,7 +229,10 @@ publishing progress errors, counting one durable failed observation timestamp
 once even if multiple checks failed in that pass and never moving
 `last_error_at` backward. Overlapping unresolved contention in either timestamp
 order remains merged with `check_observation_failed`, while a recovered prior
-classification can be replaced. An interrupted or cancelled observation that did not
+classification can be replaced. A durable failure that was already recorded and
+then recovered by a later successful observation of the same check is not
+reintroduced into global `last_error` during final reconciliation, so it cannot
+contaminate a newer handoff failure. An interrupted or cancelled observation that did not
 complete does not advance its schedule or record per-check status, so that
 check remains due on the next pass.
 

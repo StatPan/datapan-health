@@ -1113,6 +1113,39 @@ func TestStatusDurableObservationContentionKeepsBothClassifications(t *testing.T
 	}
 }
 
+func TestStatusRecoveredObservationDoesNotMergeIntoLaterSendFailure(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.setWeb("status503")
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	before, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.LastError != "check_observation_failed" {
+		t.Fatalf("observation failure precondition mismatch: %+v", before)
+	}
+	fixture.setWeb("match")
+	fixture.sender.FailNext(1)
+	at := base.Add(time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), at); err == nil {
+		t.Fatal("expected recovery handoff failure")
+	}
+	after, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web := after.Checks["web"]; web.LastError != "" || web.LastSuccessAt == nil || !web.LastSuccessAt.Equal(at) {
+		t.Fatalf("web observation did not recover: %+v", web)
+	}
+	if after.LastError != "handoff_send_failed" {
+		t.Fatalf("recovered observation merged into later send failure: %+v", after)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now
