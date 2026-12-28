@@ -729,6 +729,30 @@ func TestStatusLaterLockFailureRetainsCompletedSendFailureAcrossInterruption(t *
 	}
 }
 
+func TestStatusClassificationMergeOrderAndSequentialReplacement(t *testing.T) {
+	base := fixtureBaseTime()
+	sequential := newStatus(Config{})
+	sequential.recordPassOutcome(base, []string{"handoff_send_failed"}, true)
+	sequential.recordPassOutcome(base.Add(time.Minute), []string{"check_observation_failed"}, true)
+	if sequential.LastError != "check_observation_failed" || sequential.LastErrorAt == nil || !sequential.LastErrorAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("newer ordinary failure did not replace prior classification: %+v", sequential)
+	}
+
+	contentionSecond := newStatus(Config{})
+	contentionSecond.recordPassOutcome(base, []string{"handoff_send_failed"}, true)
+	contentionSecond.recordPassOutcome(base.Add(time.Minute), []string{"state_unavailable"}, false)
+	if contentionSecond.LastError != "handoff_send_failed,state_unavailable" || contentionSecond.LastErrorAt == nil || !contentionSecond.LastErrorAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("later contention erased completed classification: %+v", contentionSecond)
+	}
+
+	contentionFirst := newStatus(Config{})
+	contentionFirst.recordPassOutcome(base.Add(time.Minute), []string{"state_unavailable"}, false)
+	contentionFirst.recordProgressErrors(base, []string{"handoff_send_failed"})
+	if contentionFirst.LastError != "state_unavailable,handoff_send_failed" || contentionFirst.LastErrorAt == nil || !contentionFirst.LastErrorAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("earlier completed classification was not merged: %+v", contentionFirst)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now
