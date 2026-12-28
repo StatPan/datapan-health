@@ -87,6 +87,7 @@ func TestCheckWebMatchAndMismatchCounterexamples(t *testing.T) {
 		wantReason string
 	}{
 		{name: "snapshot_lag", public: catalogFixture(true, "2026-12-26T00:00:00Z", "2026-12-27T02:00:00Z", 10, true), wantReason: "web_snapshot_lag"},
+		{name: "generated_at_lag", public: catalogFixture(true, "2026-12-27T00:00:00Z", "2026-12-27T00:30:00Z", 10, true), wantReason: "web_snapshot_lag"},
 		{name: "count_mismatch", public: catalogFixture(true, "2026-12-27T00:00:00Z", "2026-12-27T02:00:00Z", 9, true), wantReason: "web_count_mismatch"},
 		{name: "rights_mismatch", public: catalogFixture(true, "2026-12-27T00:00:00Z", "2026-12-27T02:00:00Z", 10, false), wantReason: "web_rights_mismatch"},
 	}
@@ -135,6 +136,43 @@ func TestCheckWebObservationFailureIsNotNormal(t *testing.T) {
 	}, now)
 	if failed.State != StateObservationFailed || failed.Reason != "web_approved_catalog_lookup_failed" {
 		t.Fatalf("expected lookup observation failure, got %+v", failed)
+	}
+}
+
+func TestCheckWebApprovedCatalogObservationFailures(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	public := catalogFixture(true, "2026-12-27T00:00:00Z", "2026-12-27T02:00:00Z", 10, true)
+	cases := []struct {
+		name       string
+		status     int
+		approved   []byte
+		wantReason string
+	}{
+		{name: "approved_http_error", status: 503, approved: catalogFixture(false, "2026-12-27T00:00:00Z", "2026-12-27T01:00:00Z", 10, true), wantReason: "web_approved_catalog_lookup_failed"},
+		{name: "approved_invalid_json", status: 200, approved: []byte("{bad json"), wantReason: "web_approved_catalog_invalid"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			approvedServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				writer.WriteHeader(testCase.status)
+				_, _ = writer.Write(testCase.approved)
+			}))
+			t.Cleanup(approvedServer.Close)
+			publicServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = writer.Write(public)
+			}))
+			t.Cleanup(publicServer.Close)
+			result := CheckWeb(context.Background(), WebConfig{
+				ApprovedCatalogURL:    approvedServer.URL + "/canonical.json",
+				PublicCatalogURL:      publicServer.URL + "/public.json",
+				RequestTimeoutSeconds: 5,
+			}, now)
+			if result.State != StateObservationFailed || result.MatchConfirmed || result.Reason != testCase.wantReason {
+				t.Fatalf("expected approved catalog observation failure, got %+v", result)
+			}
+		})
 	}
 }
 

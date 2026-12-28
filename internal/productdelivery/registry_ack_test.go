@@ -157,6 +157,23 @@ func TestCheckRegistryACKObservationFailures(t *testing.T) {
 	if publicationInvalid.State != StateObservationFailed || publicationInvalid.Reason != "registry_approved_publication_invalid" {
 		t.Fatalf("expected approved publication invalid failure, got %+v", publicationInvalid)
 	}
+
+	fixture.mu.Lock()
+	fixture.publication.PublishedAt = now.Add(MaxClockSkew + time.Minute).Format(time.RFC3339)
+	fixture.mu.Unlock()
+	futurePublication := CheckRegistryACK(context.Background(), config, now)
+	if futurePublication.State != StateObservationFailed || futurePublication.Reason != "registry_approved_publication_invalid" {
+		t.Fatalf("expected future approved publication invalid failure, got %+v", futurePublication)
+	}
+
+	fixture.mu.Lock()
+	fixture.publication.PublishedAt = "2026-12-28T00:00:00Z"
+	fixture.publication.SourceSHA = "not-a-sha"
+	fixture.mu.Unlock()
+	malformedPublicationSHA := CheckRegistryACK(context.Background(), config, now)
+	if malformedPublicationSHA.State != StateObservationFailed || malformedPublicationSHA.Reason != "registry_approved_publication_invalid" {
+		t.Fatalf("expected malformed approved publication source_sha failure, got %+v", malformedPublicationSHA)
+	}
 }
 
 func TestCheckRegistryACKTimeoutIsObservationFailure(t *testing.T) {
