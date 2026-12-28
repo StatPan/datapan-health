@@ -221,7 +221,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 		}
 		if !pendingBlocked {
-			for {
+			replayed := 0
+			for replayed < MaxDeferredReplayPerPass {
 				latest, exists := state.Deferred[key]
 				if !exists {
 					break
@@ -233,16 +234,19 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				}
 				acted = true
 				deferred := chain[0]
+				setDeferredChain(&state, key, chain[1:])
 				_, applyErr := engine.applyResult(ctx, &state, &report, deferred.result(), now)
+				_, stillPending := state.Pending[key]
 				if applyErr != nil {
 					passErrors = append(passErrors, applyErr)
 					errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
+					if !stillPending {
+						restore := append([]DeferredObservation{deferred}, chain[1:]...)
+						setDeferredChain(&state, key, restore)
+						break
+					}
 				}
-				_, stillPending := state.Pending[key]
-				if applyErr != nil && !stillPending {
-					break
-				}
-				setDeferredChain(&state, key, chain[1:])
+				replayed++
 				if stillPending {
 					break
 				}

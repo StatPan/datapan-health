@@ -83,11 +83,157 @@ func normalizeState(state *State) {
 		}
 	}
 	for key, pending := range state.Pending {
+		if pending.Source == "" && pending.Target == "" {
+			if source, target, ok := parseAlertKey(key); ok {
+				pending.Source = source
+				pending.Target = target
+			}
+		}
+		if pending.Kind == EventResolved {
+			if pending.Detail == "" {
+				pending.Detail = resolvedDetail(pending.Source)
+			}
+			if pending.Reason == "" {
+				pending.Reason = "recovery_confirmed"
+			}
+		}
 		if pending.RecoveryMarker == "" {
 			pending.RecoveryMarker = DefaultRecoveryMarker
-			state.Pending[key] = pending
+		}
+		state.Pending[key] = pending
+	}
+}
+
+func parseAlertKey(key string) (string, string, bool) {
+	source, target, found := strings.Cut(key, "|")
+	if !found {
+		return "", "", false
+	}
+	definition, ok := definitionForSource(source)
+	if !ok || target != definition.target {
+		return "", "", false
+	}
+	return source, target, true
+}
+
+type compactPendingDelivery struct {
+	DeliveryID     string    `json:"d"`
+	Kind           string    `json:"k"`
+	Level          string    `json:"l"`
+	Detail         string    `json:"t,omitempty"`
+	Reason         string    `json:"r,omitempty"`
+	ObservedAt     time.Time `json:"o"`
+	RecoveryMarker string    `json:"m,omitempty"`
+}
+
+type stateWire struct {
+	SchemaVersion      string                            `json:"schema_version"`
+	LastPassAt         time.Time                         `json:"last_pass_at,omitempty"`
+	Checks             map[string]CheckScheduleState     `json:"checks,omitempty"`
+	Alerts             map[string]AlertState             `json:"alerts"`
+	Pending            map[string]compactPendingDelivery `json:"pending,omitempty"`
+	Deferred           map[string]DeferredObservation    `json:"deferred,omitempty"`
+	TransitionSequence uint64                            `json:"transition_sequence,omitempty"`
+}
+
+// MarshalJSON persists pending deliveries in a compact form: the map key
+// already identifies source and target, the default recovery marker is
+// implicit, and a resolved pending transition derives its canonical detail
+// from the source. This preserves headroom in the 1 MiB state budget so
+// replaying a deferred observation can always persist its pending transition
+// before send.
+func (state State) MarshalJSON() ([]byte, error) {
+	wire := stateWire{
+		SchemaVersion:      state.SchemaVersion,
+		LastPassAt:         state.LastPassAt,
+		Checks:             state.Checks,
+		Alerts:             state.Alerts,
+		Deferred:           state.Deferred,
+		TransitionSequence: state.TransitionSequence,
+	}
+	if len(state.Pending) > 0 {
+		wire.Pending = make(map[string]compactPendingDelivery, len(state.Pending))
+		for key, pending := range state.Pending {
+			compact := compactPendingDelivery{
+				DeliveryID:     pending.DeliveryID,
+				Kind:           pending.Kind,
+				Level:          pending.Level,
+				Detail:         pending.Detail,
+				Reason:         pending.Reason,
+				ObservedAt:     pending.ObservedAt,
+				RecoveryMarker: pending.RecoveryMarker,
+			}
+			if pending.Kind == EventResolved {
+				compact.Detail = ""
+				compact.Reason = ""
+			}
+			if pending.RecoveryMarker == DefaultRecoveryMarker {
+				compact.RecoveryMarker = ""
+			}
+			wire.Pending[key] = compact
 		}
 	}
+	return json.Marshal(wire)
+}
+
+func (state *State) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		SchemaVersion      string                         `json:"schema_version"`
+		LastPassAt         time.Time                      `json:"last_pass_at,omitempty"`
+		Checks             map[string]CheckScheduleState  `json:"checks,omitempty"`
+		Alerts             map[string]AlertState          `json:"alerts"`
+		Pending            map[string]json.RawMessage     `json:"pending,omitempty"`
+		Deferred           map[string]DeferredObservation `json:"deferred,omitempty"`
+		TransitionSequence uint64                         `json:"transition_sequence,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	state.SchemaVersion = fields.SchemaVersion
+	state.LastPassAt = fields.LastPassAt
+	state.Checks = fields.Checks
+	state.Alerts = fields.Alerts
+	state.Deferred = fields.Deferred
+	state.TransitionSequence = fields.TransitionSequence
+	if fields.Pending == nil {
+		state.Pending = nil
+		return nil
+	}
+	state.Pending = make(map[string]PendingDelivery, len(fields.Pending))
+	for key, raw := range fields.Pending {
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			return err
+		}
+		if _, compact := probe["d"]; compact {
+			var pending compactPendingDelivery
+			pendingDecoder := json.NewDecoder(bytes.NewReader(raw))
+			pendingDecoder.DisallowUnknownFields()
+			if err := pendingDecoder.Decode(&pending); err != nil {
+				return err
+			}
+			state.Pending[key] = PendingDelivery{
+				DeliveryID:     pending.DeliveryID,
+				Kind:           pending.Kind,
+				Level:          pending.Level,
+				Detail:         pending.Detail,
+				Reason:         pending.Reason,
+				ObservedAt:     pending.ObservedAt,
+				RecoveryMarker: pending.RecoveryMarker,
+			}
+			continue
+		}
+		var pending PendingDelivery
+		pendingDecoder := json.NewDecoder(bytes.NewReader(raw))
+		pendingDecoder.DisallowUnknownFields()
+		if err := pendingDecoder.Decode(&pending); err != nil {
+			return err
+		}
+		state.Pending[key] = pending
+	}
+	return nil
 }
 
 func validateState(state State) error {
