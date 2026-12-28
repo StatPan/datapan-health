@@ -61,19 +61,18 @@ const (
 )
 
 const (
-	EventAlert              = "alert"
-	EventEscalation         = "escalation"
-	EventReminder           = "reminder"
-	EventResolved           = "resolved"
-	EventSuppressed         = "suppressed"
-	EventSendFailed         = "send_failed"
-	MaxReportEvents         = 32
-	MaxStateFileBytes       = 1 << 20
-	MaxStatusFileBytes      = 1 << 20
-	MaxConfigBytes          = 1 << 20
-	MaxHTTPBodyBytes        = 64 << 20
-	MaxIntervalMinutes      = 525600
-	MaxDeferredObservations = 64
+	EventAlert         = "alert"
+	EventEscalation    = "escalation"
+	EventReminder      = "reminder"
+	EventResolved      = "resolved"
+	EventSuppressed    = "suppressed"
+	EventSendFailed    = "send_failed"
+	MaxReportEvents    = 32
+	MaxStateFileBytes  = 1 << 20
+	MaxStatusFileBytes = 1 << 20
+	MaxConfigBytes     = 1 << 20
+	MaxHTTPBodyBytes   = 64 << 20
+	MaxIntervalMinutes = 525600
 )
 
 // Config is the runtime configuration. It contains no credentials: gateway

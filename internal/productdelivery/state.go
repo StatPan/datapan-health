@@ -130,9 +130,6 @@ func validateState(state State) error {
 		}
 	}
 	for key, latest := range state.Deferred {
-		if len(latest.Earlier) >= MaxDeferredObservations {
-			return errProductDeliveryState
-		}
 		var previous time.Time
 		for index, deferred := range append(append([]DeferredObservation(nil), latest.Earlier...), latest) {
 			if index < len(latest.Earlier) && len(deferred.Earlier) != 0 {
@@ -185,9 +182,6 @@ func setDeferredChain(state *State, key string, chain []DeferredObservation) {
 		delete(state.Deferred, key)
 		return
 	}
-	if len(chain) > MaxDeferredObservations {
-		chain = chain[len(chain)-MaxDeferredObservations:]
-	}
 	latest := chain[len(chain)-1]
 	latest.Earlier = nil
 	if len(chain) > 1 {
@@ -198,6 +192,25 @@ func setDeferredChain(state *State, key string, chain []DeferredObservation) {
 		}
 	}
 	state.Deferred[key] = latest
+}
+
+func sameDeferredOutcome(previous, next DeferredObservation) bool {
+	return previous.Source == next.Source &&
+		previous.Target == next.Target &&
+		previous.State == next.State &&
+		previous.Reason == next.Reason &&
+		previous.Severity == next.Severity &&
+		previous.MatchConfirmed == next.MatchConfirmed
+}
+
+func appendDeferredObservation(state *State, key string, observation DeferredObservation) {
+	chain := deferredChain(state.Deferred[key])
+	if len(chain) > 0 && sameDeferredOutcome(chain[len(chain)-1], observation) {
+		chain[len(chain)-1] = observation
+	} else {
+		chain = append(chain, observation)
+	}
+	setDeferredChain(state, key, chain)
 }
 
 func saveState(path string, state State) error {

@@ -1312,6 +1312,61 @@ func TestEngineDeferredQueueReplaysRecurrenceAndRecoveryDuringExtendedOutage(t *
 	}
 }
 
+func TestEngineDeferredQueueCoalescesRepeatedObservationsAcrossOverflow(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Web.IntervalMinutes = 1
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 1440
+	sender := &attemptSender{}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	ctx := context.Background()
+	if _, err := engine.RunOnce(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	sender.SetFailBefore(1000)
+	fixture.setWeb("match")
+	if _, err := engine.RunOnce(ctx, now.Add(time.Minute)); err == nil {
+		t.Fatal("expected failed recovery")
+	}
+	fixture.setWeb("lag")
+	if _, err := engine.RunOnce(ctx, now.Add(2*time.Minute)); err == nil {
+		t.Fatal("expected failed recovery retry")
+	}
+	fixture.setWeb("match")
+	for minute := 3; minute <= 70; minute++ {
+		report, err := engine.RunOnce(ctx, now.Add(time.Duration(minute)*time.Minute))
+		if err == nil || findCheck(report, SourceWeb).State != StateOK {
+			t.Fatalf("unexpected pass at +%dm: report=%+v err=%v", minute, report, err)
+		}
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := deferredChain(state.Deferred[alertKey(SourceWeb, TargetWeb)])
+	if len(queue) != 2 || queue[0].State != StateMismatch || queue[1].State != StateOK {
+		t.Fatalf("repeated equivalent observations must coalesce without losing recurrence: %+v", queue)
+	}
+	sender.SetFailBefore(0)
+	restarted, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := restarted.RunOnce(ctx, now.Add(70*time.Minute+time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Handoff) != 3 || report.Handoff[0].Kind != EventResolved || report.Handoff[1].Kind != EventAlert || report.Handoff[2].Kind != EventResolved {
+		t.Fatalf("coalesced outage observations must replay recovery, recurrence, and recovery: %+v", report.Handoff)
+	}
+}
+
 func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setWeb("lag")

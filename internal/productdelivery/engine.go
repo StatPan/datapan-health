@@ -259,9 +259,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
 		case outcome.ran:
-			chain := deferredChain(state.Deferred[key])
-			chain = append(chain, deferredObservationFromResult(outcome.result, now))
-			setDeferredChain(&state, key, chain)
+			appendDeferredObservation(&state, key, deferredObservationFromResult(outcome.result, now))
 			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
 			report.Checks = append(report.Checks, checkReportFromResult(state, outcome.definition, outcome.result))
 		case outcome.skipped:

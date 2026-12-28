@@ -119,7 +119,9 @@ Rules:
   delivered first and the current mismatch then opens a new alert. A due
   observation that completes while its pending retry still fails keeps the
   configured cadence (its next run is advanced and its result is persisted in
-  an ordered deferred-observation queue, bounded to 64 entries per key); once
+  an ordered deferred-observation queue; consecutive equivalent outcomes are
+  coalesced so only transition-relevant changes grow the queue, which is
+  bounded by the 1 MiB state-file limit rather than a silent entry cap); once
   the pending transition is accepted, deferred observations are replayed in
   observation order before any newer result, stopping if replay creates a new
   pending send failure. Send outages therefore never cause checks to run at
