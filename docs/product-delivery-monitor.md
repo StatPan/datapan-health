@@ -107,9 +107,13 @@ Rules:
   observation failure, a timeout, or an invalid response never emits
   `RESOLVED`.
 - Recovery is sent only for an incident with a prior successful warning/alert
-  send record. A failed initial warning that recovers before retry is canceled
-  without sending `RESOLVED`; a failed recovery keeps the open alert and
-  retries the same transition.
+  send record. A pending warning is reconciled before applying a newer check
+  result: while its retry keeps failing, no `RESOLVED` is emitted and no alert
+  is opened; once a retry succeeds (including after a lost gateway response),
+  a matching observation in the same pass emits `RESOLVED`. A failed recovery
+  keeps the open alert and retries the same transition; if the incident
+  recurs while that recovery retry is pending, the pending `RESOLVED` is
+  delivered first and the current mismatch then opens a new alert.
 - Observation failures remain their own state and hand off a WARN alert; an
   open mismatch alert stays open through observation failures.
 - Duplicate alerts for the same source/target and severity are suppressed for
@@ -118,11 +122,12 @@ Rules:
   immediately even inside 6 hours of the previous incident.
 - A successful handoff is the acceptance boundary. Before sending, the
   transition and its deterministic UUID v5 `delivery_id` are persisted as a
-  pending delivery. Send failures preserve the exact pending delivery body and
-  idempotency key, and every later pass retries the same `delivery_id` and
-  body until accepted. The gateway is expected to return 200 for a retry with
-  the same `delivery_id` and identical body and 409 for the same `delivery_id`
-  with a different body.
+  pending delivery, including its resolved recovery marker. Send failures
+  preserve the exact pending delivery body and idempotency key, and every
+  later pass retries the same `delivery_id` and body until accepted even if
+  configuration changes in between. The gateway is expected to return 200 for
+  a retry with the same `delivery_id` and identical body and 409 for the same
+  `delivery_id` with a different body.
 - The `gateway` handoff mode posts the structured notify-gateway contract:
   `tag=alerts`, `level` (`WARN`, `CRITICAL`, or `RESOLVED`), `source`,
   `summary="[target] detail"`, and `delivery_id` (UUID v5). URLs and bearer
@@ -158,7 +163,12 @@ can still show successful observations; an observation failure records
 `check_observation_failed` globally and the fixed reason code under that
 check. A not-due heartbeat tick advances `last_pass_at` and
 `process_heartbeat_at` but preserves each check's last execution/success
-times.
+times. Status updates are serialized with a private adjacent lock file and
+merge by timestamp so a concurrent failed pass (for example
+`state_unavailable`) cannot erase a newer recorded error or move timestamps
+backward. An interrupted scheduled pass does not advance schedules or record
+status for checks it did not apply, so those checks remain due on the next
+pass.
 
 ## Configuration and operation
 

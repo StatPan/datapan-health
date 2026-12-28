@@ -77,6 +77,12 @@ func normalizeState(state *State) {
 			state.Alerts[key] = alert
 		}
 	}
+	for key, pending := range state.Pending {
+		if pending.RecoveryMarker == "" {
+			pending.RecoveryMarker = DefaultRecoveryMarker
+			state.Pending[key] = pending
+		}
+	}
 }
 
 func validateState(state State) error {
@@ -102,7 +108,7 @@ func validateState(state State) error {
 	}
 	for key, pending := range state.Pending {
 		definition, ok := definitionForSource(pending.Source)
-		if !ok || pending.Target != definition.target || alertKey(pending.Source, pending.Target) != key || !validUUIDv5(pending.DeliveryID) || pending.ObservedAt.IsZero() || pending.ObservedAt.Location() != time.UTC || strings.TrimSpace(pending.Detail) == "" || strings.TrimSpace(pending.Reason) == "" {
+		if !ok || pending.Target != definition.target || alertKey(pending.Source, pending.Target) != key || !validUUIDv5(pending.DeliveryID) || pending.ObservedAt.IsZero() || pending.ObservedAt.Location() != time.UTC || strings.TrimSpace(pending.Detail) == "" || strings.TrimSpace(pending.Reason) == "" || validateRecoveryMarker(pending.RecoveryMarker) != nil {
 			return errProductDeliveryState
 		}
 		switch pending.Kind {

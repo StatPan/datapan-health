@@ -271,6 +271,48 @@ func TestStatusRejectsSymlinkOversizeAndMissingPass(t *testing.T) {
 	}
 }
 
+func TestStatusConcurrentStateLockFailurePreservesNewerHistory(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	now := fixtureBaseTime()
+	lock, err := acquireStateLock(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A competing invocation at a newer timestamp fails the state lock and
+	// records state_unavailable.
+	if _, err := fixture.engine().RunOnce(context.Background(), now.Add(time.Minute)); err == nil {
+		lock.Close()
+		t.Fatal("expected state lock contention failure")
+	}
+	status, _, _ := readStatusFile(t, fixture.statusPath)
+	if status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now.Add(time.Minute)) || !status.ProcessHeartbeatAt.Equal(now.Add(time.Minute)) || status.ConsecutiveErrors != 1 {
+		lock.Close()
+		t.Fatalf("lock failure status mismatch: %+v", status)
+	}
+	lock.Close()
+
+	// The earlier pass completes at an older timestamp and must not erase the
+	// newer error or move the heartbeat backward.
+	if _, err := fixture.engine().RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ = readStatusFile(t, fixture.statusPath)
+	if status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now.Add(time.Minute)) || !status.ProcessHeartbeatAt.Equal(now.Add(time.Minute)) || !status.LastPassAt.Equal(now.Add(time.Minute)) || status.ConsecutiveErrors != 1 || status.LastSuccessAt != nil {
+		t.Fatalf("older pass regressed concurrent status history: %+v", status)
+	}
+
+	// A later real success resumes normal freshness updates while preserving
+	// the historical error classification and timestamp.
+	if _, err := fixture.engine().RunOnce(context.Background(), now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ = readStatusFile(t, fixture.statusPath)
+	if status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(now.Add(2*time.Minute)) || !status.ProcessHeartbeatAt.Equal(now.Add(2*time.Minute)) || status.ConsecutiveErrors != 0 || status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("recovery after concurrent failure mismatch: %+v", status)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

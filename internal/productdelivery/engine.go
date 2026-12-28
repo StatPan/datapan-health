@@ -82,13 +82,9 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		return Report{}, errEngineUnavailable
 	}
 	now = utcNow(now)
-	status, err := loadStatus(engine.statusPath, engine.config)
-	if err != nil {
+	if _, err := loadStatus(engine.statusPath, engine.config); err != nil {
 		return Report{}, err
 	}
-	status.refreshIntervals(engine.config)
-	status.LastPassAt = now
-	status.ProcessHeartbeatAt = now
 	report := Report{
 		SchemaVersion: ReportSchemaVersion,
 		ObservedAt:    now,
@@ -98,17 +94,19 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 
 	lock, err := acquireStateLock(engine.statePath)
 	if err != nil {
-		status.recordPassOutcome(now, []string{"state_unavailable"}, false)
-		_ = saveStatus(engine.statusPath, status)
-		return report, err
+		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			status.recordPassOutcome(now, []string{"state_unavailable"}, false)
+		})
+		return report, errors.Join(err, statusErr)
 	}
 	defer lock.Close()
 
 	state, err := loadState(engine.statePath)
 	if err != nil {
-		status.recordPassOutcome(now, []string{"state_unavailable"}, false)
-		_ = saveStatus(engine.statusPath, status)
-		return report, err
+		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			status.recordPassOutcome(now, []string{"state_unavailable"}, false)
+		})
+		return report, errors.Join(err, statusErr)
 	}
 	if contextErr := ctx.Err(); contextErr != nil {
 		for _, definition := range checkDefinitions {
@@ -119,58 +117,128 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				Reason: "context_canceled",
 			}))
 		}
-		status.recordPassOutcome(now, []string{"context_canceled"}, false)
-		_ = saveStatus(engine.statusPath, status)
-		return report, contextErr
+		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+			status.recordPassOutcome(now, []string{"context_canceled"}, false)
+		})
+		return report, errors.Join(contextErr, statusErr)
+	}
+
+	type checkRecord struct {
+		name   string
+		result Result
+	}
+	type scheduledOutcome struct {
+		definition checkDefinition
+		name       string
+		result     Result
+		ran        bool
+		skipped    bool
+		canceled   bool
 	}
 
 	var passErrors []error
 	var errorClasses []string
+	var checkRecords []checkRecord
+	var outcomes []scheduledOutcome
 	acted := false
-	failedThisPass := make(map[string]bool)
+	var contextErr error
 
-	// Observe due checks before retrying pending deliveries. A confirmed match
-	// cancels an unsent alert instead of delivering a warning and recovery for
-	// an incident that is already resolved.
+	// Collect due observations first. A check interrupted by cancellation is
+	// left due in durable state so a restarted pass cannot postpone it for a
+	// full interval.
 	for _, definition := range checkDefinitions {
 		name := checkDocumentName(definition.source)
-		key := alertKey(definition.source, definition.target)
+		outcome := scheduledOutcome{definition: definition, name: name}
 		if !force && !checkDue(state, name, now) {
-			report.Checks = append(report.Checks, skippedCheckReport(state, definition))
+			outcome.skipped = true
+			outcomes = append(outcomes, outcome)
+			continue
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			outcome.canceled = true
+			if contextErr == nil {
+				contextErr = ctxErr
+			}
+			outcomes = append(outcomes, outcome)
 			continue
 		}
 		acted = true
 		result := engine.runCheck(ctx, definition.source, now)
-		checkReport, applyErr := engine.applyResult(ctx, &state, &report, result, now)
-		report.Checks = append(report.Checks, checkReport)
-		if applyErr != nil {
-			failedThisPass[key] = true
-			passErrors = append(passErrors, applyErr)
-			errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			outcome.canceled = true
+			if contextErr == nil {
+				contextErr = ctxErr
+			}
+			outcomes = append(outcomes, outcome)
+			continue
 		}
-		state.Checks[name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(definition.source))}
-		status.recordCheck(name, result, now, engine.config)
+		outcome.ran = true
+		outcome.result = result
+		checkRecords = append(checkRecords, checkRecord{name: name, result: result})
 		if result.State == StateObservationFailed {
 			errorClasses = append(errorClasses, "check_observation_failed")
 		}
+		outcomes = append(outcomes, outcome)
+	}
+	if contextErr != nil {
+		passErrors = append(passErrors, contextErr)
+		errorClasses = append(errorClasses, "context_canceled")
 	}
 
-	for _, definition := range checkDefinitions {
-		key := alertKey(definition.source, definition.target)
-		if failedThisPass[key] {
-			continue
+	// Reconcile any pending delivery before applying the current observation.
+	// A retry uses the persisted transition identity and body; once delivered,
+	// the current result is applied against the resulting alert state.
+	cancelledThisPass := make(map[string]bool)
+	for _, outcome := range outcomes {
+		if outcome.ran && ctx.Err() != nil {
+			outcome.ran = false
+			outcome.result = Result{}
+			outcome.canceled = true
+			cancelledThisPass[outcome.name] = true
+			if contextErr == nil {
+				contextErr = ctx.Err()
+				passErrors = append(passErrors, contextErr)
+				errorClasses = append(errorClasses, "context_canceled")
+			}
 		}
-		pending, exists := state.Pending[key]
-		if !exists {
-			continue
+		key := alertKey(outcome.definition.source, outcome.definition.target)
+		pendingBlocked := false
+		if pending, exists := state.Pending[key]; exists {
+			acted = true
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				pendingBlocked = true
+				if contextErr == nil {
+					contextErr = ctxErr
+					passErrors = append(passErrors, ctxErr)
+					errorClasses = append(errorClasses, "context_canceled")
+				}
+			} else if sendErr := engine.deliverPending(ctx, &state, &report, pending, now); sendErr != nil {
+				pendingBlocked = true
+				passErrors = append(passErrors, sendErr)
+				errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
+			}
 		}
-		acted = true
-		if sendErr := engine.deliverPending(ctx, &state, &report, pending, now); sendErr != nil {
-			passErrors = append(passErrors, sendErr)
-			errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
-			continue
+		switch {
+		case outcome.ran && !pendingBlocked:
+			checkReport, applyErr := engine.applyResult(ctx, &state, &report, outcome.result, now)
+			report.Checks = append(report.Checks, checkReport)
+			if applyErr != nil {
+				passErrors = append(passErrors, applyErr)
+				errorClasses = append(errorClasses, classifySendError(applyErr, ctx))
+			}
+			state.Checks[outcome.name] = CheckScheduleState{NextRunAt: now.Add(engine.config.intervalForSource(outcome.definition.source))}
+		case outcome.ran:
+			report.Checks = append(report.Checks, checkReportFromResult(state, outcome.definition, outcome.result))
+		case outcome.skipped:
+			report.Checks = append(report.Checks, skippedCheckReport(state, outcome.definition))
+		default:
+			report.Checks = append(report.Checks, passiveCheckReport(state, Result{
+				Source: outcome.definition.source,
+				Target: outcome.definition.target,
+				State:  StateObservationFailed,
+				Reason: "context_canceled",
+			}))
 		}
-		refreshReportCheck(&report, &state, definition)
 	}
 
 	state.LastPassAt = now
@@ -179,8 +247,16 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		errorClasses = append(errorClasses, "state_unavailable")
 	}
 	errorClasses = uniqueStrings(errorClasses)
-	status.recordPassOutcome(now, errorClasses, acted)
-	if statusErr := saveStatus(engine.statusPath, status); statusErr != nil {
+	statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
+		for _, record := range checkRecords {
+			if cancelledThisPass[record.name] {
+				continue
+			}
+			status.recordCheck(record.name, record.result, now, engine.config)
+		}
+		status.recordPassOutcome(now, errorClasses, acted)
+	})
+	if statusErr != nil {
 		passErrors = append(passErrors, statusErr)
 	}
 	return report, errors.Join(passErrors...)
@@ -208,6 +284,10 @@ func checkDue(state State, name string, now time.Time) bool {
 }
 
 func (engine *Engine) deliverPending(ctx context.Context, state *State, report *Report, pending PendingDelivery, now time.Time) error {
+	recoveryMarker := pending.RecoveryMarker
+	if strings.TrimSpace(recoveryMarker) == "" {
+		recoveryMarker = DefaultRecoveryMarker
+	}
 	message := HandoffMessage{
 		Source:         pending.Source,
 		Target:         pending.Target,
@@ -215,7 +295,7 @@ func (engine *Engine) deliverPending(ctx context.Context, state *State, report *
 		Detail:         pending.Detail,
 		ObservedAt:     pending.ObservedAt,
 		DeliveryID:     pending.DeliveryID,
-		RecoveryMarker: engine.config.Handoff.RecoveryMarker,
+		RecoveryMarker: recoveryMarker,
 	}
 	if !message.valid() {
 		return errHandoffUnavailable
@@ -244,14 +324,15 @@ func (engine *Engine) sendTransition(ctx context.Context, state *State, report *
 		return errHandoffUnavailable
 	}
 	pending := PendingDelivery{
-		DeliveryID: message.DeliveryID,
-		Kind:       kind,
-		Source:     source,
-		Target:     target,
-		Level:      level,
-		Detail:     message.Detail,
-		Reason:     reason,
-		ObservedAt: now.UTC(),
+		DeliveryID:     message.DeliveryID,
+		Kind:           kind,
+		Source:         source,
+		Target:         target,
+		Level:          level,
+		Detail:         message.Detail,
+		Reason:         reason,
+		ObservedAt:     now.UTC(),
+		RecoveryMarker: message.RecoveryMarker,
 	}
 	state.Pending[key] = pending
 	if err := saveState(engine.statePath, *state); err != nil {
@@ -321,11 +402,7 @@ func (engine *Engine) applyResult(ctx context.Context, state *State, report *Rep
 	alert, open := state.Alerts[key]
 	reportCheck := checkReportFromResult(*state, definition, result)
 
-	if pending, exists := state.Pending[key]; exists {
-		if pending.Kind == EventAlert && result.State == StateOK && result.MatchConfirmed {
-			delete(state.Pending, key)
-			return checkReportFromResult(*state, definition, result), nil
-		}
+	if _, exists := state.Pending[key]; exists {
 		return reportCheck, nil
 	}
 
@@ -421,21 +498,6 @@ func classifySendError(err error, ctx context.Context) string {
 		return "status_unavailable"
 	}
 	return "handoff_send_failed"
-}
-
-func refreshReportCheck(report *Report, state *State, definition checkDefinition) {
-	alert, open := state.Alerts[alertKey(definition.source, definition.target)]
-	for index := range report.Checks {
-		if report.Checks[index].Source != definition.source || report.Checks[index].Target != definition.target {
-			continue
-		}
-		report.Checks[index].AlertOpen = open
-		if open {
-			report.Checks[index].AlertSeverity = alert.Severity
-		} else {
-			report.Checks[index].AlertSeverity = ""
-		}
-	}
 }
 
 func reportHasTransition(report *Report, source, target string) bool {

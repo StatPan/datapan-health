@@ -166,14 +166,15 @@ type CheckScheduleState struct {
 }
 
 type PendingDelivery struct {
-	DeliveryID string    `json:"delivery_id"`
-	Kind       string    `json:"kind"`
-	Source     string    `json:"source"`
-	Target     string    `json:"target"`
-	Level      string    `json:"level"`
-	Detail     string    `json:"detail"`
-	Reason     string    `json:"reason"`
-	ObservedAt time.Time `json:"observed_at"`
+	DeliveryID     string    `json:"delivery_id"`
+	Kind           string    `json:"kind"`
+	Source         string    `json:"source"`
+	Target         string    `json:"target"`
+	Level          string    `json:"level"`
+	Detail         string    `json:"detail"`
+	Reason         string    `json:"reason"`
+	ObservedAt     time.Time `json:"observed_at"`
+	RecoveryMarker string    `json:"recovery_marker,omitempty"`
 }
 
 type State struct {

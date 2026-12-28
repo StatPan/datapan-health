@@ -3,6 +3,7 @@ package productdelivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -738,6 +739,12 @@ func (sender *attemptSender) Attempts() []HandoffMessage {
 	return append([]HandoffMessage(nil), sender.attempts...)
 }
 
+func (sender *attemptSender) SetFailBefore(count int) {
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	sender.failBefore = count
+}
+
 func TestEnginePerCheckSchedulesPersistNextRunAndForce(t *testing.T) {
 	fixture := newProductFixture(t)
 	fixture.setAllMatch()
@@ -957,21 +964,31 @@ func TestEngineRecoveryOnlyAfterSuccessfulWarningSend(t *testing.T) {
 	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed {
 		t.Fatalf("expected failed warning send: report=%+v err=%v", report, err)
 	}
-	// Product recovers before the failed warning is retried: cancel the unsent
-	// alert and send neither warning nor RESOLVED because no prior warning was
-	// successfully delivered for this incident.
+	// Product recovers before the failed warning is retried. The pending
+	// warning is retried first; while that retry still fails, no RESOLVED may
+	// be emitted because no warning has succeeded yet.
 	fixture.setWeb("match")
+	fixture.sender.FailNext(1)
 	report, err = fixture.engine().RunOnce(context.Background(), now.Add(time.Minute))
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed {
+		t.Fatalf("failed warning retry must not recover: report=%+v err=%v", report, err)
 	}
-	if len(report.Handoff) != 0 || len(fixture.sender.Lines()) != 0 {
-		t.Fatalf("recovery without prior successful warning must emit nothing: report=%+v lines=%q", report, fixture.sender.Lines())
+	if len(fixture.sender.Lines()) != 0 {
+		t.Fatalf("recovery without successful warning must emit nothing: lines=%q", fixture.sender.Lines())
 	}
-	for _, check := range report.Checks {
-		if check.AlertOpen {
-			t.Fatalf("canceled unsent alert must not be open: %+v", check)
+	for _, event := range report.Handoff {
+		if event.Kind == EventResolved {
+			t.Fatalf("RESOLVED emitted without successful warning: %+v", report.Handoff)
 		}
+	}
+	// Once the warning retry succeeds, the open alert is reconciled and the
+	// current matching observation sends the recovery in the same pass.
+	report, err = fixture.engine().RunOnce(context.Background(), now.Add(2*time.Minute))
+	if err != nil || len(report.Handoff) != 2 || report.Handoff[0].Kind != EventAlert || report.Handoff[1].Kind != EventResolved || report.Checks[0].AlertOpen {
+		t.Fatalf("warning retry must reconcile before recovery: report=%+v err=%v", report, err)
+	}
+	if lines := fixture.sender.Lines(); len(lines) != 2 || !strings.HasPrefix(lines[0], "🟠 WARN [datapan-web-freshness] [web-catalog] ") || !strings.HasPrefix(lines[1], "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") {
+		t.Fatalf("unexpected warning+recovery delivery: %q", lines)
 	}
 
 	// Once a warning send succeeds, a failed recovery is retried with the same
@@ -1004,6 +1021,206 @@ func TestEngineRecoveryOnlyAfterSuccessfulWarningSend(t *testing.T) {
 	resolvedLine := fixture2.sender.Lines()[len(fixture2.sender.Lines())-1]
 	if !strings.HasPrefix(resolvedLine, "✅ RESOLVED [datapan-web-freshness] [web-catalog] ") || len(fixture2.sender.messages) != 2 || fixture2.sender.messages[1].DeliveryID == warningID {
 		t.Fatalf("unexpected recovery delivery: lines=%q messages=%+v", fixture2.sender.Lines(), fixture2.sender.messages)
+	}
+}
+
+func TestEngineLostWarningResponseReconcilesBeforeRecovery(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	sender := &attemptSender{failBefore: 1}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err == nil {
+		t.Fatal("expected ambiguous warning send failure")
+	}
+	// The gateway may have accepted the warning even though the response was
+	// lost. Retry the identical pending warning before sending recovery.
+	fixture.setWeb("match")
+	report, err := engine.RunOnce(context.Background(), now.Add(time.Minute))
+	if err != nil || len(report.Handoff) != 2 || report.Handoff[0].Kind != EventAlert || report.Handoff[1].Kind != EventResolved || report.Checks[0].AlertOpen {
+		t.Fatalf("lost warning response must reconcile then recover: report=%+v err=%v", report, err)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 3 {
+		t.Fatalf("expected warning attempt, idempotent warning retry, and recovery; got %d", len(attempts))
+	}
+	if attempts[0].DeliveryID != attempts[1].DeliveryID || attempts[0].gatewayPayload() != attempts[1].gatewayPayload() {
+		t.Fatalf("warning retry must reuse exact delivery identity/body: %+v vs %+v", attempts[0], attempts[1])
+	}
+	if attempts[2].Level != LevelRESOLVED || attempts[2].DeliveryID == attempts[0].DeliveryID {
+		t.Fatalf("unexpected recovery transition: %+v", attempts[2])
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Alerts) != 0 || len(state.Pending) != 0 {
+		t.Fatalf("reconciled recovery must close alert and clear pending: %+v", state)
+	}
+}
+
+func TestEnginePendingRecoveryRecurrenceIsNotSwallowed(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	sender := &attemptSender{}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("match")
+	sender.SetFailBefore(2)
+	report, err := engine.RunOnce(context.Background(), now.Add(time.Minute))
+	if err == nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventSendFailed || !report.Checks[0].AlertOpen {
+		t.Fatalf("expected failed recovery with alert still open: report=%+v err=%v", report, err)
+	}
+
+	// Recurrence observed while recovery is pending must not be swallowed.
+	fixture.setWeb("lag")
+	report, err = engine.RunOnce(context.Background(), now.Add(2*time.Minute))
+	if err != nil || len(report.Handoff) != 2 || report.Handoff[0].Kind != EventResolved || report.Handoff[1].Kind != EventAlert || !report.Checks[0].AlertOpen || report.Checks[0].State != StateMismatch {
+		t.Fatalf("pending recovery recurrence must resolve then re-alert: report=%+v err=%v", report, err)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 4 {
+		t.Fatalf("expected alert, failed recovery, recovery retry, new alert; got %d", len(attempts))
+	}
+	if attempts[1].DeliveryID != attempts[2].DeliveryID || attempts[1].gatewayPayload() != attempts[2].gatewayPayload() {
+		t.Fatalf("recovery retry must reuse exact delivery identity/body: %+v vs %+v", attempts[1], attempts[2])
+	}
+	if attempts[3].Level != SeverityWARN || attempts[3].DeliveryID == attempts[1].DeliveryID || !strings.HasPrefix(attempts[3].gatewaySummary(), "[web-catalog] mismatch: web_snapshot_lag") {
+		t.Fatalf("recurrence after pending recovery must be a new alert: %+v", attempts[3])
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Pending) != 0 {
+		t.Fatalf("recurrence alert must clear pending recovery: %+v", state.Pending)
+	}
+	alert, open := state.Alerts[alertKey(SourceWeb, TargetWeb)]
+	if !open || alert.Severity != SeverityWARN {
+		t.Fatalf("recurrence must leave fresh alert open: %+v", state.Alerts)
+	}
+}
+
+func TestEngineRetryPreservesRecoveryMarkerAcrossConfigChange(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setWeb("lag")
+	fixture.setAllOtherMatchForWeb()
+	fixture.config.Handoff.RecoveryMarker = "MARKER-ONE"
+	sender := &attemptSender{}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureBaseTime()
+	if _, err := engine.RunOnce(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("match")
+	sender.SetFailBefore(2)
+	if _, err := engine.RunOnce(context.Background(), now.Add(time.Minute)); err == nil {
+		t.Fatal("expected recovery send failure")
+	}
+	fixture.config.Handoff.RecoveryMarker = "MARKER-TWO"
+	engine2, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := engine2.RunOnce(context.Background(), now.Add(2*time.Minute))
+	if err != nil || len(report.Handoff) != 1 || report.Handoff[0].Kind != EventResolved {
+		t.Fatalf("pending recovery retry failed: report=%+v err=%v", report, err)
+	}
+	attempts := sender.Attempts()
+	if len(attempts) != 3 {
+		t.Fatalf("expected alert, failed recovery, successful recovery retry; got %d", len(attempts))
+	}
+	if attempts[1].RecoveryMarker != "MARKER-ONE" || attempts[2].RecoveryMarker != "MARKER-ONE" || attempts[1].Line() != attempts[2].Line() || attempts[1].DeliveryID != attempts[2].DeliveryID {
+		t.Fatalf("recovery retry body/marker changed after config update: failed=%+v retry=%+v", attempts[1], attempts[2])
+	}
+}
+
+func TestEngineCancellationDoesNotPostponeUncompletedChecks(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	fixture.config.Web.IntervalMinutes = 1440
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 360
+	now := fixtureBaseTime()
+	binaryPath := fixture.config.CLI.BinaryPath
+	markerPath := filepath.Join(t.TempDir(), "cli-started")
+	slowScript := fmt.Sprintf("#!/bin/sh\n: > '%s'\nwhile :; do :; done\n", markerPath)
+	if err := os.WriteFile(binaryPath, []byte(slowScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := fixture.engine().RunOnce(ctx, now)
+		done <- runErr
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, statErr := os.Stat(markerPath); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("CLI check did not start before cancellation")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case runErr := <-done:
+		if !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("expected context cancellation error, got %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled pass did not return")
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["cli"].NextRunAt.IsZero() || !state.Checks["registry_ack"].NextRunAt.IsZero() || !state.Checks["web"].NextRunAt.IsZero() {
+		t.Fatalf("canceled pass must not postpone checks by advancing schedules: %+v", state.Checks)
+	}
+	if len(fixture.sender.Lines()) != 0 {
+		t.Fatalf("cancellation must not emit observations: %q", fixture.sender.Lines())
+	}
+
+	fastScript := fmt.Sprintf("#!/bin/sh\nIFS= read -r mode < '%s'\nif [ \"$mode\" != ok ]; then exit 4; fi\nIFS= read -r line < '%s'\nprintf '%%s\\n' \"$line\"\n", fixture.cliModePath, fixture.cliVersionPath)
+	if err := os.WriteFile(binaryPath, []byte(fastScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	next := now.Add(time.Minute)
+	report, err := fixture.engine().RunOnce(context.Background(), next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{SourceWeb, SourceCLI, SourceRegistry} {
+		if got := findCheck(report, source); got.State != StateOK {
+			t.Fatalf("canceled check %s must run on restart: %+v", source, got)
+		}
+	}
+	state, err = loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Checks["web"].NextRunAt.Equal(next.Add(1440*time.Minute)) || !state.Checks["cli"].NextRunAt.Equal(next.Add(10080*time.Minute)) || !state.Checks["registry_ack"].NextRunAt.Equal(next.Add(360*time.Minute)) {
+		t.Fatalf("restarted checks must reschedule from restart pass: %+v", state.Checks)
 	}
 }
 

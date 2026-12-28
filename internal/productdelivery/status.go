@@ -79,8 +79,13 @@ func (status *Status) recordCheck(name string, result Result, now time.Time, con
 	if status.Checks == nil {
 		status.Checks = make(map[string]CheckStatus)
 	}
+	now = now.UTC()
 	check := status.Checks[name]
 	check.IntervalMinutes = statusIntervalMinutes(config, name)
+	if check.LastPassAt != nil && now.Before(*check.LastPassAt) {
+		status.Checks[name] = check
+		return
+	}
 	check.LastPassAt = utcTimePointer(now)
 	if result.State == StateObservationFailed {
 		check.LastErrorAt = utcTimePointer(now)
@@ -95,7 +100,13 @@ func (status *Status) recordCheck(name string, result Result, now time.Time, con
 }
 
 func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, acted bool) {
+	now = now.UTC()
 	errorClasses = uniqueStrings(errorClasses)
+	status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, now)
+	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
+		return
+	}
+	status.LastPassAt = now
 	if len(errorClasses) > 0 {
 		status.LastErrorAt = utcTimePointer(now)
 		status.LastError = strings.Join(errorClasses, ",")
@@ -109,6 +120,59 @@ func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, ac
 		status.LastSuccessAt = utcTimePointer(now)
 		status.ConsecutiveErrors = 0
 	}
+}
+
+func laterUTC(current, candidate time.Time) time.Time {
+	candidate = candidate.UTC()
+	if current.IsZero() || candidate.After(current) {
+		return candidate
+	}
+	return current.UTC()
+}
+
+func acquireStatusLock(path string) (func(), error) {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, errProductDeliveryStatus
+	}
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errProductDeliveryStatus
+	}
+	lockPath := path + ".lock"
+	if info, err := os.Lstat(lockPath); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, errProductDeliveryStatus
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errProductDeliveryStatus
+	}
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, errProductDeliveryStatus
+	}
+	if err := lockFileExclusiveWait(file); err != nil {
+		_ = file.Close()
+		return nil, errProductDeliveryStatus
+	}
+	return func() {
+		_ = unlockFile(file)
+		_ = file.Close()
+	}, nil
+}
+
+func updateStatus(path string, config Config, update func(*Status)) error {
+	release, err := acquireStatusLock(path)
+	if err != nil {
+		return err
+	}
+	defer release()
+	status, err := loadStatus(path, config)
+	if err != nil {
+		return err
+	}
+	status.refreshIntervals(config)
+	update(&status)
+	return saveStatus(path, status)
 }
 
 func loadStatus(path string, config Config) (Status, error) {
