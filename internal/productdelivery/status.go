@@ -227,6 +227,53 @@ func statusErrorUnresolved(status *Status) bool {
 	return status.LastSuccessAt == nil || status.LastSuccessAt.Before(*status.LastErrorAt)
 }
 
+func observedLatestFailure(previousObserved map[string]*CheckObservedState) (time.Time, bool) {
+	var latest time.Time
+	found := false
+	for _, observed := range previousObserved {
+		if observed == nil || observed.State != StateObservationFailed {
+			continue
+		}
+		observedAt := observed.ObservedAt.UTC()
+		if !found || observedAt.After(latest) {
+			latest = observedAt
+			found = true
+		}
+	}
+	return latest, found
+}
+
+func observedGlobalErrorPending(status Status, previousObserved map[string]*CheckObservedState) bool {
+	latest, ok := observedLatestFailure(previousObserved)
+	if !ok {
+		return false
+	}
+	if status.LastErrorAt == nil {
+		return true
+	}
+	if latest.After(*status.LastErrorAt) {
+		return true
+	}
+	return latest.Equal(*status.LastErrorAt) && !containsStatusErrorClass(statusErrorClasses(status.LastError), "check_observation_failed")
+}
+
+// reconcileObservedGlobalError restores global check-failure history from a
+// durable observation committed before the status write, such as process death
+// after state persistence or per-check status publication but before progress
+// errors were recorded. Multiple failed checks from one durable observation
+// timestamp are counted once.
+func reconcileObservedGlobalError(status *Status, previousObserved map[string]*CheckObservedState) bool {
+	if !observedGlobalErrorPending(*status, previousObserved) {
+		return false
+	}
+	latest, _ := observedLatestFailure(previousObserved)
+	advanced := updateStatusErrorClassification(status, latest, []string{"check_observation_failed"}, false)
+	if advanced {
+		status.ConsecutiveErrors++
+	}
+	return true
+}
+
 func statusErrorClasses(existing string) []string {
 	if existing == "" {
 		return nil

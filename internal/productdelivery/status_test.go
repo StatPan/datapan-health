@@ -962,6 +962,92 @@ func TestStatusContentionAfterSendRecoveryDoesNotRelabelRecoveredFailure(t *test
 	}
 }
 
+func checkpointFailedWebObservation(t *testing.T, fixture *productFixture, due time.Time) {
+	t.Helper()
+	fixture.config.Web.IntervalMinutes = 60
+	fixture.config.CLI.IntervalMinutes = 10080
+	fixture.config.RegistryACK.IntervalMinutes = 10080
+	fixture.setWeb("status503")
+	result := fixture.engine().runCheck(context.Background(), SourceWeb, due)
+	if result.State != StateObservationFailed {
+		t.Fatalf("expected failed web observation: %+v", result)
+	}
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := alertKey(SourceWeb, TargetWeb)
+	appendDeferredObservation(&state, key, deferredObservationFromResult(result, due))
+	state.Checks["web"] = checkScheduleAfterObservation(result, due.Add(time.Hour), due)
+	if err := saveState(fixture.statePath, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusDurableObservationRestoresGlobalErrorAfterStateOnlyCheckpoint(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	due := base.Add(time.Hour)
+	checkpointFailedWebObservation(t, fixture, due)
+	restartAt := due.Add(time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), restartAt); err != nil {
+		t.Fatal(err)
+	}
+	status, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.LastErrorAt == nil || !status.LastErrorAt.Equal(due) || status.LastError != "check_observation_failed" || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(restartAt) || status.ConsecutiveErrors != 0 {
+		t.Fatalf("durable failed observation missing from global status after restart: %+v", status)
+	}
+	if web := status.Checks["web"]; web.LastErrorAt == nil || !web.LastErrorAt.Equal(due) || web.LastError != "web_public_catalog_lookup_failed" || web.ConsecutiveErrors != 1 {
+		t.Fatalf("per-check history mismatch after restart: %+v", web)
+	}
+}
+
+func TestStatusDurableObservationRestoresGlobalErrorAfterCheckOnlyCheckpoint(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	due := base.Add(time.Hour)
+	checkpointFailedWebObservation(t, fixture, due)
+	state, err := loadState(fixture.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := Result{Source: SourceWeb, Target: TargetWeb, State: state.Checks["web"].LastObserved.State, Reason: state.Checks["web"].LastObserved.Reason}
+	if err := updateStatus(fixture.statusPath, fixture.config, func(status *Status) {
+		status.recordCheck("web", result, due, fixture.config)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Checks["web"].LastErrorAt == nil || !before.Checks["web"].LastErrorAt.Equal(due) || before.LastErrorAt != nil || before.LastError != "" {
+		t.Fatalf("check-only checkpoint precondition mismatch: %+v", before)
+	}
+	restartAt := due.Add(time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), restartAt); err != nil {
+		t.Fatal(err)
+	}
+	status, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.LastErrorAt == nil || !status.LastErrorAt.Equal(due) || status.LastError != "check_observation_failed" || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(restartAt) {
+		t.Fatalf("check-only checkpoint lost global error history: %+v", status)
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

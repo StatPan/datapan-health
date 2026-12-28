@@ -222,9 +222,14 @@ separate status file before running due checks or staging new observations,
 and records current observations again at the end, so an interrupted error or
 success history is not lost when the next check is due and overwrites the
 durable last-observed slot or when a second interruption occurs during
-handoff. An interrupted or cancelled observation that did not complete does
-not advance its schedule or record per-check status, so that check remains
-due on the next pass.
+handoff. This reconciliation also restores global `check_observation_failed`
+history at the latest durable failed observation timestamp when the process
+died after state persistence or after publishing per-check status but before
+publishing progress errors, counting one durable failed observation timestamp
+once even if multiple checks failed in that pass and never moving
+`last_error_at` backward. An interrupted or cancelled observation that did not
+complete does not advance its schedule or record per-check status, so that
+check remains due on the next pass.
 
 ## Configuration and operation
 

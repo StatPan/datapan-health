@@ -437,6 +437,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			}
 			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
 		}
+		reconcileObservedGlobalError(status, previousObserved)
 		for _, record := range checkRecords {
 			if cancelledThisPass[record.name] || stageFailedOutcomes[record.name] || publishedChecks[record.name] {
 				continue
@@ -452,7 +453,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 }
 
 func (engine *Engine) reconcilePreviousObservedStatus(initialStatus Status, previousObserved map[string]*CheckObservedState) error {
-	needsWrite := false
+	needsWrite := observedGlobalErrorPending(initialStatus, previousObserved)
 	var latest time.Time
 	for name, observed := range previousObserved {
 		if observed == nil {
@@ -484,6 +485,7 @@ func (engine *Engine) reconcilePreviousObservedStatus(initialStatus Status, prev
 			}
 			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
 		}
+		reconcileObservedGlobalError(status, previousObserved)
 	})
 }
 
