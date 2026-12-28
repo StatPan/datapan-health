@@ -202,9 +202,10 @@ times. Status updates are serialized with a private adjacent lock file and
 merge by timestamp so a concurrent failed pass (for example
 `state_unavailable`) cannot erase a newer recorded error, discard a completed
 successful pass's `last_success_at`, or move timestamps backward. A newer
-ordinary failure may replace the previous `last_error` classification, but
-`state_unavailable` lock contention and older-timestamp concurrent pass errors
-merge with existing classes in either completion order (for example
+ordinary failure (including an unrelated state-read/save failure after send
+recovery) replaces the previous `last_error` classification, but explicit
+lock-contention completion and older-timestamp concurrent pass errors merge
+with existing classes in either completion order (for example
 `handoff_send_failed` and `state_unavailable`), without moving `last_error_at`
 backward or double-counting the same pass in `consecutive_errors`, so a
 completed failure remains visible while the pass is active, if it is

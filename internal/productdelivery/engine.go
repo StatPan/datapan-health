@@ -115,7 +115,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	lock, err := acquireStateLock(engine.statePath)
 	if err != nil {
 		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
-			status.recordPassOutcome(now, []string{"state_unavailable"}, false)
+			status.recordLockContention(now)
 		})
 		return report, errors.Join(err, statusErr)
 	}

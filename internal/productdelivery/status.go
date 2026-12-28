@@ -121,12 +121,20 @@ func (status *Status) recordPassOutcome(now time.Time, errorClasses []string, ac
 }
 
 func (status *Status) recordPassOutcomeWithProgress(now time.Time, errorClasses []string, acted bool, errorsAlreadyCounted bool) {
+	status.recordPassOutcomeWithProgressOptions(now, errorClasses, acted, errorsAlreadyCounted, false)
+}
+
+func (status *Status) recordLockContention(now time.Time) {
+	status.recordPassOutcomeWithProgressOptions(now, []string{"state_unavailable"}, false, false, true)
+}
+
+func (status *Status) recordPassOutcomeWithProgressOptions(now time.Time, errorClasses []string, acted bool, errorsAlreadyCounted bool, preserveExistingClassification bool) {
 	now = now.UTC()
 	errorClasses = uniqueStrings(errorClasses)
 	status.ProcessHeartbeatAt = laterUTC(status.ProcessHeartbeatAt, now)
 	hasError := len(errorClasses) > 0
 	if hasError {
-		updateStatusErrorClassification(status, now, errorClasses)
+		updateStatusErrorClassification(status, now, errorClasses, preserveExistingClassification)
 	} else if acted && (status.LastSuccessAt == nil || now.After(*status.LastSuccessAt)) {
 		status.LastSuccessAt = utcTimePointer(now)
 	}
@@ -135,7 +143,6 @@ func (status *Status) recordPassOutcomeWithProgress(now time.Time, errorClasses 
 	}
 	status.LastPassAt = now
 	if hasError {
-		status.LastErrorAt = utcTimePointer(now)
 		status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
 		if !errorsAlreadyCounted {
 			status.ConsecutiveErrors++
@@ -157,7 +164,7 @@ func (status *Status) recordProgressErrors(now time.Time, errorClasses []string)
 	if len(errorClasses) == 0 {
 		return false
 	}
-	advanced := updateStatusErrorClassification(status, now, errorClasses)
+	advanced := updateStatusErrorClassification(status, now, errorClasses, false)
 	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
 		return false
 	}
@@ -170,15 +177,15 @@ func (status *Status) recordProgressErrors(now time.Time, errorClasses []string)
 
 // updateStatusErrorClassification records a pass's error classes while
 // preserving time ordering. A newer ordinary error replaces the previous
-// classification, but a lock-contention state_unavailable classification and
-// any older-timestamp concurrent pass retain existing classes so known
-// failures stay visible in either completion order and across retries.
-func updateStatusErrorClassification(status *Status, now time.Time, errorClasses []string) bool {
+// classification, but explicit lock-contention preservation and older-timestamp
+// concurrent passes retain existing classes so known failures stay visible in
+// either completion order and across retries without moving timestamps back.
+func updateStatusErrorClassification(status *Status, now time.Time, errorClasses []string, preserveExisting bool) bool {
 	newer := status.LastErrorAt == nil || now.After(*status.LastErrorAt)
 	if newer {
 		status.LastErrorAt = utcTimePointer(now)
 	}
-	if !newer || containsStatusErrorClass(errorClasses, "state_unavailable") {
+	if !newer || preserveExisting {
 		status.LastError = mergeStatusErrorClasses(status.LastError, errorClasses)
 	} else {
 		status.LastError = joinStatusErrorClasses(errorClasses)

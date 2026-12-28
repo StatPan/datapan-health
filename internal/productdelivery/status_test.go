@@ -740,16 +740,31 @@ func TestStatusClassificationMergeOrderAndSequentialReplacement(t *testing.T) {
 
 	contentionSecond := newStatus(Config{})
 	contentionSecond.recordPassOutcome(base, []string{"handoff_send_failed"}, true)
-	contentionSecond.recordPassOutcome(base.Add(time.Minute), []string{"state_unavailable"}, false)
+	contentionSecond.recordLockContention(base.Add(time.Minute))
 	if contentionSecond.LastError != "handoff_send_failed,state_unavailable" || contentionSecond.LastErrorAt == nil || !contentionSecond.LastErrorAt.Equal(base.Add(time.Minute)) {
 		t.Fatalf("later contention erased completed classification: %+v", contentionSecond)
 	}
 
 	contentionFirst := newStatus(Config{})
-	contentionFirst.recordPassOutcome(base.Add(time.Minute), []string{"state_unavailable"}, false)
+	contentionFirst.recordLockContention(base.Add(time.Minute))
 	contentionFirst.recordProgressErrors(base, []string{"handoff_send_failed"})
 	if contentionFirst.LastError != "state_unavailable,handoff_send_failed" || contentionFirst.LastErrorAt == nil || !contentionFirst.LastErrorAt.Equal(base.Add(time.Minute)) {
 		t.Fatalf("earlier completed classification was not merged: %+v", contentionFirst)
+	}
+
+	olderContention := newStatus(Config{})
+	olderContention.recordPassOutcome(base.Add(time.Minute), []string{"handoff_send_failed"}, true)
+	olderContention.recordLockContention(base)
+	if olderContention.LastErrorAt == nil || !olderContention.LastErrorAt.Equal(base.Add(time.Minute)) || !strings.Contains(olderContention.LastError, "handoff_send_failed") || !strings.Contains(olderContention.LastError, "state_unavailable") {
+		t.Fatalf("older contention regressed error timestamp or classification: %+v", olderContention)
+	}
+
+	recoveredStateFailure := newStatus(Config{})
+	recoveredStateFailure.recordPassOutcome(base, []string{"handoff_send_failed"}, true)
+	recoveredStateFailure.recordPassOutcome(base.Add(time.Minute), nil, true)
+	recoveredStateFailure.recordPassOutcome(base.Add(2*time.Minute), []string{"state_unavailable"}, false)
+	if recoveredStateFailure.LastError != "state_unavailable" || recoveredStateFailure.LastErrorAt == nil || !recoveredStateFailure.LastErrorAt.Equal(base.Add(2*time.Minute)) {
+		t.Fatalf("unrelated state failure inherited recovered send classification: %+v", recoveredStateFailure)
 	}
 }
 
