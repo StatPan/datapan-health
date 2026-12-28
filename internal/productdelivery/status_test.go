@@ -1048,6 +1048,71 @@ func TestStatusDurableObservationRestoresGlobalErrorAfterCheckOnlyCheckpoint(t *
 	}
 }
 
+func TestStatusDurableObservationContentionKeepsBothClassifications(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Second, time.Second} {
+		for _, writeCheck := range []bool{false, true} {
+			name := offset.String() + "/state_only"
+			if writeCheck {
+				name = offset.String() + "/check_also_written"
+			}
+			t.Run(name, func(t *testing.T) {
+				fixture := newProductFixture(t)
+				fixture.setAllMatch()
+				base := fixtureBaseTime()
+				if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+					t.Fatal(err)
+				}
+				due := base.Add(time.Hour)
+				lock, err := acquireStateLock(fixture.statePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(lock.Close)
+				checkpointFailedWebObservation(t, fixture, due)
+				if writeCheck {
+					state, err := loadState(fixture.statePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					observed := state.Checks["web"].LastObserved
+					if err := updateStatus(fixture.statusPath, fixture.config, func(status *Status) {
+						status.recordCheck("web", Result{State: observed.State, Reason: observed.Reason}, due, fixture.config)
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				contested := due.Add(offset)
+				if _, err := fixture.engine().RunOnce(context.Background(), contested); err == nil {
+					t.Fatal("expected real lock contention")
+				}
+				before, err := loadStatus(fixture.statusPath, fixture.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if before.LastError != "state_unavailable" {
+					t.Fatalf("contention precondition mismatch: %+v", before)
+				}
+				lock.Close()
+				restartAt := due.Add(time.Minute)
+				if _, err := fixture.engine().RunOnce(context.Background(), restartAt); err != nil {
+					t.Fatal(err)
+				}
+				after, err := loadStatus(fixture.statusPath, fixture.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				latest := due
+				if contested.After(latest) {
+					latest = contested
+				}
+				if after.LastErrorAt == nil || !after.LastErrorAt.Equal(latest) || !strings.Contains(after.LastError, "state_unavailable") || !strings.Contains(after.LastError, "check_observation_failed") {
+					t.Fatalf("durable observation and contention must both remain classified at %s: %+v", latest, after)
+				}
+			})
+		}
+	}
+}
+
 func thenStatus(config Config, now time.Time) Status {
 	status := newStatus(config)
 	status.LastPassAt = now

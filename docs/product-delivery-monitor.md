@@ -227,7 +227,9 @@ history at the latest durable failed observation timestamp when the process
 died after state persistence or after publishing per-check status but before
 publishing progress errors, counting one durable failed observation timestamp
 once even if multiple checks failed in that pass and never moving
-`last_error_at` backward. An interrupted or cancelled observation that did not
+`last_error_at` backward. Overlapping unresolved contention in either timestamp
+order remains merged with `check_observation_failed`, while a recovered prior
+classification can be replaced. An interrupted or cancelled observation that did not
 complete does not advance its schedule or record per-check status, so that
 check remains due on the next pass.
 

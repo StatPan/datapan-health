@@ -248,26 +248,25 @@ func observedGlobalErrorPending(status Status, previousObserved map[string]*Chec
 	if !ok {
 		return false
 	}
-	if status.LastErrorAt == nil {
+	if status.LastErrorAt == nil || latest.After(*status.LastErrorAt) {
 		return true
 	}
-	if latest.After(*status.LastErrorAt) {
-		return true
-	}
-	return latest.Equal(*status.LastErrorAt) && !containsStatusErrorClass(statusErrorClasses(status.LastError), "check_observation_failed")
+	return !containsStatusErrorClass(statusErrorClasses(status.LastError), "check_observation_failed")
 }
 
 // reconcileObservedGlobalError restores global check-failure history from a
 // durable observation committed before the status write, such as process death
 // after state persistence or per-check status publication but before progress
 // errors were recorded. Multiple failed checks from one durable observation
-// timestamp are counted once.
+// timestamp are counted once. Unresolved overlapping failures, such as lock
+// contention recorded in either timestamp order, remain merged in last_error.
 func reconcileObservedGlobalError(status *Status, previousObserved map[string]*CheckObservedState) bool {
 	if !observedGlobalErrorPending(*status, previousObserved) {
 		return false
 	}
 	latest, _ := observedLatestFailure(previousObserved)
-	advanced := updateStatusErrorClassification(status, latest, []string{"check_observation_failed"}, false)
+	preserveExisting := statusErrorUnresolved(status)
+	advanced := updateStatusErrorClassification(status, latest, []string{"check_observation_failed"}, preserveExisting)
 	if advanced {
 		status.ConsecutiveErrors++
 	}
