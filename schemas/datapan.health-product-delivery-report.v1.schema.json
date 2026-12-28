@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.health-product-delivery-report.v1.schema.json",
+  "title": "Datapan Health product delivery monitor report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "observed_at", "checks", "handoff"],
+  "properties": {
+    "schema_version": { "const": "datapan.health-product-delivery-report.v1" },
+    "observed_at": { "type": "string", "format": "date-time" },
+    "checks": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/check" }
+    },
+    "handoff": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "target", "kind"],
+        "properties": {
+          "source": { "enum": ["datapan-web-freshness", "datapan-cli-fallback", "datapan-registry-publication-ack"] },
+          "target": { "enum": ["[web-catalog]", "[cli-release]", "[registry-ack]"] },
+          "kind": { "enum": ["alert", "escalation", "reminder", "resolved", "suppressed", "send_failed"] },
+          "severity": { "enum": ["WARN", "CRITICAL", "RESOLVED"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "target", "state", "reason", "alert_open"],
+      "properties": {
+        "source": { "enum": ["datapan-web-freshness", "datapan-cli-fallback", "datapan-registry-publication-ack"] },
+        "target": { "enum": ["[web-catalog]", "[cli-release]", "[registry-ack]"] },
+        "state": { "enum": ["ok", "mismatch", "observation_failed"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-z0-9_]+(?:[,_][a-z0-9_]+)*$" },
+        "alert_open": { "type": "boolean" },
+        "alert_severity": { "enum": ["WARN", "CRITICAL"] }
+      }
+    }
+  }
+}

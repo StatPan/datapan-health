@@ -1,0 +1,145 @@
+package productdelivery
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+var errProductDeliveryState = errors.New("product delivery state unavailable")
+
+type stateLock struct {
+	release func()
+}
+
+func newState() State {
+	return State{
+		SchemaVersion: StateSchemaVersion,
+		Alerts:        make(map[string]AlertState),
+	}
+}
+
+func loadState(path string) (State, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return newState(), nil
+	}
+	if err != nil {
+		return State{}, errProductDeliveryState
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxStateFileBytes+1))
+	if err != nil || len(data) == 0 || len(data) > MaxStateFileBytes {
+		return State{}, errProductDeliveryState
+	}
+	var state State
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&state) != nil || decoder.Decode(new(any)) != io.EOF {
+		return State{}, errProductDeliveryState
+	}
+	if err := validateState(state); err != nil {
+		return State{}, errProductDeliveryState
+	}
+	return state, nil
+}
+
+func validateState(state State) error {
+	if state.SchemaVersion != StateSchemaVersion || state.Alerts == nil {
+		return errProductDeliveryState
+	}
+	for key, alert := range state.Alerts {
+		definition, ok := definitionForSource(alert.Source)
+		if !ok || alert.Target != definition.target || alertKey(alert.Source, alert.Target) != key || !validSeverity(alert.Severity) || alert.OpenSince.IsZero() || alert.LastSentAt.IsZero() || alert.LastReason == "" {
+			return errProductDeliveryState
+		}
+		if alert.LastSentAt.Before(alert.OpenSince) {
+			return errProductDeliveryState
+		}
+	}
+	return nil
+}
+
+func saveState(path string, state State) error {
+	if validateState(state) != nil {
+		return errProductDeliveryState
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil || len(encoded) > MaxStateFileBytes {
+		return errProductDeliveryState
+	}
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return errProductDeliveryState
+	}
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() {
+		return errProductDeliveryState
+	}
+	temp, err := os.CreateTemp(directory, ".product-delivery-state-")
+	if err != nil {
+		return errProductDeliveryState
+	}
+	tempName := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}
+	if err := temp.Chmod(0600); err != nil {
+		cleanup()
+		return errProductDeliveryState
+	}
+	if _, err := temp.Write(encoded); err != nil {
+		cleanup()
+		return errProductDeliveryState
+	}
+	if err := temp.Sync(); err != nil {
+		cleanup()
+		return errProductDeliveryState
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempName)
+		return errProductDeliveryState
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		_ = os.Remove(tempName)
+		return errProductDeliveryState
+	}
+	return nil
+}
+
+func acquireStateLock(path string) (*stateLock, error) {
+	lockPath := path + ".lock"
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		return nil, errProductDeliveryState
+	}
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, errProductDeliveryState
+	}
+	if err := lockFileExclusive(file); err != nil {
+		_ = file.Close()
+		return nil, errProductDeliveryState
+	}
+	return &stateLock{release: func() {
+		_ = unlockFile(file)
+		_ = file.Close()
+	}}, nil
+}
+
+func (lock *stateLock) Close() {
+	if lock != nil && lock.release != nil {
+		lock.release()
+		lock.release = nil
+	}
+}
+
+func utcNow(now time.Time) time.Time {
+	if now.IsZero() {
+		return time.Now().UTC()
+	}
+	return now.UTC()
+}
