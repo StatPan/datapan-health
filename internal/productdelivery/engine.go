@@ -115,7 +115,11 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	lock, err := acquireStateLock(engine.statePath)
 	if err != nil {
 		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
-			status.recordLockContention(now)
+			if errors.Is(err, errStateLockContention) {
+				status.recordLockContention(now)
+				return
+			}
+			status.recordPassOutcome(now, []string{"state_unavailable"}, false)
 		})
 		return report, errors.Join(err, statusErr)
 	}
@@ -176,7 +180,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		}
 		counted := false
 		statusErr := updateStatus(engine.statusPath, engine.config, func(status *Status) {
-			counted = status.recordProgressErrors(now, classes)
+			counted = status.recordProgressErrors(now, classes, statusContentionChangedSince(initialStatus, *status))
 		})
 		if statusErr == nil {
 			publishedErrorSignature = signature

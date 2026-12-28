@@ -12,7 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-var errProductDeliveryState = errors.New("product delivery state unavailable")
+var (
+	errProductDeliveryState = errors.New("product delivery state unavailable")
+	errStateLockContention  = errors.New("product delivery state lock contention")
+)
 
 type stateLock struct {
 	release func()
@@ -427,6 +430,9 @@ func acquireStateLock(path string) (*stateLock, error) {
 	}
 	if err := lockFileExclusive(file); err != nil {
 		_ = file.Close()
+		if errors.Is(err, errStateLockContention) {
+			return nil, errors.Join(errProductDeliveryState, errStateLockContention)
+		}
 		return nil, errProductDeliveryState
 	}
 	return &stateLock{release: func() {

@@ -747,7 +747,7 @@ func TestStatusClassificationMergeOrderAndSequentialReplacement(t *testing.T) {
 
 	contentionFirst := newStatus(Config{})
 	contentionFirst.recordLockContention(base.Add(time.Minute))
-	contentionFirst.recordProgressErrors(base, []string{"handoff_send_failed"})
+	contentionFirst.recordProgressErrors(base, []string{"handoff_send_failed"}, false)
 	if contentionFirst.LastError != "state_unavailable,handoff_send_failed" || contentionFirst.LastErrorAt == nil || !contentionFirst.LastErrorAt.Equal(base.Add(time.Minute)) {
 		t.Fatalf("earlier completed classification was not merged: %+v", contentionFirst)
 	}
@@ -765,6 +765,132 @@ func TestStatusClassificationMergeOrderAndSequentialReplacement(t *testing.T) {
 	recoveredStateFailure.recordPassOutcome(base.Add(2*time.Minute), []string{"state_unavailable"}, false)
 	if recoveredStateFailure.LastError != "state_unavailable" || recoveredStateFailure.LastErrorAt == nil || !recoveredStateFailure.LastErrorAt.Equal(base.Add(2*time.Minute)) {
 		t.Fatalf("unrelated state failure inherited recovered send classification: %+v", recoveredStateFailure)
+	}
+}
+
+func TestStatusEarlierContentionBeforeActiveFailureKeepsBothClassifications(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	baseline := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), baseline); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	fixture.setCLI("old")
+	sender := &concurrentProgressSender{
+		firstEntered:  make(chan struct{}),
+		releaseFirst:  make(chan struct{}),
+		secondEntered: make(chan struct{}),
+		releaseSecond: make(chan struct{}),
+	}
+	engine, err := NewEngine(fixture.config, fixture.statePath, fixture.statusPath, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderStart := baseline.Add(2 * time.Minute)
+	contenderStart := holderStart.Add(-time.Second)
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.RunOnce(context.Background(), holderStart)
+		done <- err
+	}()
+	select {
+	case <-sender.firstEntered:
+	case <-time.After(5 * time.Second):
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("web handoff did not start")
+	}
+	if _, err := fixture.engine().RunOnce(context.Background(), contenderStart); err == nil {
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("expected state lock contention failure")
+	}
+	prior, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal(err)
+	}
+	if prior.LastError != "state_unavailable" || prior.LastErrorAt == nil || !prior.LastErrorAt.Equal(contenderStart) {
+		close(sender.releaseFirst)
+		close(sender.releaseSecond)
+		<-done
+		t.Fatalf("contention precondition mismatch: %+v", prior)
+	}
+	close(sender.releaseFirst)
+	select {
+	case <-sender.secondEntered:
+	case <-time.After(5 * time.Second):
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal("CLI handoff did not start")
+	}
+	mid, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		close(sender.releaseSecond)
+		<-done
+		t.Fatal(err)
+	}
+	close(sender.releaseSecond)
+	if sendErr := <-done; sendErr == nil {
+		t.Fatal("expected completed handoff failure")
+	}
+	final, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, status := range map[string]Status{"active": mid, "final": final} {
+		if !strings.Contains(status.LastError, "state_unavailable") || !strings.Contains(status.LastError, "handoff_send_failed") || status.LastErrorAt == nil || !status.LastErrorAt.Equal(holderStart) {
+			t.Fatalf("%s pass lost concurrent classification or regressed time: %+v", name, status)
+		}
+	}
+}
+
+func TestStatusLockStorageFailureAfterSendRecoveryReplacesClassification(t *testing.T) {
+	fixture := newProductFixture(t)
+	fixture.setAllMatch()
+	base := fixtureBaseTime()
+	if _, err := fixture.engine().RunOnce(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	fixture.setWeb("lag")
+	fixture.sender.FailNext(1)
+	failAt := base.Add(2 * time.Minute)
+	if _, err := fixture.engine().RunOnce(context.Background(), failAt); err == nil {
+		t.Fatal("expected send failure")
+	}
+	recoverAt := failAt.Add(time.Second)
+	if _, err := fixture.engine().RunOnce(context.Background(), recoverAt); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.LastError != "handoff_send_failed" || recovered.ConsecutiveErrors != 0 || recovered.LastSuccessAt == nil || !recovered.LastSuccessAt.Equal(recoverAt) {
+		t.Fatalf("send recovery precondition mismatch: %+v", recovered)
+	}
+	lockPath := fixture.statePath + ".lock"
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	at := recoverAt.Add(time.Second)
+	if _, err := fixture.engine().RunOnce(context.Background(), at); err == nil {
+		t.Fatal("expected unavailable lock storage failure")
+	}
+	status, err := loadStatus(fixture.statusPath, fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.LastError != "state_unavailable" || status.LastErrorAt == nil || !status.LastErrorAt.Equal(at) || status.ConsecutiveErrors != 1 {
+		t.Fatalf("unrelated lock storage failure inherited recovered send classification: %+v", status)
 	}
 }
 

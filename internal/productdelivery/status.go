@@ -158,13 +158,13 @@ func (status *Status) recordPassOutcomeWithProgressOptions(now time.Time, errorC
 // recordProgressErrors publishes a completed pass error while the pass is
 // still active, before a later interruptible operation. It counts the pass at
 // most once so final pass recording does not double-count the failure.
-func (status *Status) recordProgressErrors(now time.Time, errorClasses []string) bool {
+func (status *Status) recordProgressErrors(now time.Time, errorClasses []string, preserveExisting bool) bool {
 	now = now.UTC()
 	errorClasses = uniqueStrings(errorClasses)
 	if len(errorClasses) == 0 {
 		return false
 	}
-	advanced := updateStatusErrorClassification(status, now, errorClasses, false)
+	advanced := updateStatusErrorClassification(status, now, errorClasses, preserveExisting)
 	if !status.LastPassAt.IsZero() && now.Before(status.LastPassAt) {
 		return false
 	}
@@ -173,6 +173,25 @@ func (status *Status) recordProgressErrors(now time.Time, errorClasses []string)
 		return true
 	}
 	return false
+}
+
+// statusContentionChangedSince reports whether the status gained or updated a
+// state_unavailable lock-contention classification since the active pass loaded
+// its initial snapshot, so that pass does not overwrite a concurrent failure.
+func statusContentionChangedSince(initial, current Status) bool {
+	if !containsStatusErrorClass(statusErrorClasses(current.LastError), "state_unavailable") {
+		return false
+	}
+	if !containsStatusErrorClass(statusErrorClasses(initial.LastError), "state_unavailable") {
+		return true
+	}
+	if current.LastError != initial.LastError {
+		return true
+	}
+	if current.LastErrorAt == nil {
+		return false
+	}
+	return initial.LastErrorAt == nil || !current.LastErrorAt.Equal(*initial.LastErrorAt)
 }
 
 // updateStatusErrorClassification records a pass's error classes while

@@ -202,14 +202,16 @@ times. Status updates are serialized with a private adjacent lock file and
 merge by timestamp so a concurrent failed pass (for example
 `state_unavailable`) cannot erase a newer recorded error, discard a completed
 successful pass's `last_success_at`, or move timestamps backward. A newer
-ordinary failure (including an unrelated state-read/save failure after send
-recovery) replaces the previous `last_error` classification, but explicit
-lock-contention completion and older-timestamp concurrent pass errors merge
-with existing classes in either completion order (for example
-`handoff_send_failed` and `state_unavailable`), without moving `last_error_at`
-backward or double-counting the same pass in `consecutive_errors`, so a
-completed failure remains visible while the pass is active, if it is
-interrupted, and after subsequent retries. Each check's
+ordinary failure (including an unrelated state-read/save failure or
+unavailable lock-storage failure after send recovery) replaces the previous
+`last_error` classification, but real lock contention (flock busy, not a local
+lock-storage error) and older-timestamp concurrent pass errors merge with
+existing classes regardless of completion order (for example
+`handoff_send_failed` and `state_unavailable`). An active pass detects
+contention recorded in the status file after its initial snapshot and preserves
+both classes, without moving `last_error_at` backward or double-counting the
+same pass in `consecutive_errors`, so a completed failure remains visible while
+the pass is active, if it is interrupted, and after subsequent retries. Each check's
 durable schedule state also records its last observed outcome (state, reason,
 timestamp) in the same atomic state write. At the start of each pass the
 engine reconciles any previously persisted durable observations into the
