@@ -82,7 +82,8 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		return Report{}, errEngineUnavailable
 	}
 	now = utcNow(now)
-	if _, err := loadStatus(engine.statusPath, engine.config); err != nil {
+	initialStatus, err := loadStatus(engine.statusPath, engine.config)
+	if err != nil {
 		return Report{}, err
 	}
 	report := Report{
@@ -150,6 +151,14 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 			copy := *observed
 			previousObserved[name] = &copy
 		}
+	}
+	// Record previously persisted observations in the status file before any
+	// new due result can overwrite the durable last-observed slot. Without this
+	// ordering, a second interruption during handoff would lose history from an
+	// earlier interrupted pass because the previous value existed only in
+	// memory until the end-of-pass status update.
+	if err := engine.reconcilePreviousObservedStatus(initialStatus, previousObserved); err != nil {
+		return report, err
 	}
 
 	// Collect due observations first. A check interrupted by cancellation is
@@ -260,11 +269,12 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 	cancelledThisPass := make(map[string]bool)
 	for _, outcome := range outcomes {
 		if outcome.ran && ctx.Err() != nil {
-			outcome.ran = false
-			outcome.result = Result{}
-			outcome.canceled = true
-			cancelledThisPass[outcome.name] = true
-			restoreStaged(outcome.name)
+			if _, staged := stagedSnapshots[outcome.name]; !staged {
+				outcome.ran = false
+				outcome.result = Result{}
+				outcome.canceled = true
+				cancelledThisPass[outcome.name] = true
+			}
 			if contextErr == nil {
 				contextErr = ctx.Err()
 				passErrors = append(passErrors, contextErr)
@@ -288,7 +298,7 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 				errorClasses = append(errorClasses, classifySendError(sendErr, ctx))
 			}
 		}
-		if !pendingBlocked {
+		if !pendingBlocked && ctx.Err() == nil {
 			replayed := 0
 			for replayed < MaxDeferredReplayPerPass {
 				latest, exists := state.Deferred[key]
@@ -366,6 +376,42 @@ func (engine *Engine) runScheduled(ctx context.Context, now time.Time, force boo
 		passErrors = append(passErrors, statusErr)
 	}
 	return report, errors.Join(passErrors...)
+}
+
+func (engine *Engine) reconcilePreviousObservedStatus(initialStatus Status, previousObserved map[string]*CheckObservedState) error {
+	needsWrite := false
+	var latest time.Time
+	for name, observed := range previousObserved {
+		if observed == nil {
+			continue
+		}
+		if observed.ObservedAt.After(latest) {
+			latest = observed.ObservedAt.UTC()
+		}
+		current := initialStatus.Checks[name].LastPassAt
+		if current == nil || observed.ObservedAt.After(*current) {
+			needsWrite = true
+		}
+	}
+	if !needsWrite {
+		return nil
+	}
+	return updateStatus(engine.statusPath, engine.config, func(status *Status) {
+		if status.LastPassAt.IsZero() {
+			status.LastPassAt = latest
+			status.ProcessHeartbeatAt = latest
+		}
+		for _, name := range []string{"web", "cli", "registry_ack"} {
+			observed := previousObserved[name]
+			if observed == nil {
+				continue
+			}
+			if current := status.Checks[name].LastPassAt; current != nil && !observed.ObservedAt.After(*current) {
+				continue
+			}
+			status.recordCheck(name, Result{State: observed.State, Reason: observed.Reason}, observed.ObservedAt, engine.config)
+		}
+	})
 }
 
 func (engine *Engine) runCheck(ctx context.Context, source string, now time.Time) Result {

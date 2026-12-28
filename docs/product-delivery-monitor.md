@@ -132,9 +132,11 @@ Rules:
   with its advanced next run, durable last-observed outcome, and queued
   transition work, so process death during one handoff cannot leave a
   completed sibling without a schedule and rerun it early on restart.
-  Cancellation rolls back staged sibling schedules and observations that were
-  not reached so those checks remain due, while capacity failures leave every
-  unsaved due check due for a later pass. Pending transitions are stored
+  Graceful cancellation preserves already-completed staged sibling
+  observations and schedules (their queued transitions replay on a later pass)
+  instead of rerunning those checks, while checks whose observations did not
+  complete remain due and capacity failures leave every unsaved due check due
+  for a later pass. Pending transitions are stored
   compactly (source/target come from the map key, default marker and canonical
   resolved detail are implicit) to reserve state budget for replay, and a
   replayed observation is removed from the queue as its pending transition is
@@ -194,13 +196,15 @@ merge by timestamp so a concurrent failed pass (for example
 `state_unavailable`) cannot erase a newer recorded error, discard a completed
 successful pass's `last_success_at`, or move timestamps backward. Each check's
 durable schedule state also records its last observed outcome (state, reason,
-timestamp) in the same atomic state write. On restart the engine reconciles
-the separate status file from the previously persisted durable observation
-before recording any new due observation, so an interrupted error or success
-history is not lost when the next check is already due and overwrites the
-durable last-observed slot. An interrupted scheduled pass does not advance
-schedules or record status for checks it did not complete, so those checks
-remain due on the next pass.
+timestamp) in the same atomic state write. At the start of each pass the
+engine reconciles any previously persisted durable observations into the
+separate status file before running due checks or staging new observations,
+and records current observations again at the end, so an interrupted error or
+success history is not lost when the next check is due and overwrites the
+durable last-observed slot or when a second interruption occurs during
+handoff. An interrupted or cancelled observation that did not complete does
+not advance its schedule or record per-check status, so that check remains
+due on the next pass.
 
 ## Configuration and operation
 
