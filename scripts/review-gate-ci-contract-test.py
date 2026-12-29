@@ -31,6 +31,24 @@ PASS = 0
 FAIL = 0
 
 
+def workflow_action_uses(workflow: str) -> list[str]:
+    """Return every action reference from workflow `uses:` keys, including list items."""
+    return re.findall(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", workflow, re.MULTILINE)
+
+
+def unpinned_action_uses(uses: list[str]) -> list[str]:
+    """Return action references that are not pinned to a 40-hex commit SHA."""
+    unpinned: list[str] = []
+    for use in uses:
+        if "@" not in use:
+            unpinned.append(use)
+            continue
+        _, ref = use.rsplit("@", 1)
+        if not re.fullmatch(r"[0-9a-f]{40}", ref):
+            unpinned.append(use)
+    return unpinned
+
+
 def check(condition: bool, name: str, detail: str = "") -> None:
     global PASS, FAIL
     if condition:
@@ -180,16 +198,25 @@ def main() -> int:
         "pull_request trigger reevaluates code and label changes",
         f"types={sorted(trigger_types)}",
     )
-    uses = re.findall(r"^\s*uses:\s*([^\s#]+)", workflow, re.MULTILINE)
-    unpinned_uses = []
-    for use in uses:
-        if "@" not in use:
-            unpinned_uses.append(use)
-            continue
-        _, ref = use.rsplit("@", 1)
-        if not re.fullmatch(r"[0-9a-f]{40}", ref):
-            unpinned_uses.append(use)
-    check(not unpinned_uses, "all workflow actions are pinned to full SHAs", ",".join(unpinned_uses))
+    probe_uses = workflow_action_uses(
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - uses: actions/setup-go@" + "1" * 40 + "\n"
+    )
+    check(
+        len(probe_uses) == 2
+        and unpinned_action_uses(probe_uses) == ["actions/checkout@v4"],
+        "action pin matcher recognizes list-item uses and detects tag refs",
+        f"uses={probe_uses} unpinned={unpinned_action_uses(probe_uses)}",
+    )
+    uses = workflow_action_uses(workflow)
+    check(len(uses) > 0, "workflow declares action uses entries", f"count={len(uses)}")
+    unpinned_uses = unpinned_action_uses(uses)
+    check(
+        not unpinned_uses,
+        "all workflow actions are pinned to full SHAs",
+        f"count={len(uses)} unpinned={','.join(unpinned_uses)}",
+    )
 
     # Conformance lane invokes the new contract test itself.
     check(
@@ -239,6 +266,21 @@ def main() -> int:
         in base,
         "review-gate-base runs canonical policy drift guard separately",
     )
+    base_binding_step = step_run(base, "Check live base equality and head ancestry")
+    policy_step = step_run(base, "Check stale base review policy drift")
+    check(
+        bool(base_binding_step)
+        and bool(policy_step)
+        and "bash scripts/check-review-base-binding.sh" in base_binding_step
+        and "bash scripts/check-stale-base-policy.sh" not in base_binding_step
+        and "bash scripts/check-stale-base-policy.sh" in policy_step
+        and "bash scripts/check-review-base-binding.sh" not in policy_step,
+        "review-gate-base runs base binding and policy drift in distinct steps",
+    )
+    check(
+        "continue-on-error" not in base,
+        "review-gate-base does not mask binding or policy failures",
+    )
 
     # Trusted verifier is extracted from the PR base and receives explicit args.
     verify = jobs["review-gate-verify"]
@@ -274,8 +316,12 @@ def main() -> int:
         verify, "Require an independent review receipt for this head"
     )
     check(
-        "GH_TOKEN: ${{ github.token }}" in verify,
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |" in verify,
         "review-gate-verify passes GH_TOKEN through the environment",
+    )
+    check(
+        "GH_TOKEN" not in verify_step and "github.token" not in verify_step,
+        "review-gate-verify keeps GH_TOKEN out of inline shell",
     )
     check(
         "python3 -B \"$RUNNER_TEMP/trusted_independent_review_gate.py\" verify"
