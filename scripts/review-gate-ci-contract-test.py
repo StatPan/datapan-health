@@ -255,11 +255,6 @@ def main() -> int:
         str(verify_permissions),
     )
     check(
-        "extract" in verify.lower()
-        or "Extract trusted verifier from the PR base commit" in verify,
-        "review-gate-verify extracts the verifier from the base commit",
-    )
-    check(
         'git show "${BASE_SHA}:scripts/ops/independent_review_gate.py"' in verify
         and '> "$RUNNER_TEMP/trusted_independent_review_gate.py"' in verify
         and 'test -s "$RUNNER_TEMP/trusted_independent_review_gate.py"' in verify,

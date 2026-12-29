@@ -85,11 +85,12 @@ configuration file as proof that web merge enforcement is enabled.
 
 ## Upstream source pin
 
-The shared verifier, conformance suite, schema, stale-policy guard, and base
-binding guard were imported byte-for-byte from the verified upstream Data
-main commit `35fdfdae90cf4b4150623bc50f3dc2c5b2d3f6de` through the earlier
-part-1 and part-2 changes. Health adds no validator fork; the pins below are
-also asserted by `scripts/review-gate-ci-contract-test.py`.
+The shared verifier, conformance suite, schema, stale-policy guard, base
+binding guard, and base binding test were imported byte-for-byte from the
+verified upstream Data main commit
+`35fdfdae90cf4b4150623bc50f3dc2c5b2d3f6de` through the earlier part-1 and
+part-2 changes. Health adds no validator fork; the pins below are also
+asserted by `scripts/review-gate-ci-contract-test.py`.
 
 | File | SHA-256 |
 | --- | --- |
