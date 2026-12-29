@@ -124,6 +124,7 @@ const (
 	maxCoverageLookupIDs        = 100
 	maxSpecSweepStateFileBytes  = 4 * 1024 * 1024
 	maxSpecSweepEntriesFileSize = 64 * 1024 * 1024
+	maxSpecSweepEntryLineBytes  = 512 * 1024
 	maxExceptionRawBytes        = 4096
 	coverageCacheControl        = "public, max-age=30, stale-if-error=60"
 	maxSpecSweepSummaryAge      = 24 * time.Hour
@@ -2701,6 +2702,9 @@ func parseSpecSweepEntriesSnapshot(path string) (map[string]DatasetSweepResult, 
 				return nil, specSweepFileVersion{}, errors.New("spec sweep entries exceeds maximum size")
 			}
 			lineNumber++
+			if len(rawLine) > maxSpecSweepEntryLineBytes {
+				return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d exceeds maximum line size", lineNumber)
+			}
 			if rawLine[len(rawLine)-1] != '\n' {
 				if readErr == io.EOF || readErr == nil {
 					return nil, specSweepFileVersion{}, fmt.Errorf("spec sweep entries line %d is truncated", lineNumber)

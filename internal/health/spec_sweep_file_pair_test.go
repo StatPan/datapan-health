@@ -349,6 +349,21 @@ func TestFileSpecSweepPairCorruptOrPartialEntriesFailClosed(t *testing.T) {
 			matchHash: true,
 		},
 		{
+			name:      "empty_dataset_id_with_matching_summary_hash",
+			entries:   []byte(validFirstLine + "\n" + `{"dataset_id":"   "}` + "\n"),
+			matchHash: true,
+		},
+		{
+			name:      "duplicate_dataset_id_with_matching_summary_hash",
+			entries:   []byte(validFirstLine + "\n" + validFirstLine + "\n"),
+			matchHash: true,
+		},
+		{
+			name:      "oversized_line_with_matching_summary_hash",
+			entries:   []byte(validFirstLine + "\n" + `{"dataset_id":"` + strings.Repeat("x", 512*1024) + `"}` + "\n"),
+			matchHash: true,
+		},
+		{
 			name:      "hash_mismatch",
 			entries:   []byte(validFirstLine + "\n" + `{"dataset_id":"data_go_kr:pair-extra"}` + "\n"),
 			matchHash: false,
