@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,13 @@ const (
 	PipelineFreshnessReceiptSchemaVersion = "datapan.pipeline-freshness-receipt.v1"
 	PipelineFreshnessStatusSchemaVersion  = "datapan.pipeline-freshness-status.v1"
 	PipelineReleaseGateSchemaVersion      = "datapan.pipeline-release-gate.v1"
+
+	// PipelineReleaseGateMediaType selects the release-gate document from the
+	// already-public /datapan/v1/pipelines route via Accept negotiation. Public
+	// ingress allowlists expose only that exact path and reject query arguments,
+	// so content negotiation gives public callers the same fail-closed verdict
+	// without widening the public path surface.
+	PipelineReleaseGateMediaType = "application/vnd.datapan.pipeline-release-gate.v1+json"
 
 	PipelineReceiptStateFresh       = "fresh"
 	PipelineReceiptStateStale       = "stale"
@@ -823,6 +831,23 @@ func computePipelineOverallState(summary PipelineFreshnessSummary) string {
 	}
 }
 
+func wantsPipelineReleaseGate(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept"), ",") {
+		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+		if err != nil || !strings.EqualFold(mediaType, PipelineReleaseGateMediaType) {
+			continue
+		}
+		if rawQ, ok := params["q"]; ok {
+			quality, parseErr := strconv.ParseFloat(rawQ, 64)
+			if parseErr != nil || quality <= 0 {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.Request) {
 	var receipt *PipelineFreshnessReceipt
 	var receiptErr error
@@ -839,6 +864,7 @@ func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.
 	}
 	raw = append(raw, '\n')
 
+	mergeVary(w.Header(), "Accept")
 	encoding := negotiateContentEncoding(r.Header.Get("Accept-Encoding"))
 	mergeVary(w.Header(), "Accept-Encoding")
 	encoded, err := compressPayload(raw, encoding)
@@ -899,6 +925,9 @@ func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *ht
 	}
 	raw = append(raw, '\n')
 
+	if r.URL.Path == "/datapan/v1/pipelines" {
+		mergeVary(w.Header(), "Accept")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
