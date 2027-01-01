@@ -339,7 +339,12 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   success, under one execution identifier), a later valid recovery still
   keeps recovered count one but its event `original_verdict` is
   `execution_unknown`; when the conflict is between different executions, the
-  recovery event uses the linked execution's result. A
+  recovery event uses the linked execution's result. A conflict between
+  successful observations whose contents differ has no original failed
+  execution to link, so no recovery can resolve it; the slot remains
+  conflict-unknown and blocks the release gate until it falls outside the
+  query period. This fail-closed behavior is intentional in v1; manual review
+  and cleanup is tracked as a follow-up issue. A
   `recovery_link_missing` history event means recovery linkage
   was not established at that historical observation time; it is not the
   current state or summary count and is retained when a genuinely earlier
