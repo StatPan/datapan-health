@@ -879,11 +879,13 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	operationPageRoute := r.URL.Path == "/datapan/v2/operations"
+	pipelineStatusRoute := r.URL.Path == "/datapan/v1/pipelines"
 	pipelineGateRoute := r.URL.Path == "/datapan/v1/pipelines/gate"
+	pipelinePublicGateRoute := pipelineStatusRoute && wantsPipelineReleaseGate(r)
 	coverageLookupRoute := r.URL.Path == "/datapan/v1/coverage/lookup"
 	livenessListRoute := r.URL.Path == "/datapan/v1/liveness"
 	livenessDetailRoute := strings.HasPrefix(r.URL.Path, "/datapan/v1/liveness/")
-	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute && !coverageLookupRoute {
+	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute && !pipelinePublicGateRoute && !coverageLookupRoute {
 		writePublicError(w, http.StatusNotFound)
 		return
 	}
@@ -931,7 +933,11 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		h.serveLivenessJSON(w, r, livenessListRoute)
 		return
 	}
-	if r.URL.Path == "/datapan/v1/pipelines" {
+	if pipelinePublicGateRoute {
+		h.servePipelineGateJSON(w, r)
+		return
+	}
+	if pipelineStatusRoute {
 		h.servePipelinesJSON(w, r)
 		return
 	}

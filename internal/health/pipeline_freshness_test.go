@@ -164,7 +164,7 @@ func TestPipelineFreshnessHTTPEndpointContract(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Origin") != "https://datapan.statpan.com" {
 		t.Fatalf("missing CORS header")
 	}
-	if rec.Header().Get("Vary") != "Origin, Accept-Encoding" {
+	if rec.Header().Get("Vary") != "Origin, Accept, Accept-Encoding" {
 		t.Fatalf("unexpected Vary=%q", rec.Header().Get("Vary"))
 	}
 	if err := schemas.ValidatePipelineFreshnessStatusV1(rec.Body.Bytes()); err != nil {

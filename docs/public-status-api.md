@@ -12,8 +12,8 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/apis/{registry_api_id}/` | Korean HTML API detail | Full source description and API functions, paged at 50 rows. Shows status only for an exact configured-function join; never infers API-wide health. |
 | `GET /datapan/services/` | Korean HTML | Datapan-owned service status and a separate aggregate scheduler readiness projection. |
 | `GET /datapan/dependencies/` | Korean HTML | Results for the ten configured external API functions, with allowlisted explanation/actions and up to 50 Gatus result-receipt history points per function. |
-| `GET /datapan/v1/pipelines` | `datapan.pipeline-freshness-status.v1` | Redacted content-advancement and HF-to-DB projection status for `assembly`, `camping`, `fsc`, `macro`, `weather`. Flags `content_stalled` at `2×` expected refresh even when job exit codes succeed; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
-| `GET /datapan/v1/pipelines/gate` | `datapan.pipeline-release-gate.v1` | Release gate verdict (`?domains=weather,camping` optional). Returns `HTTP 200` (`gate_passed: true`) when every requested domain is `healthy` or `paused`, or `HTTP 503` (`gate_passed: false`, `Cache-Control: no-store`) when any domain is stalled/stale/unknown. |
+| `GET /datapan/v1/pipelines` | `datapan.pipeline-freshness-status.v1` | Redacted content-advancement and HF-to-DB projection status for `assembly`, `camping`, `fsc`, `macro`, `weather`. Flags `content_stalled` at `2×` expected refresh even when job exit codes succeed; supports `br`/`gzip` negotiation and encoding-specific `ETag`. Sending `Accept: application/vnd.datapan.pipeline-release-gate.v1+json` returns the `datapan.pipeline-release-gate.v1` document instead (`Vary: Accept`); when no receipt is present this is `HTTP 503` with `gate_passed: false` and `receipt_state: unavailable`, never `404`. |
+| `GET /datapan/v1/pipelines/gate` | `datapan.pipeline-release-gate.v1` | Release gate verdict (`?domains=weather,camping` optional). Returns `HTTP 200` (`gate_passed: true`) when every requested domain is `healthy` or `paused`, or `HTTP 503` (`gate_passed: false`, `Cache-Control: no-store`) when any domain is stalled/stale/unknown, including missing or invalid receipts. Deployments whose edge exposes only `/datapan/v1/pipelines` can select the same document there with the vendor `Accept` media type above. |
 | `GET /datapan/v1/liveness` | `datapan.health-liveness.v1` | Paginated summary-only liveness list (`limit` default 100, max 500; `offset` default 0, max 100000; `status`, `q` max 128B, `sort`). Strictly omits `history` arrays; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/liveness/{dataset_id}` | `datapan.health-liveness-detail.v1` | Single-dataset liveness detail with `compact.v1` history tuples `[t, s, c, ms, r]`. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
@@ -239,6 +239,12 @@ alerts, and release-gate blocks.
   pass / `HTTP 503` block, `Cache-Control: no-store`) or CLI
   `health-pipeline-gate` (exit `0` / `1`). Reports `service_axis` and
   `data_axis` separately with `failure_axis: none | service_only | data_only | both`.
+  `GET /datapan/v1/pipelines` with the vendor `Accept` media type
+  `application/vnd.datapan.pipeline-release-gate.v1+json` returns the same gate
+  document on the already-public status path (`Vary: Accept`); missing or
+  invalid receipts yield `HTTP 503` `gate_passed: false` with
+  `receipt_state: unavailable` or `invalid` and per-domain
+  `unknown:receipt_unavailable` / `unknown:receipt_invalid`, not `404`.
 - **Owned-service probing**: when `OWNED_SERVICE_PROBES_ENABLED=true` (or
   one-shot `health-public -probe-services`), Health checks all four customer
   surfaces (`dataset-api`, `datapan-web-atlas`, `registry-distribution`,

@@ -248,6 +248,130 @@ func TestDatapanDataFreshReceiptAndHealthyServiceAxisPassGate(t *testing.T) {
 	}
 }
 
+func TestPublicPipelinesRouteNegotiatesReleaseGateAndMissingReceiptIsUnknownNot404(t *testing.T) {
+	now := time.Now().UTC()
+	missingPath := filepath.Join(t.TempDir(), "pipeline-freshness-receipt.v1.json")
+	handler := newPipelineHTTPHandler(t, NewFilePipelineFreshnessSource(missingPath), makeHealthyOwnedServicesDoc(now))
+
+	// The public status edge exposes only /datapan/v1/pipelines (exact path,
+	// no query). With the release-gate media type, a missing receipt must yield
+	// the same fail-closed 503 verdict document rather than a 404.
+	gateReq := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
+	gateReq.Header.Set("Accept", PipelineReleaseGateMediaType)
+	gateRec := httptest.NewRecorder()
+	handler.ServeHTTP(gateRec, gateReq)
+	if gateRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /datapan/v1/pipelines (gate Accept) status=%d body=%s, want 503", gateRec.Code, gateRec.Body.String())
+	}
+	if got := gateRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control=%q, want no-store", got)
+	}
+	if got := gateRec.Header().Get("Vary"); !strings.Contains(got, "Accept") {
+		t.Fatalf("Vary=%q, want Accept", got)
+	}
+	if err := schemas.ValidatePipelineReleaseGateV1(gateRec.Body.Bytes()); err != nil {
+		t.Fatalf("gate schema: %v", err)
+	}
+	var gate PipelineReleaseGateDocument
+	if err := json.Unmarshal(gateRec.Body.Bytes(), &gate); err != nil {
+		t.Fatalf("decode gate: %v", err)
+	}
+	if gate.GatePassed || gate.FailureAxis != "data_only" || gate.ReceiptState != PipelineReceiptStateUnavailable ||
+		!gate.ServiceAxis.Passed || gate.DataAxis.Passed {
+		t.Fatalf("unexpected missing-receipt gate: %+v", gate)
+	}
+	for _, domain := range trackedPipelineDomains {
+		if gate.Reasons[domain] != "unknown:receipt_unavailable" {
+			t.Fatalf("gate reason[%s]=%q, want unknown:receipt_unavailable", domain, gate.Reasons[domain])
+		}
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/datapan/v1/pipelines", nil)
+	headReq.Header.Set("Accept", PipelineReleaseGateMediaType)
+	headRec := httptest.NewRecorder()
+	handler.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusServiceUnavailable || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /datapan/v1/pipelines (gate Accept) status=%d body_len=%d, want 503 empty body", headRec.Code, headRec.Body.Len())
+	}
+
+	corruptPath := filepath.Join(t.TempDir(), "pipeline-freshness-receipt.v1.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"schema_version":"datapan.pipeline-freshness-receipt.v1"`), 0o600); err != nil {
+		t.Fatalf("write corrupt receipt: %v", err)
+	}
+	corruptHandler := newPipelineHTTPHandler(t, NewFilePipelineFreshnessSource(corruptPath), makeHealthyOwnedServicesDoc(now))
+	corruptReq := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
+	corruptReq.Header.Set("Accept", PipelineReleaseGateMediaType)
+	corruptRec := httptest.NewRecorder()
+	corruptHandler.ServeHTTP(corruptRec, corruptReq)
+	if corruptRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /datapan/v1/pipelines (gate Accept, corrupt) status=%d body=%s, want 503", corruptRec.Code, corruptRec.Body.String())
+	}
+	if err := schemas.ValidatePipelineReleaseGateV1(corruptRec.Body.Bytes()); err != nil {
+		t.Fatalf("corrupt gate schema: %v", err)
+	}
+	var corruptGate PipelineReleaseGateDocument
+	if err := json.Unmarshal(corruptRec.Body.Bytes(), &corruptGate); err != nil {
+		t.Fatalf("decode corrupt gate: %v", err)
+	}
+	if corruptGate.GatePassed || corruptGate.ReceiptState != PipelineReceiptStateInvalid {
+		t.Fatalf("unexpected corrupt-receipt gate: %+v", corruptGate)
+	}
+	for _, domain := range trackedPipelineDomains {
+		if corruptGate.Reasons[domain] != "unknown:receipt_invalid" {
+			t.Fatalf("corrupt gate reason[%s]=%q, want unknown:receipt_invalid", domain, corruptGate.Reasons[domain])
+		}
+	}
+
+	// The default public representation remains the pipeline status document,
+	// which already reports the same unknown state instead of 404.
+	for _, accept := range []string{"", "application/json", "*/*", PipelineReleaseGateMediaType + ";q=0"} {
+		req := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /datapan/v1/pipelines Accept=%q status=%d body=%s, want 200", accept, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Vary"); !strings.Contains(got, "Accept") {
+			t.Fatalf("Vary=%q, want Accept", got)
+		}
+		if err := schemas.ValidatePipelineFreshnessStatusV1(rec.Body.Bytes()); err != nil {
+			t.Fatalf("status schema: %v", err)
+		}
+		var status PipelineFreshnessStatusDocument
+		if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if status.ReceiptState != PipelineReceiptStateUnavailable || status.OverallState != PipelineOverallUnknown || status.GatePassed {
+			t.Fatalf("unexpected status: receipt=%s overall=%s gate=%v", status.ReceiptState, status.OverallState, status.GatePassed)
+		}
+	}
+
+	// With a fresh receipt the same negotiated request returns the passing
+	// gate document and the existing internal gate route stays unchanged.
+	freshPath := writeDatapanDataFixture(t, "fresh.json", now, 5*time.Minute)
+	freshHandler := newPipelineHTTPHandler(t, NewFilePipelineFreshnessSource(freshPath), makeHealthyOwnedServicesDoc(now))
+	freshReq := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
+	freshReq.Header.Set("Accept", PipelineReleaseGateMediaType)
+	freshRec := httptest.NewRecorder()
+	freshHandler.ServeHTTP(freshRec, freshReq)
+	if freshRec.Code != http.StatusOK {
+		t.Fatalf("GET /datapan/v1/pipelines (gate Accept, fresh) status=%d body=%s, want 200", freshRec.Code, freshRec.Body.String())
+	}
+	if err := schemas.ValidatePipelineReleaseGateV1(freshRec.Body.Bytes()); err != nil {
+		t.Fatalf("fresh gate schema: %v", err)
+	}
+	var freshGate PipelineReleaseGateDocument
+	if err := json.Unmarshal(freshRec.Body.Bytes(), &freshGate); err != nil {
+		t.Fatalf("decode fresh gate: %v", err)
+	}
+	if !freshGate.GatePassed || freshGate.FailureAxis != "none" {
+		t.Fatalf("unexpected fresh gate: %+v", freshGate)
+	}
+}
+
 func TestDatapanDataReceiptFailuresBlockOnlyDataAxis(t *testing.T) {
 	now := time.Now().UTC()
 	healthyServices := makeHealthyOwnedServicesDoc(now)
