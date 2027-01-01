@@ -137,13 +137,25 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 		snapshots := make([]pipelinePreparedSnapshot, len(observations))
 		transitions := make([]PipelineJobJudgment, 0, len(observations))
 		effectiveIndex := 0
+		var currentState PipelineJobJudgment
 		for i := range observations {
-			if i == 0 || !pipelineExecutionStateSame(observations[effectiveIndex], observations[i]) {
-				transitions = append(transitions, observations[i])
-				effectiveIndex = i
+			obs := observations[i]
+			if i > 0 && pipelineObservationIsMetadataUpdate(&obs) {
+				updated := currentState
+				updated.Validity = obs.Validity
+				updated.Schedule = obs.Schedule
+				updated = combineStateEvidence(updated, obs)
+				currentState = updated
+			} else {
+				if i == 0 || !pipelineExecutionStateSame(observations[effectiveIndex], observations[i]) {
+					transitions = append(transitions, observations[i])
+					effectiveIndex = i
+				}
+				currentState = observations[i]
 			}
+			currentCopy := currentState
 			snapshots[i] = pipelinePreparedSnapshot{
-				Current:              &observations[i],
+				Current:              &currentCopy,
 				EffectiveObservation: &observations[effectiveIndex],
 				EffectiveAt:          observations[effectiveIndex].ObservedAt.UTC(),
 				Transitions:          transitions,
@@ -606,7 +618,7 @@ func pipelineExecutionSelfConflictedBefore(execution *pipelineJobExecution, befo
 	byTime := map[int64]pipelineObservationComparison{}
 	for i := range execution.Observations {
 		rec := &execution.Observations[i]
-		if !rec.ObservedAt.Before(before) {
+		if pipelineObservationIsMetadataUpdate(rec) || !rec.ObservedAt.Before(before) {
 			continue
 		}
 		ns := rec.ObservedAt.UTC().UnixNano()
@@ -654,6 +666,9 @@ func preparePipelineSlotConflicts(executions []pipelinePreparedExecution) map[st
 	for i := range executions {
 		for j := range executions[i].Observations {
 			record := &executions[i].Observations[j]
+			if pipelineObservationIsMetadataUpdate(record) {
+				continue
+			}
 			slotKey := record.slotLabelKey()
 			byTime := buckets[slotKey]
 			if byTime == nil {
@@ -722,6 +737,9 @@ func pipelineConflictSlotClassification(slotKey string, slotTime time.Time, exec
 	var observedAt time.Time
 	for i := range executions {
 		for j := range executions[i].Observations {
+			if pipelineObservationIsMetadataUpdate(&executions[i].Observations[j]) {
+				continue
+			}
 			obs := executions[i].Observations[j].ObservedAt
 			if !obs.After(deadline) {
 				hadRecordByDeadline = true

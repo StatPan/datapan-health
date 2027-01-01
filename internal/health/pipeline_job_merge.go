@@ -20,9 +20,10 @@ type pipelineMergedRecoveryLink struct {
 }
 
 type pipelineMergedMetadata struct {
-	JudgmentIDs   []string
-	ExecutionIDs  []string
-	RecoveryLinks []pipelineMergedRecoveryLink
+	JudgmentIDs    []string
+	ExecutionIDs   []string
+	RecoveryLinks  []pipelineMergedRecoveryLink
+	MetadataUpdate bool
 }
 
 type pipelineMergedBatch struct {
@@ -231,34 +232,11 @@ func pipelineRecoveryLinksStateKey(rec *PipelineJobJudgment) string {
 	return strings.Join(keys, "\n")
 }
 
-// pipelineVerdictMetadataKey covers excluded-from-comparison fields that
-// still participate in judgment (validity expiry and schedule lifecycle).
-// state_name, timing metadata, and identifiers are deliberately absent.
-func pipelineVerdictMetadataKey(rec *PipelineJobJudgment) string {
-	validity := rec.Validity
-	if validity.FreshnessValidUntil != nil {
-		v := validity.FreshnessValidUntil.UTC()
-		validity.FreshnessValidUntil = &v
-	}
-	if validity.NextScheduledAt != nil {
-		v := validity.NextScheduledAt.UTC()
-		validity.NextScheduledAt = &v
-	}
-	schedule := rec.Schedule
-	if schedule.ActivatedAt != nil {
-		v := schedule.ActivatedAt.UTC()
-		schedule.ActivatedAt = &v
-	}
-	raw, _ := json.Marshal(struct {
-		Validity PipelineJobValidity
-		Schedule PipelineJobSchedule
-	}{Validity: validity, Schedule: schedule})
-	return string(raw)
-}
-
 // pipelineObservationStateEquivalent reports whether two observations from
-// one execution represent the same state: equal comparison content, equal
-// recovery-link set, and equal verdict-relevant validity/schedule metadata.
+// one execution have the same state identity: comparison content and
+// deduplicated recovery-link set. Validity and schedule metadata are excluded
+// here because a later observation with the same identity updates those
+// values without creating a new state.
 func pipelineObservationStateEquivalent(a, b *PipelineJobJudgment) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -266,32 +244,78 @@ func pipelineObservationStateEquivalent(a, b *PipelineJobJudgment) bool {
 	if !reflect.DeepEqual(pipelineObservationComparisonOf(a), pipelineObservationComparisonOf(b)) {
 		return false
 	}
-	if pipelineRecoveryLinksStateKey(a) != pipelineRecoveryLinksStateKey(b) {
-		return false
-	}
-	return pipelineVerdictMetadataKey(a) == pipelineVerdictMetadataKey(b)
+	return pipelineRecoveryLinksStateKey(a) == pipelineRecoveryLinksStateKey(b)
 }
 
-// pipelineObservationContentMetadataEquivalent compares judgment content and
-// verdict-relevant metadata (validity/schedule) while ignoring identity,
-// display name, and recovery-link set. It is used to confirm that a later
-// success observation with rejected linkage has the same judgment content as
-// an already confirmed recovery.
-func pipelineObservationContentMetadataEquivalent(a, b *PipelineJobJudgment) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	if !reflect.DeepEqual(pipelineObservationComparisonOf(a), pipelineObservationComparisonOf(b)) {
-		return false
-	}
-	return pipelineVerdictMetadataKey(a) == pipelineVerdictMetadataKey(b)
-}
-
-// pipelineExecutionStateSame compares judgment content, recovery-link set,
-// and verdict-relevant validity/schedule metadata; state_name, execution
-// timing metadata, and judgment IDs never create a new state.
+// pipelineExecutionStateSame compares state identity (content and recovery
+// link set); validity/schedule metadata updates never create a new state.
 func pipelineExecutionStateSame(a, b PipelineJobJudgment) bool {
 	return pipelineObservationStateEquivalent(&a, &b)
+}
+
+func pipelineObservationIsMetadataUpdate(rec *PipelineJobJudgment) bool {
+	return rec != nil && rec.merged != nil && rec.merged.MetadataUpdate
+}
+
+func pipelineMergedMetadataFromRecords(records []PipelineJobJudgment) *pipelineMergedMetadata {
+	idSet := map[string]bool{}
+	execSet := map[string]bool{}
+	linkSet := map[string]pipelineMergedRecoveryLink{}
+	for i := range records {
+		rec := &records[i]
+		for _, id := range pipelineRecordJudgmentIDs(rec) {
+			if id != "" {
+				idSet[id] = true
+			}
+		}
+		for _, id := range pipelineRecordExecutionIDs(rec) {
+			if id != "" {
+				execSet[id] = true
+			}
+		}
+		for _, link := range pipelineRecoveryLinksFor(rec) {
+			linkSet[pipelineRecoveryLinkKey(link)] = link
+		}
+	}
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	execs := make([]string, 0, len(execSet))
+	for id := range execSet {
+		execs = append(execs, id)
+	}
+	sort.Strings(execs)
+	linkKeys := make([]string, 0, len(linkSet))
+	for key := range linkSet {
+		linkKeys = append(linkKeys, key)
+	}
+	sort.Strings(linkKeys)
+	links := make([]pipelineMergedRecoveryLink, 0, len(linkKeys))
+	for _, key := range linkKeys {
+		links = append(links, linkSet[key])
+	}
+	return &pipelineMergedMetadata{
+		JudgmentIDs:   ids,
+		ExecutionIDs:  execs,
+		RecoveryLinks: links,
+	}
+}
+
+func markMetadataUpdate(rec PipelineJobJudgment) PipelineJobJudgment {
+	rec.merged = pipelineMergedMetadataFromRecords([]PipelineJobJudgment{rec})
+	rec.merged.MetadataUpdate = true
+	return rec
+}
+
+// combineStateEvidence returns base with extra's judgment/execution IDs and
+// recovery linkages added to its evidence lists, preserving base content,
+// time, and identity. The caller updates Validity/Schedule separately.
+func combineStateEvidence(base, extra PipelineJobJudgment) PipelineJobJudgment {
+	combined := base
+	combined.merged = pipelineMergedMetadataFromRecords([]PipelineJobJudgment{base, extra})
+	return combined
 }
 
 // mergeWorstValidity evaluates every observation's validity independently
@@ -386,67 +410,17 @@ func mergeWorstSchedule(records []PipelineJobJudgment) PipelineJobSchedule {
 	return out
 }
 
-// appendObservationEvidence adds a retransmission's judgment/execution IDs
-// and linkage evidence without changing the retained observation's content,
-// time, validity, recovery-link set, or state.
-func appendObservationEvidence(target *PipelineJobJudgment, extra PipelineJobJudgment) {
-	if target == nil {
-		return
-	}
-	idSet := map[string]bool{}
-	execSet := map[string]bool{}
-	linkSet := map[string]pipelineMergedRecoveryLink{}
-	for _, rec := range []*PipelineJobJudgment{target, &extra} {
-		for _, id := range pipelineRecordJudgmentIDs(rec) {
-			if id != "" {
-				idSet[id] = true
-			}
-		}
-		for _, id := range pipelineRecordExecutionIDs(rec) {
-			if id != "" {
-				execSet[id] = true
-			}
-		}
-		for _, link := range pipelineRecoveryLinksFor(rec) {
-			linkSet[pipelineRecoveryLinkKey(link)] = link
-		}
-	}
-	ids := make([]string, 0, len(idSet))
-	for id := range idSet {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	execs := make([]string, 0, len(execSet))
-	for id := range execSet {
-		execs = append(execs, id)
-	}
-	sort.Strings(execs)
-	linkKeys := make([]string, 0, len(linkSet))
-	for key := range linkSet {
-		linkKeys = append(linkKeys, key)
-	}
-	sort.Strings(linkKeys)
-	links := make([]pipelineMergedRecoveryLink, 0, len(linkKeys))
-	for _, key := range linkKeys {
-		links = append(links, linkSet[key])
-	}
-	target.merged = &pipelineMergedMetadata{
-		JudgmentIDs:   ids,
-		ExecutionIDs:  execs,
-		RecoveryLinks: links,
-	}
-}
-
-// normalizeExecutionObservations first removes retransmissions at the front:
-// an observation whose comparison content, recovery-link set, and
-// verdict-relevant metadata equal the execution's preceding state is not a new
-// observation. Only its judgment/evidence IDs are added; it never changes the
-// effective time, transition list, or same-instant grouping. Remaining
-// observations sharing one job, slot, and instant are then merged (equal
-// content) or kept raw (differing content) for conflict evidence.
+// normalizeExecutionObservations removes retransmission state transitions at
+// the front: an observation whose comparison content and deduplicated
+// recovery-link set equal an active state's identity in the same execution is
+// not a new state, even when its validity or schedule values differ. It is
+// retained as a metadata update event so past cutoffs keep older values while
+// later cutoffs use the latest values; same-instant metadata updates merge
+// conservatively. New state observations sharing one job, slot, and instant
+// are merged when content matches or kept raw for conflict evidence.
 func normalizeExecutionObservations(observations []PipelineJobJudgment) []PipelineJobJudgment {
 	out := make([]PipelineJobJudgment, 0, len(observations))
-	priorBySlot := map[string]int{}
+	currentBySlot := map[string][]int{}
 	for i := 0; i < len(observations); {
 		j := i + 1
 		for j < len(observations) &&
@@ -456,27 +430,56 @@ func normalizeExecutionObservations(observations []PipelineJobJudgment) []Pipeli
 		}
 		group := observations[i:j]
 		slotKey := group[0].slotLabelKey()
-		prevIndex, hasPrev := priorBySlot[slotKey]
+		currentIndices := currentBySlot[slotKey]
+		matchedUpdates := map[int][]PipelineJobJudgment{}
 		newGroup := make([]PipelineJobJudgment, 0, len(group))
 		for k := range group {
 			rec := group[k]
-			if hasPrev && pipelineObservationStateEquivalent(&out[prevIndex], &rec) {
-				appendObservationEvidence(&out[prevIndex], rec)
+			matchedIndex := -1
+			for _, baseIndex := range currentIndices {
+				if pipelineObservationStateEquivalent(&out[baseIndex], &rec) {
+					matchedIndex = baseIndex
+					break
+				}
+			}
+			if matchedIndex >= 0 {
+				matchedUpdates[matchedIndex] = append(matchedUpdates[matchedIndex], rec)
+			} else {
+				newGroup = append(newGroup, rec)
+			}
+		}
+		updateBaseIndices := make([]int, 0, len(matchedUpdates))
+		for baseIndex := range matchedUpdates {
+			updateBaseIndices = append(updateBaseIndices, baseIndex)
+		}
+		sort.Ints(updateBaseIndices)
+		for _, baseIndex := range updateBaseIndices {
+			updates := matchedUpdates[baseIndex]
+			merged := mergeSameInstantObservations(updates)
+			if merged.Conflict || len(updates) == 0 {
+				for _, rec := range updates {
+					out = append(out, markMetadataUpdate(rec))
+				}
 				continue
 			}
-			newGroup = append(newGroup, rec)
+			out = append(out, markMetadataUpdate(merged.Content))
 		}
 		if len(newGroup) == 1 {
 			out = append(out, newGroup[0])
-			priorBySlot[slotKey] = len(out) - 1
+			currentBySlot[slotKey] = []int{len(out) - 1}
 		} else if len(newGroup) > 1 {
 			merged := mergeSameInstantObservations(newGroup)
 			if merged.Conflict {
-				out = append(out, newGroup...)
+				indices := make([]int, 0, len(newGroup))
+				for _, rec := range newGroup {
+					out = append(out, rec)
+					indices = append(indices, len(out)-1)
+				}
+				currentBySlot[slotKey] = indices
 			} else {
 				out = append(out, merged.Content)
+				currentBySlot[slotKey] = []int{len(out) - 1}
 			}
-			priorBySlot[slotKey] = len(out) - 1
 		}
 		i = j
 	}

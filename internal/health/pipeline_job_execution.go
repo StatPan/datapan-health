@@ -48,6 +48,9 @@ func earlierFaultBeforeTarget(executions []pipelineJobExecution, target *Pipelin
 	for i := range executions {
 		for j := range executions[i].Observations {
 			other := &executions[i].Observations[j]
+			if pipelineObservationIsMetadataUpdate(other) {
+				continue
+			}
 			if target != nil && !other.ObservedAt.Before(target.ObservedAt) {
 				continue
 			}
@@ -156,7 +159,7 @@ func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executio
 			break
 		}
 		if rejectedSuccess &&
-			!pipelineObservationContentMetadataEquivalent(executions[i].Current, target.Current) {
+			!pipelineObservationContentsEqual(executions[i].Current, target.Current) {
 			break
 		}
 		result := candidate.Result
@@ -196,6 +199,9 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 	for i := range executions {
 		for j := range executions[i].Observations {
 			obs := &executions[i].Observations[j]
+			if pipelineObservationIsMetadataUpdate(obs) {
+				continue
+			}
 			if !obs.ObservedAt.After(deadline) {
 				hadRecordByDeadline = true
 			}
@@ -384,7 +390,7 @@ func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgm
 			var failureObservation *PipelineJobJudgment
 			for i := range otherExec.Observations {
 				obs := &otherExec.Observations[i]
-				if !recordPrecedes(obs, exec.EffectiveObservation) {
+				if pipelineObservationIsMetadataUpdate(obs) || !recordPrecedes(obs, exec.EffectiveObservation) {
 					continue
 				}
 				obsVerdict, _, _, _ := pipelineVerdictFromExecution(obs, prevAsOf, prevDate, definition, now)
@@ -463,6 +469,9 @@ func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict s
 	for i := range executions {
 		for j := range executions[i].Observations {
 			other := &executions[i].Observations[j]
+			if pipelineObservationIsMetadataUpdate(other) {
+				continue
+			}
 			if rec != nil && other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
 				continue
 			}

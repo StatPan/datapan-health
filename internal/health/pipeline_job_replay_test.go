@@ -124,6 +124,94 @@ func TestReview17ExpiredValiditySameInstantConservative(t *testing.T) {
 	}
 }
 
+func TestPMMetaReplayMetadataChangesDoNotCreateNewState(t *testing.T) {
+	d := func(v string) time.Time { return reviewFixedTime(t, v) }
+	slot := d("2026-12-28T06:00:00Z")
+	key := "20261228T0600Z"
+	from, end := d("2026-12-28T00:00:00Z"), d("2026-12-28T12:00:00Z")
+	base := researchTestRecord(t, "20261227T0600Z", d("2026-12-27T06:00:00Z"), d("2026-12-27T06:40:00Z"), "pm-meta-base", "success", "2026-12-27", 500, nil)
+	failure := func(run, at string) PipelineJobJudgment {
+		r := researchTestRecord(t, key, slot, d(at), run, "failed", "", 0, nil)
+		r.JudgmentID = run + at
+		return r
+	}
+	B := sameInstantRecoveryRecord(t, key, slot, d("2026-12-28T09:00:00Z"), "pm-meta-b", "pm-meta-a", false)
+	B.JudgmentID = "pm-meta-b0"
+	replay := func(r PipelineJobJudgment, at, id string, delta time.Duration) PipelineJobJudgment {
+		r.ObservedAt = d(at)
+		r.JudgmentID = id
+		if delta != 0 && r.Validity.FreshnessValidUntil != nil {
+			v := r.Validity.FreshnessValidUntil.Add(delta)
+			r.Validity.FreshnessValidUntil = &v
+		}
+		return r
+	}
+	S1 := researchTestRecord(t, key, slot, d("2026-12-28T07:00:00Z"), "pm-meta-x", "success", "2026-12-28", 500, nil)
+	S1.JudgmentID = "pm-meta-s1"
+	F1 := failure("pm-meta-x", "2026-12-28T07:00:00Z")
+	for _, tc := range []struct {
+		name string
+		rows []PipelineJobJudgment
+		want string
+		rec  int
+	}{
+		{"failure_then_recovery_replay_extended", []PipelineJobJudgment{base, failure("pm-meta-a", "2026-12-28T06:40:00Z"), B, failure("pm-meta-c", "2026-12-28T09:05:00Z"), replay(B, "2026-12-28T09:10:00Z", "pm-meta-b1", time.Hour)}, pipelineVerdictExecutionFailed, 0},
+		{"failure_then_recovery_replay_shortened", []PipelineJobJudgment{base, failure("pm-meta-a", "2026-12-28T06:40:00Z"), B, failure("pm-meta-c", "2026-12-28T09:05:00Z"), replay(B, "2026-12-28T09:10:00Z", "pm-meta-b1", -time.Hour)}, pipelineVerdictExecutionFailed, 0},
+		{"recovery_replay_extended", []PipelineJobJudgment{base, failure("pm-meta-a", "2026-12-28T06:40:00Z"), B, replay(B, "2026-12-28T09:10:00Z", "pm-meta-b1", time.Hour)}, pipelineVerdictRecovered, 1},
+		{"same_execution_conflict", []PipelineJobJudgment{base, S1, F1}, pipelineVerdictExecutionUnknown, 0},
+		{"conflict_then_success_replay", []PipelineJobJudgment{base, S1, F1, replay(S1, "2026-12-28T07:05:00Z", "pm-meta-s2", 0)}, pipelineVerdictExecutionUnknown, 0},
+		{"conflict_then_failure_replay", []PipelineJobJudgment{base, S1, F1, replay(F1, "2026-12-28T07:05:00Z", "pm-meta-f2", 0)}, pipelineVerdictExecutionUnknown, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hist, snap := sameInstantEvaluate(t, tc.rows, from, end, end, key, true)
+			if snap.Verdict != tc.want || snap.CurrentCount != tc.rec || snap.HistoryCount != tc.rec {
+				t.Fatalf("wanted verdict=%s recovered=%d snapshot=%+v events=%+v", tc.want, tc.rec, snap, hist.Events)
+			}
+		})
+	}
+}
+
+func TestMetadataValidityUpdateUsesLatestValueOnlyAtOrAfterItsCutoff(t *testing.T) {
+	now := time.Date(2027, 1, 6, 10, 0, 0, 0, time.UTC)
+	records := syntheticFredRecords(t, func(slot time.Time, i int, base map[string]any) map[string]any { return base })
+	def := pipelineScheduledJobDefinitions["fred_macro_collection"]
+	last := records[len(records)-1]
+	expired := now.Add(-time.Minute)
+	last.Validity.FreshnessValidUntil = &expired
+	records[len(records)-1] = last
+	replayTime := now.Add(5 * time.Minute)
+	extended := now.Add(48 * time.Hour)
+	replay := last
+	replay.JudgmentID = "metadata-extension-replay"
+	replay.ObservedAt = replayTime
+	replay.Execution.StateName = "Verified"
+	replay.Validity.FreshnessValidUntil = &extended
+	withReplay := append(append([]PipelineJobJudgment(nil), records...), replay)
+	evaluate := func(rows []PipelineJobJudgment, cutoff time.Time) pipelineJobEvaluation {
+		from := cutoff.Add(-pipelineJobStatusLookback)
+		return evaluateActiveJob("fred_macro_collection", def, rows, from, cutoff, cutoff)
+	}
+	beforeReplay := evaluate(withReplay, now)
+	baseAtSameCutoff := evaluate(records, now)
+	if beforeReplay.Verdict.Verdict != pipelineVerdictStale || baseAtSameCutoff.Verdict.Verdict != pipelineVerdictStale {
+		t.Fatalf("cutoff before replay must keep expired value: with=%s without=%s", beforeReplay.Verdict.Verdict, baseAtSameCutoff.Verdict.Verdict)
+	}
+	if beforeReplay.Verdict.Reason != baseAtSameCutoff.Verdict.Reason || beforeReplay.Verdict.State != baseAtSameCutoff.Verdict.State {
+		t.Fatalf("cutoff before replay changed state: with=%+v without=%+v", beforeReplay.Verdict, baseAtSameCutoff.Verdict)
+	}
+	afterReplay := evaluate(withReplay, now.Add(10*time.Minute))
+	withoutReplayAfter := evaluate(records, now.Add(10*time.Minute))
+	if afterReplay.Verdict.Verdict == pipelineVerdictStale || afterReplay.Verdict.Verdict != pipelineVerdictHealthy {
+		t.Fatalf("extended validity replay did not replace expiry: %+v", afterReplay.Verdict)
+	}
+	if withoutReplayAfter.Verdict.Verdict != pipelineVerdictStale {
+		t.Fatalf("without replay must remain expired: %s", withoutReplayAfter.Verdict.Verdict)
+	}
+	if afterReplay.Latest == nil || afterReplay.Latest.Validity.FreshnessValidUntil == nil || !afterReplay.Latest.Validity.FreshnessValidUntil.Equal(extended) {
+		t.Fatalf("latest metadata did not use extended validity: %+v", afterReplay.Latest)
+	}
+}
+
 // TestPMReplay verifies that replaying an already observed job judgment with
 // a new judgment identifier and observation time never changes any cutoff's
 // current state, history events, or recovered counts.
@@ -227,6 +315,7 @@ func TestRandomizedRetransmissionInvarianceAndNewFailure(t *testing.T) {
 	now := start.AddDate(0, 0, 7)
 	from := start.Add(-time.Hour)
 	compareCount := 0
+	validityChanged := 0
 	for seed := int64(1); seed <= 80; seed++ {
 		rng := rand.New(rand.NewSource(seed + 9000))
 		rows := []PipelineJobJudgment{}
@@ -280,6 +369,14 @@ func TestRandomizedRetransmissionInvarianceAndNewFailure(t *testing.T) {
 				if rng.Intn(2) == 0 {
 					c.Execution.StateName = "Verified"
 				}
+				if c.Validity.FreshnessValidUntil != nil && rng.Intn(2) == 0 {
+					delta := time.Duration([]int{-48, -24, 24, 48}[rng.Intn(4)]) * time.Hour
+					changed := c.Validity.FreshnessValidUntil.Add(delta)
+					if changed.After(now.Add(24 * time.Hour)) {
+						c.Validity.FreshnessValidUntil = &changed
+						validityChanged++
+					}
+				}
 				with = append(with, c)
 			}
 		}
@@ -314,5 +411,8 @@ func TestRandomizedRetransmissionInvarianceAndNewFailure(t *testing.T) {
 			t.Fatalf("seed %d new failure slot absent", seed)
 		}
 	}
-	t.Logf("compared %d cutoff states", compareCount)
+	if validityChanged == 0 {
+		t.Fatal("randomized replay test did not exercise validity metadata changes")
+	}
+	t.Logf("compared %d cutoff states; metadata changes %d", compareCount, validityChanged)
 }

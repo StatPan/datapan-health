@@ -330,15 +330,19 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   (for example incomplete storage, output-count mismatch, or unknown data
   basis) differ from a normal observation at the same instant and therefore
   form a conflict.
-- **Retransmission removal runs before conflict detection and instant
-  batching**: for each execution, a new observation whose full comparison
-  content, deduplicated recovery-link set, and judgment-relevant validity and
-  schedule metadata equal that execution's immediately preceding retained
-  state is not a new observation. Only its judgment identifier and linkage
-  evidence are appended to the retained state; it never changes the effective
-  time, state, history transitions, or same-instant batch, regardless of how
-  many copies arrive or whether a later failure was already observed.
-  `state_name` never affects this identity.
+- **Retransmission and metadata update removal runs before conflict detection
+  and instant batching**: for each execution, a new observation whose full
+  comparison content and deduplicated recovery-link set equal an active
+  state's identity for that execution is not a new state, even when its
+  freshness validity or schedule values differ. Only validity and schedule
+  values are updated from the latest observation for that state; effective
+  time, history transitions, inter-execution ordering, and same-instant state
+  batches stay unchanged, regardless of how many copies arrive or whether a
+  later failure was already observed. The latest observation's values apply
+  only at and after its own observation time, so a query at an earlier cutoff
+  sees only the values received up to that cutoff. When multiple metadata
+  updates share one instant, the worse value is kept as below. `state_name`
+  never affects this identity.
 - **Same-instant merge and conservative verdict metadata**: after
   retransmission removal, instantaneous batches are formed only by first
   effective time; raw arrival observation times are not used to split a
