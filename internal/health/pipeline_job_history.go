@@ -368,8 +368,10 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 						eventType = "slot_unknown"
 					}
 				} else if verdict == pipelineVerdictHealthy {
-					lateMissing := rec.ObservedAt.After(plan.slotTime.Add(pipelineJobMissingGrace)) && !hadRecordByDeadline
-					if originalFaultVerdict == pipelineVerdictRecordMissing && isImplicitMissingExecutionFill(&rec, slotRecords, plan.key, plan.slotTime, coverageLower, verdict, lateMissing) {
+					if (originalFaultVerdict == "" || originalFaultVerdict == pipelineVerdictRecordMissing) && isImplicitMissingExecutionFill(&rec, slotRecords, plan.key, plan.slotTime, coverageLower, verdict) {
+						if originalFaultVerdict == "" {
+							originalFaultVerdict = pipelineVerdictRecordMissing
+						}
 						emittedVerdict = pipelineVerdictMissingExecutionFilled
 						eventType = "slot_missing_execution_filled"
 						recoveryLink = "none"
@@ -451,9 +453,8 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 					updateBaseline = false
 				}
 			} else if latestRaw == pipelineVerdictHealthy {
-				latestLateMissing := latestSlot.ObservedAt.After(plan.slotTime.Add(pipelineJobMissingGrace)) && !hadRecordByDeadline
-				if originalFaultVerdict == pipelineVerdictRecordMissing && isImplicitMissingExecutionFill(latestSlot, slotRecords, plan.key, plan.slotTime, coverageLower, latestRaw, latestLateMissing) {
-					if !countedOriginalFault {
+				if (originalFaultVerdict == "" || originalFaultVerdict == pipelineVerdictRecordMissing) && isImplicitMissingExecutionFill(latestSlot, slotRecords, plan.key, plan.slotTime, coverageLower, latestRaw) {
+					if !countedOriginalFault && originalFaultVerdict == pipelineVerdictRecordMissing {
 						countSlotSummaryCurrent(&summary, originalFaultVerdict)
 					}
 					summary.MissingExecutionFilled++

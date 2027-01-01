@@ -373,8 +373,8 @@ func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailur
 // a different (later) time than the original expected run, no execution record
 // exists in the slot, it is inside loaded coverage, and original-slot storage
 // is confirmed by the healthy unique-target verdict.
-func isImplicitMissingExecutionFill(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, expectedSlotTime time.Time, coverageLower time.Time, rawVerdict string, lateMissing bool) bool {
-	if rec == nil || rec.Recovery != nil || rawVerdict != pipelineVerdictHealthy || !lateMissing {
+func isImplicitMissingExecutionFill(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, expectedSlotTime time.Time, coverageLower time.Time, rawVerdict string) bool {
+	if rec == nil || rec.Recovery != nil || rawVerdict != pipelineVerdictHealthy {
 		return false
 	}
 	if rec.Slot != slotKey || len(slotRecords) != 1 {
@@ -741,7 +741,7 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 				}
 			}
 		} else if curVerdict == pipelineVerdictHealthy {
-			if !hadEarlierFault && isImplicitMissingExecutionFill(latestSlot, slotRecords, key, slotTime, coverageLower, curVerdict, lateMissing) {
+			if !hadEarlierFault && isImplicitMissingExecutionFill(latestSlot, slotRecords, key, slotTime, coverageLower, curVerdict) {
 				res.Verdict = pipelineVerdictMissingExecutionFilled
 				res.State = PipelineStateProjectionStalled
 				res.Severity = PipelineSeverityWarn
