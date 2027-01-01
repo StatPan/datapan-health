@@ -456,7 +456,7 @@ func assessRecoveryRecord(rec *PipelineJobJudgment, slotRecords []PipelineJobJud
 				continue
 			}
 			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
-			if verdict == pipelineVerdictHealthy {
+			if !isHistoricalFaultVerdict(verdict) {
 				continue
 			}
 			matchedValid = true
@@ -572,6 +572,18 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	}
 	ev.Records = sortedJobRecords(jobRecords)
 	latest := latestRecordForSlot(ev.Records)
+	if latest != nil && latest.ObservedAt.Before(now.UTC().Add(-pipelineJobStatusLookback)) {
+		ev.Latest = latest
+		ev.Verdict = pipelineJobVerdict{
+			Verdict:         pipelineVerdictStale,
+			State:           PipelineStateUnknown,
+			Severity:        PipelineSeverityUnknown,
+			Reason:          "judgment_history_stale",
+			OriginalVerdict: pipelineVerdictStale,
+			LatestRecord:    latest,
+		}
+		return ev
+	}
 	if latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
 		ev.Latest = latest
 		ev.Verdict = pipelineJobVerdict{

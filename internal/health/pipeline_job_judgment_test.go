@@ -207,7 +207,7 @@ func TestWeatherZeroRowsAreNotHiddenByHealthyNeighborsOrLatest(t *testing.T) {
 	}
 	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 200}, records, now)
 	validateHistoryDocument(t, history)
-	if history.SlotSummary.ZeroRows != 2 || history.SlotSummary.MissingRecord != 0 {
+	if history.SlotSummary.ZeroRows != 2 || history.SlotSummary.MissingRecord != 1 || history.SlotSummary.Expected != 29 {
 		t.Fatalf("unexpected weather history summary: %+v", history.SlotSummary)
 	}
 	zeroSlots := map[string]bool{}
@@ -1786,5 +1786,67 @@ func TestWeatherRecoveryRequiresStoredOriginalCycleAndRejectsCopiedStoredAt(t *t
 	}
 	if !sawRecovered {
 		t.Fatalf("valid recovery event missing: %+v", validHist.Events)
+	}
+}
+
+func TestScheduledOnlyRecoveryDeadlineWindowAndStaleDomainRegression(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	baseline := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "review-base", "success", "2026-12-25", 500, nil)
+
+	// A scheduled execution (not an actual failure) cannot be the original failure for recovery.
+	scheduled := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "review-scheduled", "success", "2026-12-26", 500, map[string]any{
+		"execution": map[string]any{"flow_run_id": "review-scheduled", "outcome": "scheduled", "scheduled_for": "2026-12-26T06:00:00Z"},
+		"storage":   map[string]any{"status": "unknown"},
+		"data":      map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	recovery := researchTestRecord(t, "20261226T0900Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "review-recovery", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "review-recovery", "original_failure_execution_id": "review-scheduled", "original_slot": "20261226T0600Z"},
+	})
+	from, to := rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z")
+	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, []PipelineJobJudgment{baseline, scheduled, recovery}, to)
+	validateHistoryDocument(t, h)
+	ev := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], []PipelineJobJudgment{baseline, scheduled, recovery}, from, to, to)
+	if h.SlotSummary.Recovered != 0 || ev.Verdict.RecoveredSlots != 0 || h.SlotSummary.MissingExecutionFilled != 0 {
+		t.Fatalf("scheduled-only record was counted as failure recovery: history=%+v freshness=%+v", h.SlotSummary, ev.Verdict)
+	}
+
+	// A missing slot whose two-hour deadline falls inside the requested window is reported.
+	deadlineFrom, deadlineTo := rt("2026-12-26T07:00:00Z"), rt("2026-12-26T09:00:00Z")
+	deadlineHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: deadlineFrom, To: deadlineTo, Limit: 100}, []PipelineJobJudgment{baseline}, deadlineTo)
+	validateHistoryDocument(t, deadlineHistory)
+	if deadlineHistory.SlotSummary.MissingRecord != 1 || deadlineHistory.SlotSummary.Expected != 1 {
+		t.Fatalf("missing deadline inside query window omitted: %+v events=%+v", deadlineHistory.SlotSummary, deadlineHistory.Events)
+	}
+	sawDeadlineEvent := false
+	for _, event := range deadlineHistory.Events {
+		if event.EventType == "slot_missing_record" && event.Slot == "20261226T0600Z" && event.ObservedAt == "2026-12-26T08:00:00Z" {
+			sawDeadlineEvent = true
+		}
+	}
+	if !sawDeadlineEvent {
+		t.Fatalf("missing deadline event at 08:00 not emitted: %+v", deadlineHistory.Events)
+	}
+
+	// Stale pending activation in one domain cannot be cleared by a fresh record in another domain.
+	pending := parseSynthetic(t, map[string]any{
+		"job": "peti_disclosure", "domain": "assembly", "flow_name": "peti_disclosure", "deployment_name": "peti_disclosure",
+		"slot": "20261227T1600Z", "observed_at": "2026-12-27T16:00:00Z",
+		"execution": map[string]any{"outcome": "scheduled"}, "storage": map[string]any{"status": "unknown"},
+		"data":     map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+		"schedule": map[string]any{"cron": "0 16 * * 0", "timezone": "UTC", "approved_state": "active", "deployment_paused": true, "schedule_active": false, "lifecycle": "registered_paused", "activated_at": nil},
+		"validity": map[string]any{"freshness_valid_until": nil, "grace_seconds": nil, "next_scheduled_at": nil},
+	})
+	fresh := researchTestRecord(t, "20270104T0623Z", rt("2027-01-04T06:23:00Z"), rt("2027-01-04T06:40:00Z"), "review-fresh-research", "success", "2027-01-04", 500, nil)
+	now := rt("2027-01-04T21:00:00Z")
+	doc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{pending, fresh}, nil, now)
+	validateStatusDocument(t, doc)
+	gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"})
+	if gate.GatePassed {
+		t.Fatalf("stale pending assembly cleared gate with unrelated fresh record: receipt=%s gate=%+v", doc.ReceiptState, gate)
+	}
+	for _, domain := range doc.Domains {
+		if domain.Domain == "assembly" && domain.State != PipelineStateUnknown {
+			t.Fatalf("stale pending assembly must be unknown: %+v", domain)
+		}
 	}
 }

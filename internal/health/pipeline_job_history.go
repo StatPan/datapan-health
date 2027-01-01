@@ -218,7 +218,15 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 			copyTime := latest.Schedule.ActivatedAt.UTC()
 			activationStart = &copyTime
 		}
-		expectedSlots, unknownCoverage, err := pipelineExpectedSlots(job, query.From, query.To)
+		_, unknownCoverage, err := pipelineExpectedSlots(job, query.From, query.To)
+		if err != nil {
+			continue
+		}
+		expectedFrom := query.From.Add(-pipelineJobMissingGrace)
+		if expectedFrom.Before(query.From) && expectedFrom.After(query.To) {
+			expectedFrom = query.From
+		}
+		expectedSlots, _, err := pipelineExpectedSlots(job, expectedFrom, query.To)
 		if err != nil {
 			continue
 		}
@@ -249,6 +257,9 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 
 		plans := make([]historySlotPlan, 0, len(expectedSlots))
 		for _, slotTime := range expectedSlots {
+			if slotTime.Before(query.From) && slotTime.Add(pipelineJobMissingGrace).Before(query.From) {
+				continue
+			}
 			if activationStart != nil && slotTime.Before(*activationStart) {
 				continue
 			}
