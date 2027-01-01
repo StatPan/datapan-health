@@ -1579,3 +1579,339 @@ func TestConflictEvidenceListsAllInvolvedRecordsAndPrefixIsStable(t *testing.T) 
 		}
 	}
 }
+
+func reflectionStructFieldNames(value any) []string {
+	t := reflect.TypeOf(value)
+	names := make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		names = append(names, t.Field(i).Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func sameSortedStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	ac := append([]string(nil), a...)
+	bc := append([]string(nil), b...)
+	sort.Strings(ac)
+	sort.Strings(bc)
+	return reflect.DeepEqual(ac, bc)
+}
+
+func TestObservationComparisonContractReflectsAllSourceFields(t *testing.T) {
+	expectedComparison := []string{
+		"DeclaredVerdict", "ExecutionOutcome", "ExecutionScheduledFor",
+		"StorageStatus", "StorageReceiptKind", "StorageReceiptSHA256", "StorageStoredAt",
+		"StorageRows", "StorageLocationClass", "StorageExpectedOutputs", "StorageCompleteOutputs",
+		"StorageZeroRowOutputs", "DataAsOf", "DataAsOfBasis", "DataRowCount", "DataReferenceTimes",
+		"DataReferenceTimesKnown", "FailureClassification", "FailureReason",
+	}
+	if got := reflectionStructFieldNames(pipelineObservationComparison{}); !sameSortedStrings(got, expectedComparison) {
+		t.Fatalf("comparison fields changed: got=%v want=%v", got, expectedComparison)
+	}
+	expectedSource := map[string][]string{
+		"PipelineJobJudgment": {
+			"JudgmentID", "Job", "FlowName", "DeploymentName", "Domain", "Slot", "SlotTime",
+			"ObservedAt", "DeclaredVerdict", "Execution", "Storage", "Data", "Schedule",
+			"Validity", "Failure", "Recovery", "Previous",
+		},
+		"PipelineJobExecution": {
+			"FlowRunID", "StateName", "StateType", "Outcome", "ScheduledFor", "StartedAt",
+			"EndedAt", "AutoScheduled",
+		},
+		"PipelineJobStorage": {
+			"Status", "ReceiptKind", "ReceiptSHA256", "StoredAt", "Rows", "LocationClass",
+			"ExpectedOutputs", "CompleteOutputs", "ZeroRowOutputs",
+		},
+		"PipelineJobData": {
+			"AsOf", "AsOfBasis", "RowCount", "ReferenceTimes", "ReferenceTimesKnown",
+		},
+		"PipelineJobFailure": {
+			"OriginalExecutionID", "Classification", "Reason",
+		},
+		"PipelineJobRecovery": {
+			"RecoveryExecutionID", "OriginalFailureExecutionID", "OriginalSlot",
+			"OriginalSlotTime", "StoredOriginalSlot",
+		},
+		"PipelineJobSchedule": {
+			"Cron", "Timezone", "ApprovedState", "DeploymentPaused", "ScheduleActive",
+			"Lifecycle", "ActivatedAt",
+		},
+		"PipelineJobValidity": {
+			"FreshnessValidUntil", "GraceSeconds", "NextScheduledAt",
+		},
+	}
+	types := map[string]any{
+		"PipelineJobJudgment":  PipelineJobJudgment{},
+		"PipelineJobExecution": PipelineJobExecution{},
+		"PipelineJobStorage":   PipelineJobStorage{},
+		"PipelineJobData":      PipelineJobData{},
+		"PipelineJobFailure":   PipelineJobFailure{},
+		"PipelineJobRecovery":  PipelineJobRecovery{},
+		"PipelineJobSchedule":  PipelineJobSchedule{},
+		"PipelineJobValidity":  PipelineJobValidity{},
+	}
+	for name, value := range types {
+		if got := reflectionStructFieldNames(value); !sameSortedStrings(got, expectedSource[name]) {
+			t.Fatalf("%s fields changed; classify the new field in pipelineObservationComparisonOf or an explicit exclusion test: got=%v want=%v", name, got, expectedSource[name])
+		}
+	}
+}
+
+func comparisonSuccessPair(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+	t.Helper()
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	slotTime := rt("2026-12-28T06:00:00Z")
+	observed := rt("2026-12-28T09:00:00Z")
+	left := researchTestRecord(t, "20261228T0600Z", slotTime, observed, "cmp-left-run", "success", "2026-12-28", 500, nil)
+	right := researchTestRecord(t, "20261228T0600Z", slotTime, observed, "cmp-right-run", "success", "2026-12-28", 500, nil)
+	left.JudgmentID = "cmp-left-id"
+	right.JudgmentID = "cmp-right-id"
+	if !pipelineObservationContentsEqual(&left, &right) {
+		t.Fatalf("base success pair must compare equal: left=%+v right=%+v", pipelineObservationComparisonOf(&left), pipelineObservationComparisonOf(&right))
+	}
+	return left, right
+}
+
+func comparisonFailurePair(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+	t.Helper()
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	slotTime := rt("2026-12-28T06:00:00Z")
+	observed := rt("2026-12-28T09:00:00Z")
+	left := researchTestRecord(t, "20261228T0600Z", slotTime, observed, "cmp-fail-left-run", "failed", "", 0, nil)
+	right := researchTestRecord(t, "20261228T0600Z", slotTime, observed, "cmp-fail-right-run", "failed", "", 0, nil)
+	left.JudgmentID = "cmp-fail-left-id"
+	right.JudgmentID = "cmp-fail-right-id"
+	if !pipelineObservationContentsEqual(&left, &right) {
+		t.Fatalf("base failure pair must compare equal: left=%+v right=%+v", pipelineObservationComparisonOf(&left), pipelineObservationComparisonOf(&right))
+	}
+	return left, right
+}
+
+func TestObservationComparisonPerFieldConflictScenariosAndIDSwap(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	from := rt("2026-12-28T00:00:00Z")
+	to := rt("2026-12-28T12:00:00Z")
+	slotTime := rt("2026-12-28T06:00:00Z")
+	slotKey := "20261228T0600Z"
+	conflictAt := rt("2026-12-28T09:00:00Z")
+	baseline := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "cmp-base", "success", "2026-12-27", 500, nil)
+	preFailure := researchTestRecord(t, "20261228T0600Z", slotTime, rt("2026-12-28T06:40:00Z"), "cmp-pre-fail", "failed", "", 0, nil)
+	normalSuccess := researchTestRecord(t, "20261228T0600Z", slotTime, rt("2026-12-28T09:01:00Z"), "cmp-normal", "success", "2026-12-28", 500, nil)
+	validRecovery := sameInstantRecoveryRecord(t, "20261228T0600Z", slotTime, rt("2026-12-28T10:00:00Z"), "cmp-valid-rec", "cmp-pre-fail", false)
+	wrongRecovery := sameInstantRecoveryRecord(t, "20261228T0600Z", slotTime, rt("2026-12-28T10:00:00Z"), "cmp-wrong-rec", "cmp-no-such-failure", false)
+	ptrTime := func(v time.Time) *time.Time { return &v }
+	ptrInt := func(v int64) *int64 { return &v }
+	cases := map[string]func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment){
+		"DeclaredVerdict": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.DeclaredVerdict = "applied"
+			return l, r
+		},
+		"ExecutionOutcome": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Execution.Outcome = pipelineJobOutcomeFailed
+			return l, r
+		},
+		"ExecutionScheduledFor": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Execution.ScheduledFor = ptrTime(conflictAt.Add(-time.Hour))
+			return l, r
+		},
+		"StorageStatus": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.Status = pipelineStorageUnknown
+			return l, r
+		},
+		"StorageReceiptKind": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.ReceiptKind = "other_receipt"
+			return l, r
+		},
+		"StorageReceiptSHA256": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.ReceiptSHA256 = strings.Repeat("e", 64)
+			return l, r
+		},
+		"StorageStoredAt": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.StoredAt = ptrTime(conflictAt.Add(-4 * time.Minute))
+			return l, r
+		},
+		"StorageRows": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.Rows = ptrInt(501)
+			return l, r
+		},
+		"StorageLocationClass": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.LocationClass = "other_location"
+			return l, r
+		},
+		"StorageExpectedOutputs": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.ExpectedOutputs = ptrInt(2)
+			return l, r
+		},
+		"StorageCompleteOutputs": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.CompleteOutputs = ptrInt(2)
+			return l, r
+		},
+		"StorageZeroRowOutputs": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Storage.ZeroRowOutputs = ptrInt(1)
+			return l, r
+		},
+		"DataAsOf": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			stale := rt("2026-12-27T00:00:00Z")
+			r.Data.AsOf = &stale
+			return l, r
+		},
+		"DataAsOfBasis": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.AsOfBasis = "other_basis"
+			return l, r
+		},
+		"DataRowCount": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.RowCount = ptrInt(501)
+			return l, r
+		},
+		"DataReferenceTimes": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.ReferenceTimes = []time.Time{conflictAt.Add(-time.Hour)}
+			return l, r
+		},
+		"DataReferenceTimesKnown": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.ReferenceTimesKnown = true
+			return l, r
+		},
+		"FailureClassification": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonFailurePair(t)
+			r.Failure.Classification = "provider_timeout"
+			return l, r
+		},
+		"FailureReason": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonFailurePair(t)
+			r.Failure.Reason = "other_reason"
+			return l, r
+		},
+	}
+	if got, want := len(cases), reflect.TypeOf(pipelineObservationComparison{}).NumField(); got != want {
+		t.Fatalf("mutation cases=%d comparator fields=%d", got, want)
+	}
+	for field, build := range cases {
+		t.Run(field, func(t *testing.T) {
+			var reference map[string]sameInstantSlotSnapshot
+			var referenceHistory map[string]PipelineJobHistoryDocument
+			for assignIdx, ids := range [][2]string{{"cmp-swap-a", "cmp-swap-z"}, {"cmp-swap-z", "cmp-swap-a"}} {
+				left, right := build(t)
+				left.JudgmentID, right.JudgmentID = ids[0], ids[1]
+				if pipelineObservationContentsEqual(&left, &right) {
+					t.Fatalf("field %s mutation must differ from base", field)
+				}
+				baseRows := []PipelineJobJudgment{baseline, preFailure, left, right}
+				scenarios := map[string][]PipelineJobJudgment{
+					"none":      baseRows,
+					"ordinary":  append(append([]PipelineJobJudgment(nil), baseRows...), normalSuccess),
+					"valid":     append(append([]PipelineJobJudgment(nil), baseRows...), validRecovery),
+					"wrong_rec": append(append([]PipelineJobJudgment(nil), baseRows...), wrongRecovery),
+				}
+				snaps := map[string]sameInstantSlotSnapshot{}
+				histories := map[string]PipelineJobHistoryDocument{}
+				for name, rows := range scenarios {
+					hist, snap := sameInstantEvaluate(t, rows, from, to, to, slotKey, true)
+					snaps[name] = snap
+					histories[name] = hist
+				}
+				for _, name := range []string{"none", "ordinary", "wrong_rec"} {
+					snap := snaps[name]
+					wantIDs := []string{"cmp-swap-a", "cmp-swap-z"}
+					if !snap.Conflict || !reflect.DeepEqual(snap.ConflictIDs, wantIDs) ||
+						snap.Verdict != pipelineVerdictExecutionUnknown || snap.Original != pipelineVerdictExecutionUnknown ||
+						snap.Recovered || snap.HistoryCount != 0 || snap.CurrentCount != 0 || snap.HistoryLast != snap.Verdict {
+						t.Fatalf("field=%s scenario=%s must remain conflict unknown with all evidence IDs: %+v", field, name, snap)
+					}
+				}
+				valid := snaps["valid"]
+				if !valid.Recovered || valid.Verdict != pipelineVerdictRecovered || valid.Original != pipelineVerdictExecutionFailed || valid.HistoryCount != 1 || valid.CurrentCount != 1 {
+					t.Fatalf("field=%s valid recovery failed: %+v", field, valid)
+				}
+				if assignIdx == 0 {
+					reference = snaps
+					referenceHistory = histories
+				} else {
+					for name := range snaps {
+						if !reflect.DeepEqual(snaps[name], reference[name]) || !reflect.DeepEqual(histories[name], referenceHistory[name]) {
+							t.Fatalf("field=%s scenario=%s changed after judgment ID swap: first=%+v second=%+v", field, name, reference[name], snaps[name])
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestObservationComparisonExcludesIdentityAndRecoveryLink(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	slotTime := rt("2026-12-28T06:00:00Z")
+	observed := rt("2026-12-28T09:00:00Z")
+	recovery := sameInstantRecoveryRecord(t, "20261228T0600Z", slotTime, observed, "same-resend-run", "earlier-failure", false)
+	replay := recovery
+	replay.JudgmentID = "same-resend-replay-id"
+	replay.Recovery = nil
+	replay.Execution.FlowRunID = "different-run-id"
+	if !pipelineObservationContentsEqual(&recovery, &replay) {
+		t.Fatalf("recovery link, execution id, and judgment id must be excluded from comparison: recovery=%+v replay=%+v", pipelineObservationComparisonOf(&recovery), pipelineObservationComparisonOf(&replay))
+	}
+}
+
+func TestSameExecutionConflictLinkedRecoveryKeepsOriginalVerdictUnknown(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	from := rt("2026-12-28T00:00:00Z")
+	to := rt("2026-12-28T12:00:00Z")
+	slotTime := rt("2026-12-28T06:00:00Z")
+	slotKey := "20261228T0600Z"
+	conflictAt := rt("2026-12-28T06:40:00Z")
+	baseline := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "self-base", "success", "2026-12-27", 500, nil)
+	for _, tc := range []struct {
+		name   string
+		first  sameInstantResultKind
+		second sameInstantResultKind
+		runID  string
+	}{
+		{"failed_and_cancelled_same_execution", sameInstantFailed, sameInstantCancelled, "same-exec-fc-run"},
+		{"failed_and_success_same_execution", sameInstantFailed, sameInstantSuccess, "same-exec-fs-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := sameInstantRecord(t, "20261228T0600Z", slotTime, conflictAt, tc.runID, tc.first)
+			second := sameInstantRecord(t, "20261228T0600Z", slotTime, conflictAt, tc.runID, tc.second)
+			first.JudgmentID = "self-conflict-id-a"
+			second.JudgmentID = "self-conflict-id-z"
+			recovery := sameInstantRecoveryRecord(t, "20261228T0600Z", slotTime, rt("2026-12-28T09:00:00Z"), "self-recovery-run", tc.runID, false)
+			rows := []PipelineJobJudgment{baseline, first, second, recovery}
+			hist, snap := sameInstantEvaluate(t, rows, from, to, to, slotKey, true)
+			if snap.Verdict != pipelineVerdictRecovered || !snap.Recovered || snap.Original != pipelineVerdictExecutionUnknown || snap.HistoryCount != 1 || snap.CurrentCount != 1 {
+				t.Fatalf("self-conflicted linked execution must recover with original verdict unknown: %+v", snap)
+			}
+			found := false
+			for _, ev := range hist.Events {
+				if ev.Slot == slotKey && ev.Verdict == pipelineVerdictRecovered {
+					found = true
+					if ev.OriginalVerdict != pipelineVerdictExecutionUnknown || !ev.Recovered {
+						t.Fatalf("recovered event original verdict must stay conflict-unknown: %+v", ev)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("missing recovered event: %+v", hist.Events)
+			}
+		})
+	}
+}

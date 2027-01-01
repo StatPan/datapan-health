@@ -2,6 +2,7 @@ package health
 
 import (
 	"encoding/json"
+	"reflect"
 	"sort"
 	"time"
 )
@@ -537,51 +538,92 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 	return classifyPipelineSlotExecutions(slotKey, slotTime, executions, target, prevAsOf, prevSlotDate, definition, now, coverageLower)
 }
 
-func pipelineObservationStateCategory(rec *PipelineJobJudgment) string {
+// pipelineObservationComparison holds every observation field that takes part
+// in judgment or its evidence. Identity fields (judgment_id, execution
+// flow_run_id, failure original execution id), recovery linkage, execution
+// timing metadata, schedule/validity metadata, and observation ancestry are
+// excluded. Any added judgment input must be classified here; the comparison
+// contract test fails when a source field is added without a decision.
+type pipelineObservationComparison struct {
+	DeclaredVerdict         string
+	ExecutionOutcome        string
+	ExecutionScheduledFor   *time.Time
+	StorageStatus           string
+	StorageReceiptKind      string
+	StorageReceiptSHA256    string
+	StorageStoredAt         *time.Time
+	StorageRows             *int64
+	StorageLocationClass    string
+	StorageExpectedOutputs  *int64
+	StorageCompleteOutputs  *int64
+	StorageZeroRowOutputs   *int64
+	DataAsOf                *time.Time
+	DataAsOfBasis           string
+	DataRowCount            *int64
+	DataReferenceTimes      []time.Time
+	DataReferenceTimesKnown bool
+	FailureClassification   string
+	FailureReason           string
+}
+
+func pipelineObservationComparisonOf(rec *PipelineJobJudgment) pipelineObservationComparison {
 	if rec == nil {
-		return "unknown"
+		return pipelineObservationComparison{}
 	}
-	if rec.Execution.Outcome != pipelineJobOutcomeSuccess {
-		return "outcome:" + rec.Execution.Outcome
+	out := pipelineObservationComparison{
+		DeclaredVerdict:         rec.DeclaredVerdict,
+		ExecutionOutcome:        rec.Execution.Outcome,
+		ExecutionScheduledFor:   rec.Execution.ScheduledFor,
+		StorageStatus:           rec.Storage.Status,
+		StorageReceiptKind:      rec.Storage.ReceiptKind,
+		StorageReceiptSHA256:    rec.Storage.ReceiptSHA256,
+		StorageStoredAt:         rec.Storage.StoredAt,
+		StorageRows:             rec.Storage.Rows,
+		StorageLocationClass:    rec.Storage.LocationClass,
+		StorageExpectedOutputs:  rec.Storage.ExpectedOutputs,
+		StorageCompleteOutputs:  rec.Storage.CompleteOutputs,
+		StorageZeroRowOutputs:   rec.Storage.ZeroRowOutputs,
+		DataAsOf:                rec.Data.AsOf,
+		DataAsOfBasis:           rec.Data.AsOfBasis,
+		DataRowCount:            rec.Data.RowCount,
+		DataReferenceTimesKnown: rec.Data.ReferenceTimesKnown,
 	}
-	if rec.Recovery != nil {
-		return "recovery"
+	if len(rec.Data.ReferenceTimes) > 0 {
+		out.DataReferenceTimes = append([]time.Time(nil), rec.Data.ReferenceTimes...)
 	}
-	switch rec.Storage.Status {
-	case pipelineStorageMissing, pipelineStorageMismatch:
-		return "storage:" + rec.Storage.Status
-	case pipelineStorageNotApplicable:
-		return "storage:not_applicable"
-	case pipelineStorageUnknown:
-		return "storage:unknown"
-	case pipelineStorageVerified:
-	default:
-		return "storage:unknown"
+	if rec.Failure != nil {
+		out.FailureClassification = rec.Failure.Classification
+		out.FailureReason = rec.Failure.Reason
 	}
-	if rec.Storage.Rows != nil && *rec.Storage.Rows == 0 {
-		return "zero_rows"
+	return out
+}
+
+func pipelineObservationContentsEqual(a, b *PipelineJobJudgment) bool {
+	return reflect.DeepEqual(pipelineObservationComparisonOf(a), pipelineObservationComparisonOf(b))
+}
+
+// pipelineExecutionSelfConflictedBefore reports whether one execution number
+// itself produced differing judgment contents at one instant strictly before
+// the recovery observation. Conflicts between different execution numbers do
+// not make the linked execution itself conflicted.
+func pipelineExecutionSelfConflictedBefore(execution *pipelineJobExecution, before time.Time) bool {
+	if execution == nil {
+		return false
 	}
-	if rec.Storage.ZeroRowOutputs != nil && *rec.Storage.ZeroRowOutputs > 0 {
-		if rec.Storage.CompleteOutputs == nil || *rec.Storage.CompleteOutputs == 0 {
-			return "zero_rows"
+	byTime := map[int64]pipelineObservationComparison{}
+	for i := range execution.Observations {
+		rec := &execution.Observations[i]
+		if !rec.ObservedAt.Before(before) {
+			continue
 		}
-		return "incomplete_outputs"
-	}
-	expected := int64(1)
-	if rec.Storage.ExpectedOutputs != nil && *rec.Storage.ExpectedOutputs > 0 {
-		expected = *rec.Storage.ExpectedOutputs
-	}
-	if rec.Storage.CompleteOutputs != nil {
-		if *rec.Storage.CompleteOutputs < expected {
-			return "incomplete_outputs"
+		ns := rec.ObservedAt.UTC().UnixNano()
+		current := pipelineObservationComparisonOf(rec)
+		if prior, exists := byTime[ns]; exists && !reflect.DeepEqual(prior, current) {
+			return true
 		}
-	} else if rec.Storage.Rows == nil || expected > 1 {
-		return "completeness_unknown"
+		byTime[ns] = current
 	}
-	if rec.Data.AsOf == nil {
-		return "data_as_of_missing"
-	}
-	return "success_verified"
+	return false
 }
 
 func pipelineInstantConflictAt(observations []pipelineConflictObservation) (bool, []string) {
@@ -604,14 +646,24 @@ func pipelineInstantConflictAt(observations []pipelineConflictObservation) (bool
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	categories := map[string]bool{}
+	var reference pipelineObservationComparison
+	hasReference := false
 	recoveryExecutions := map[string]bool{}
 	for executionKey, records := range byExecution {
+		for i := range records {
+			comparison := pipelineObservationComparisonOf(&records[i])
+			if !hasReference {
+				reference = comparison
+				hasReference = true
+			} else if !reflect.DeepEqual(reference, comparison) {
+				return true, ids
+			}
+		}
 		unique := make([]PipelineJobJudgment, 0, len(records))
 		for _, record := range records {
 			duplicate := false
 			for i := range unique {
-				if pipelineExecutionStateSame(unique[i], record) {
+				if pipelineObservationContentsEqual(&unique[i], &record) {
 					duplicate = true
 					break
 				}
@@ -623,28 +675,14 @@ func pipelineInstantConflictAt(observations []pipelineConflictObservation) (bool
 		if len(unique) > 1 {
 			return true, ids
 		}
-		if len(unique) == 0 {
-			continue
-		}
-		category := pipelineObservationStateCategory(&unique[0])
-		categories[category] = true
-		if category == "recovery" {
+		if len(unique) == 1 && unique[0].Recovery != nil {
 			recoveryExecutions[executionKey] = true
 		}
 	}
-	if len(categories) == 0 {
-		return false, nil
+	if len(recoveryExecutions) > 1 {
+		return true, ids
 	}
-	if len(categories) == 1 {
-		if categories["recovery"] && len(recoveryExecutions) > 1 {
-			return true, ids
-		}
-		return false, nil
-	}
-	if len(categories) == 2 && categories["recovery"] && categories["success_verified"] && len(recoveryExecutions) == 1 {
-		return false, nil
-	}
-	return true, ids
+	return false, nil
 }
 
 func preparePipelineSlotConflicts(executions []pipelinePreparedExecution) map[string][]pipelineInstantConflict {

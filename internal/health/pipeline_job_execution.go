@@ -330,14 +330,18 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 				continue
 			}
 			matchedFound = true
+			selfConflicted := pipelineExecutionSelfConflictedBefore(otherExec, exec.EffectiveObservation.ObservedAt)
 			other := otherExec.Current
 			currentVerdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
-			if !isHistoricalFaultVerdict(currentVerdict) {
+			if !isHistoricalFaultVerdict(currentVerdict) && !selfConflicted {
 				continue
 			}
 			var failureObservation *PipelineJobJudgment
 			for i := range otherExec.Observations {
 				obs := &otherExec.Observations[i]
+				if !recordPrecedes(obs, exec.EffectiveObservation) {
+					continue
+				}
 				obsVerdict, _, _, _ := pipelineVerdictFromExecution(obs, prevAsOf, prevDate, definition, now)
 				if !isHistoricalFaultVerdict(obsVerdict) {
 					continue
@@ -346,11 +350,12 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 				failureObservation = &copyObs
 				break
 			}
-			if failureObservation == nil || !recordPrecedes(failureObservation, exec.EffectiveObservation) {
+			if failureObservation == nil {
 				continue
 			}
 			matchedValid = true
 			assessment.OriginalFailure = failureObservation
+			assessment.OriginalFailureConflict = selfConflicted
 			break
 		}
 		if !matchedFound {
@@ -396,6 +401,9 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 
 func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict string, assessment pipelineRecoveryAssessment, executions []pipelineJobExecution, rec *PipelineJobJudgment, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time) string {
 	if assessment.OriginalFailure != nil {
+		if assessment.OriginalFailureConflict {
+			return pipelineVerdictExecutionUnknown
+		}
 		verdict, _, _, _ := pipelineVerdictFromExecution(assessment.OriginalFailure, prevAsOf, prevDate, definition, now)
 		if verdict != pipelineVerdictHealthy {
 			return verdict

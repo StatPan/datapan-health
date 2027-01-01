@@ -317,13 +317,30 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   slot are conflict-unknown: no result is selected, `original_verdict` is
   `execution_unknown`, all involved record numbers are retained as conflict
   evidence, and swapping `judgment_id` values never changes verdicts,
-  `original_verdict`, recovery counts, or event order. Identical duplicate
-  results (same content) are not a conflict. A later ordinary success is not a
-  re-confirmation and does not resolve a conflict; the slot stays
-  conflict-unknown with recovered count zero until a recovery observed
-  strictly after the conflict has a matching original failure execution,
-  original slot, and storage receipt. An invalid recovery leaves the conflict
-  unresolved. A `recovery_link_missing` history event means recovery linkage
+  `original_verdict`, recovery counts, or event order. Two observations
+  conflict when their verdict-determining judgment content differs in any one
+  of: declared verdict; execution outcome or scheduled time; storage status,
+  receipt kind, receipt hash, stored time, rows, location class, or expected,
+  complete, and zero-row output counts; data as-of, basis, row count, reference
+  times, or whether reference times are known; or failure classification or
+  reason. Comparison excludes judgment and execution identifiers, recovery
+  linkage, execution lifecycle timestamps and state labels, schedule,
+  validity, and previous-state metadata so that a recovery and its
+  retransmission compare equal. Semantic invalid observations (for example
+  incomplete storage, output-count mismatch, or unknown data basis) differ
+  from a normal observation at the same instant and therefore form a conflict.
+  Identical duplicate results (same content) are not a conflict. A later
+  ordinary success is not a re-confirmation and does not resolve a conflict;
+  the slot stays conflict-unknown with recovered count zero until a recovery
+  observed strictly after the conflict has a matching original failure
+  execution, original slot, and storage receipt. An invalid recovery leaves
+  the conflict unresolved. When the original failure execution itself has a
+  same-instant conflict (for example failed and cancelled, or failed and
+  success, under one execution identifier), a later valid recovery still
+  keeps recovered count one but its event `original_verdict` is
+  `execution_unknown`; when the conflict is between different executions, the
+  recovery event uses the linked execution's result. A
+  `recovery_link_missing` history event means recovery linkage
   was not established at that historical observation time; it is not the
   current state or summary count and is retained when a genuinely earlier
   unlinked success precedes a later confirmed recovery.

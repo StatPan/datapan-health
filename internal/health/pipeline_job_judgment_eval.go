@@ -356,12 +356,13 @@ func recoveryStorageConfirmed(rec *PipelineJobJudgment, definition pipelineJobDe
 }
 
 type pipelineRecoveryAssessment struct {
-	Claim           bool
-	Fill            bool
-	LinkState       string
-	StorageState    string
-	Outcome         string
-	OriginalFailure *PipelineJobJudgment
+	Claim                   bool
+	Fill                    bool
+	LinkState               string
+	StorageState            string
+	Outcome                 string
+	OriginalFailure         *PipelineJobJudgment
+	OriginalFailureConflict bool
 }
 
 func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords []PipelineJobJudgment, from, to, now time.Time) pipelineJobEvaluation {
