@@ -137,7 +137,14 @@ func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executio
 	if len(executions) == 0 || targetIndex <= 0 || targetIndex >= len(executions) {
 		return base
 	}
-	if !pipelineExecutionIsVerifiedReconfirmation(&executions[targetIndex], slotKey, prevAsOf, prevSlotDate, definition, now) {
+	target := &executions[targetIndex]
+	rejectedSuccess := base.Claim &&
+		base.Assessment.Outcome != pipelineVerdictRecovered &&
+		base.Assessment.Outcome != pipelineVerdictMissingExecutionFilled &&
+		target.Current.Execution.Outcome == pipelineJobOutcomeSuccess &&
+		pipelineExecutionMatchesSlotKey(target.Current, definition, slotKey)
+	if !rejectedSuccess &&
+		!pipelineExecutionIsVerifiedReconfirmation(target, slotKey, prevAsOf, prevSlotDate, definition, now) {
 		return base
 	}
 	for i := targetIndex - 1; i >= 0; i-- {
@@ -148,10 +155,13 @@ func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executio
 		if !candidate.Claim || candidate.Assessment.Outcome != pipelineVerdictRecovered {
 			break
 		}
-		target := &executions[targetIndex]
+		if rejectedSuccess &&
+			!pipelineObservationContentMetadataEquivalent(executions[i].Current, target.Current) {
+			break
+		}
 		result := candidate.Result
 		result.ObservedAt = target.Current.ObservedAt.UTC()
-		result.Current = executions[targetIndex].Current
+		result.Current = target.Current
 		result.ExecutionOutcome = target.Current.Execution.Outcome
 		result.StorageStatus = target.Current.Storage.Status
 		if target.Current.Storage.Rows != nil {

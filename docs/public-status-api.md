@@ -326,20 +326,40 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   reason. Comparison excludes judgment and execution identifiers, recovery
   linkage, execution lifecycle timestamps and state labels, schedule,
   validity, and previous-state metadata so that a recovery and its
-  retransmission compare equal. Semantic invalid observations (for example
-  incomplete storage, output-count mismatch, or unknown data basis) differ
-  from a normal observation at the same instant and therefore form a conflict.
-  Equal-content observations at one job, slot, and instant are merged into one
-  state rather than choosing a representative: execution IDs, judgment IDs,
-  and recovery linkages are all retained as evidence lists, and excluded
-  metadata such as `state_name` does not change the state. The merge is
-  input-order independent and idempotent under repeated copies of the same
-  observation. Every recovery linkage in a merged list is validated
-  separately: if at least one matches the original failure, original slot, and
-  receipt, the slot is recovered with recovered count one; non-matching links
-  remain evidence without changing the state; if none match, the recovery is
-  rejected as before. This rule applies equally within one execution and
-  across multiple executions. A later ordinary success is not a
+  retransmission have equal judgment content. Semantic invalid observations
+  (for example incomplete storage, output-count mismatch, or unknown data
+  basis) differ from a normal observation at the same instant and therefore
+  form a conflict.
+- **Retransmission removal runs before conflict detection and instant
+  batching**: for each execution, a new observation whose full comparison
+  content, deduplicated recovery-link set, and judgment-relevant validity and
+  schedule metadata equal that execution's immediately preceding retained
+  state is not a new observation. Only its judgment identifier and linkage
+  evidence are appended to the retained state; it never changes the effective
+  time, state, history transitions, or same-instant batch, regardless of how
+  many copies arrive or whether a later failure was already observed.
+  `state_name` never affects this identity.
+- **Same-instant merge and conservative verdict metadata**: after
+  retransmission removal, instantaneous batches are formed only by first
+  effective time; raw arrival observation times are not used to split a
+  batch again. Equal-content observations at one job, slot, and instant are
+  merged into one state rather than choosing a representative: execution IDs,
+  judgment IDs, and recovery linkages are retained as evidence lists, and
+  excluded display metadata such as `state_name` does not change the state.
+  The merge is input-order independent and idempotent under repeated copies
+  of the same observation. Verdict-relevant excluded metadata is evaluated
+  per observation and the worse result is kept; in particular freshness
+  validity takes the earliest expiry, and a missing expiry stays missing,
+  independently of `state_name` or judgment identifiers. Every recovery
+  linkage in a merged list is validated separately: if at least one matches
+  the original failure, original slot, and receipt, the slot is recovered
+  with recovered count one; non-matching links remain evidence without
+  changing the state; if none match, the recovery is rejected as before. A
+  same-content success carrying only rejected recovery links does not cancel a
+  previously confirmed recovery for that content; the rejected linkage stays
+  as evidence, and without a prior confirmed recovery the slot is not counted
+  as recovered. These rules apply equally within one execution and across
+  multiple executions. A later ordinary success is not a
   re-confirmation and does not resolve a conflict;
   the slot stays conflict-unknown with recovered count zero until a recovery
   observed strictly after the conflict has a matching original failure

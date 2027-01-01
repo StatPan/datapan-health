@@ -262,7 +262,23 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 	executions := s.active
 	state.Executions = executions
 	if latestExec := latestPipelineJobExecution(executions); latestExec != nil {
-		state.Latest = latestExec.Current
+		latest := *latestExec.Current
+		peers := make([]PipelineJobJudgment, 0, 1)
+		for i := range executions {
+			current := executions[i].Current
+			if current == nil || !executions[i].EffectiveAt.Equal(latestExec.EffectiveAt) {
+				continue
+			}
+			if current.slotLabelKey() != latest.slotLabelKey() {
+				continue
+			}
+			peers = append(peers, *current)
+		}
+		if len(peers) > 0 {
+			latest.Validity = mergeWorstValidity(peers)
+			latest.Schedule = mergeWorstSchedule(peers)
+		}
+		state.Latest = &latest
 	}
 
 	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
@@ -497,70 +513,22 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 	if len(batch) == 1 {
 		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, batch[0], prevAsOf, prevSlotDate, definition, now, coverageLower)
 	}
-	sameObservationTime := true
-	for _, idx := range batch[1:] {
-		if !executions[idx].Current.ObservedAt.Equal(executions[batch[0]].Current.ObservedAt) {
-			sameObservationTime = false
-			break
-		}
-	}
-	if sameObservationTime {
-		synthetic, ok := mergePipelineBatchExecutions(executions, batch)
-		if !ok {
-			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
-		}
-		batchSet := map[int]bool{}
-		for _, idx := range batch {
-			batchSet[idx] = true
-		}
-		reduced := make([]pipelineJobExecution, 0, len(executions)-len(batch)+1)
-		for i := range executions {
-			if !batchSet[i] {
-				reduced = append(reduced, executions[i])
-			}
-		}
-		reduced = append(reduced, synthetic)
-		return classifyPipelineSlotExecutions(slotKey, slotTime, reduced, len(reduced)-1, prevAsOf, prevSlotDate, definition, now, coverageLower)
-	}
-	claimIndexes := make([]int, 0)
-	for _, idx := range batch {
-		if executions[idx].Current.Recovery != nil {
-			claimIndexes = append(claimIndexes, idx)
-		}
-	}
-	if len(claimIndexes) > 1 {
+	synthetic, ok := mergePipelineBatchExecutions(executions, batch)
+	if !ok {
 		return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
 	}
-	if len(claimIndexes) == 1 {
-		target := claimIndexes[0]
-		classification := classifyPipelineSlotExecutions(slotKey, slotTime, executions, target, prevAsOf, prevSlotDate, definition, now, coverageLower)
-		if !classification.Claim || (classification.Assessment.Outcome != pipelineVerdictRecovered && classification.Assessment.Outcome != pipelineVerdictMissingExecutionFilled) {
-			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
-		}
-		for _, idx := range batch {
-			if idx == target {
-				continue
-			}
-			if !pipelineExecutionIsVerifiedReconfirmation(&executions[idx], slotKey, prevAsOf, prevSlotDate, definition, now) {
-				return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
-			}
-		}
-		return classification
+	batchSet := map[int]bool{}
+	for _, idx := range batch {
+		batchSet[idx] = true
 	}
-	firstVerdict, firstState, firstSeverity, firstReason := pipelineVerdictFromExecution(executions[batch[0]].Current, prevAsOf, prevSlotDate, definition, now)
-	for _, idx := range batch[1:] {
-		verdict, stateValue, severity, reason := pipelineVerdictFromExecution(executions[idx].Current, prevAsOf, prevSlotDate, definition, now)
-		if verdict != firstVerdict || stateValue != firstState || severity != firstSeverity || reason != firstReason {
-			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+	reduced := make([]pipelineJobExecution, 0, len(executions)-len(batch)+1)
+	for i := range executions {
+		if !batchSet[i] {
+			reduced = append(reduced, executions[i])
 		}
 	}
-	target := batch[0]
-	for _, idx := range batch[1:] {
-		if executions[idx].Key < executions[target].Key {
-			target = idx
-		}
-	}
-	return classifyPipelineSlotExecutions(slotKey, slotTime, executions, target, prevAsOf, prevSlotDate, definition, now, coverageLower)
+	reduced = append(reduced, synthetic)
+	return classifyPipelineSlotExecutions(slotKey, slotTime, reduced, len(reduced)-1, prevAsOf, prevSlotDate, definition, now, coverageLower)
 }
 
 // pipelineObservationComparison holds every observation field that takes part
