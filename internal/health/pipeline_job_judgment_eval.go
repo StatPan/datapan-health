@@ -281,7 +281,7 @@ func earlierNonHealthyVerdict(rec *PipelineJobJudgment, slotRecords []PipelineJo
 			continue
 		}
 		verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
-		if verdict != pipelineVerdictHealthy {
+		if isHistoricalFaultVerdict(verdict) {
 			return verdict, true
 		}
 	}

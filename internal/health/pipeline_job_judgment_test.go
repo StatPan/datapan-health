@@ -1850,3 +1850,48 @@ func TestScheduledOnlyRecoveryDeadlineWindowAndStaleDomainRegression(t *testing.
 		}
 	}
 }
+
+func TestPrewindowFailureBeforeUnlinkedSuccessIsPreserved(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	baseline := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "prewindow-base", "success", "2026-12-25", 500, nil)
+	scheduled := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:00:00Z"), "prewindow-original", "success", "2026-12-26", 500, map[string]any{
+		"judgment_id": "prewindow-scheduled",
+		"execution":   map[string]any{"flow_run_id": "prewindow-original", "outcome": "scheduled", "scheduled_for": "2026-12-26T06:00:00Z"},
+		"storage":     map[string]any{"status": "unknown"},
+		"data":        map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	failure := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "prewindow-original", "failed", "", 0, nil)
+	success := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T07:30:00Z"), "prewindow-retry", "success", "2026-12-26", 500, nil)
+	from, to := rt("2026-12-26T07:00:00Z"), rt("2026-12-26T07:45:00Z")
+	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, []PipelineJobJudgment{baseline, scheduled, failure, success}, to)
+	validateHistoryDocument(t, h)
+	if h.SlotSummary.Unknown != 1 || h.SlotSummary.Healthy != 0 {
+		t.Fatalf("unlinked success after pre-window failure must be unknown: %+v", h.SlotSummary)
+	}
+	for _, event := range h.Events {
+		if event.Verdict == pipelineVerdictRecoveryLinkMissing && event.OriginalVerdict == pipelineVerdictExecutionFailed && event.RecoveryLink == "missing" {
+			return
+		}
+	}
+	t.Fatalf("missing unknown event preserving original failure: %+v", h.Events)
+}
+
+func TestScheduledObservationThenHealthySuccessIsHealthy(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	baseline := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "scheduled-base", "success", "2026-12-25", 500, nil)
+	scheduled := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:00:00Z"), "scheduled-run", "success", "2026-12-26", 500, map[string]any{
+		"judgment_id": "scheduled-observation",
+		"execution":   map[string]any{"flow_run_id": "scheduled-run", "outcome": "scheduled", "scheduled_for": "2026-12-26T06:00:00Z"},
+		"storage":     map[string]any{"status": "unknown"},
+		"data":        map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	success := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "scheduled-run", "success", "2026-12-26", 500, nil)
+	from, to := rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z")
+	records := []PipelineJobJudgment{baseline, scheduled, success}
+	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, records, to)
+	validateHistoryDocument(t, h)
+	freshness := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], records, from, to, to)
+	if h.SlotSummary.Healthy != 1 || freshness.Verdict.Verdict != pipelineVerdictHealthy || freshness.Verdict.HealthySlots != 1 {
+		t.Fatalf("scheduled-to-success transition disagreed: history=%+v freshness=%+v", h.SlotSummary, freshness.Verdict)
+	}
+}

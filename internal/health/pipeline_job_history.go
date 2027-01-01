@@ -316,10 +316,15 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 				continue
 			}
 
-			// Seed original fault state from a baseline observation before the
-			// query window so a recovery inside the window shows both states.
-			if first := slotRecords[0]; first.ObservedAt.Before(query.From) {
-				baseVerdict, _, _, _ := pipelineVerdictFromExecution(&first, lastGoodAsOf, lastGoodSlotDate, definition, now)
+			// Seed original fault state from any actual fault observed before the
+			// query window so an unlinked or recovered success inside the window
+			// preserves the earlier failure state.
+			for i := range slotRecords {
+				rec := &slotRecords[i]
+				if !rec.ObservedAt.Before(query.From) {
+					continue
+				}
+				baseVerdict, _, _, _ := pipelineVerdictFromExecution(rec, lastGoodAsOf, lastGoodSlotDate, definition, now)
 				if isHistoricalFaultVerdict(baseVerdict) {
 					originalFaultVerdict = baseVerdict
 					lastEmittedKey = pipelineHistoryEventType(baseVerdict) + "|" + baseVerdict
