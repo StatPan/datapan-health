@@ -434,9 +434,11 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   `schemas/datapan.pipeline-job-history.v1.schema.json` document with
   `Cache-Control: no-store` and never include DSNs, SQL, or raw rows.
 - **Offline fixtures**: `testdata/pipeline-freshness/job-judgments/` contains
-  synthetic-only judgment arrays (plus the producer-shaped kosis
-  recovery/replay sequence fixture built with the data producer's judgment
-  builder) for local verification; they are not claims
+  synthetic-only judgment arrays for local verification, including a
+  reconstructed kosis recovery/replay sequence fixture (only its check-only
+  record matches a data evidence record; the other rows, including replay
+  execution IDs, timestamps, and rebuilt judgment hashes, are locally
+  generated test values, not raw flow-produced records). They are not claims
   about production observations.
 
 ## Dependency observation and incident meaning

@@ -64,10 +64,19 @@ func kosisCheckOnlyRecord(t *testing.T, runID, observedAt string) PipelineJobJud
 	})
 }
 
-func TestKosisProducerSequenceCheckOnlyStorageReuseAndReconfirmation(t *testing.T) {
-	records, _ := loadJobJudgmentFixture(t, "kosis-recovery-replay-sequence-20270101.producer.json")
+// Provenance note for kosis-recovery-replay-sequence-20270101.reconstructed.json:
+// this is reconstructed regression data, not raw flow-produced output. Only the
+// check-only record matches the data evidence record; the failure, recovery,
+// and three replay records were rebuilt by script from evidence summary
+// values. The rebuilt rows' replay execution IDs, observation/execution
+// timestamps, and rebuilt judgment hashes are locally generated test values;
+// kosisBaselineRecord below is also synthetic. Raw stored flow records must be
+// added later as a separate byte-preserving test; until then the
+// production-to-reader integration is unconfirmed.
+func TestKosisReconstructedSequenceCheckOnlyStorageReuseAndReconfirmation(t *testing.T) {
+	records, _ := loadJobJudgmentFixture(t, "kosis-recovery-replay-sequence-20270101.reconstructed.json")
 	if len(records) != 6 {
-		t.Fatalf("producer sequence fixture records=%d", len(records))
+		t.Fatalf("reconstructed sequence fixture records=%d", len(records))
 	}
 	baseline := kosisBaselineRecord(t)
 	def := pipelineScheduledJobDefinitions["kosis_industry_collection"]
@@ -140,7 +149,7 @@ func TestKosisProducerSequenceCheckOnlyStorageReuseAndReconfirmation(t *testing.
 	}
 	recoveredSequence = append(recoveredSequence, hist4.SlotSummary.Recovered)
 	if got := stringMustJSON(t, recoveredSequence); got != "[0,0,1,1]" {
-		t.Fatalf("producer sequence recovered counts=%s", got)
+		t.Fatalf("reconstructed sequence recovered counts=%s", got)
 	}
 	for _, event := range hist4.Events {
 		if event.Slot == slotKey && (event.Verdict == pipelineVerdictRecoveryLinkMissing || event.Verdict == pipelineVerdictRecoveryStorageUnverified) {
@@ -302,9 +311,9 @@ func TestReview220JudgmentPrinciplesRandomizedAndBoundary(t *testing.T) {
 	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
 	now := rt("2027-01-01T21:00:00Z")
 	from := now.Add(-pipelineJobStatusLookback)
-	producerRecords, _ := loadJobJudgmentFixture(t, "kosis-recovery-replay-sequence-20270101.producer.json")
+	reconstructedRecords, _ := loadJobJudgmentFixture(t, "kosis-recovery-replay-sequence-20270101.reconstructed.json")
 	kosisBaseline := kosisBaselineRecord(t)
-	records := append([]PipelineJobJudgment{kosisBaseline}, producerRecords...)
+	records := append([]PipelineJobJudgment{kosisBaseline}, reconstructedRecords...)
 
 	// Research return-to-prior-state execution and recovery transition execution.
 	researchBase := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "rand-research-base", "success", "2026-12-27", 500, nil)
@@ -332,7 +341,7 @@ func TestReview220JudgmentPrinciplesRandomizedAndBoundary(t *testing.T) {
 			"original_slot": "20261229T0600Z", "stored_original_slot": "20261229T0600Z",
 		},
 	})
-	futureRecord := producerRecords[0]
+	futureRecord := reconstructedRecords[0]
 	futureRecord.JudgmentID = "rand-future-observation"
 	futureRecord.ObservedAt = now.Add(time.Hour)
 	records = append(records, researchBase, pending, verified, again, researchFailed, recoveryDone, recoveryLater, futureRecord)
@@ -373,7 +382,7 @@ func TestReview220JudgmentPrinciplesRandomizedAndBoundary(t *testing.T) {
 		records = append([]PipelineJobJudgment(nil), shuffled...)
 	}
 	// Restore canonical order by re-reading the deterministic inputs.
-	records = append([]PipelineJobJudgment{kosisBaseline}, producerRecords...)
+	records = append([]PipelineJobJudgment{kosisBaseline}, reconstructedRecords...)
 	records = append(records, researchBase, pending, verified, again, researchFailed, recoveryDone, recoveryLater, futureRecord)
 
 	// Principle 1: re-observing unchanged states (even later) changes state,
