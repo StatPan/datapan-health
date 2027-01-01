@@ -17,6 +17,7 @@ type pipelineJobExecution struct {
 	EffectiveObservation PipelineJobJudgment
 	EffectiveAt          time.Time
 	Observations         []PipelineJobJudgment
+	Transitions          []PipelineJobJudgment
 }
 
 func pipelineExecutionStateSame(a, b PipelineJobJudgment) bool {
@@ -74,13 +75,13 @@ func normalizePipelineJobExecutions(records []PipelineJobJudgment, job string, f
 			continue
 		}
 		current := sorted[len(sorted)-1]
-		effective := current
+		transitions := make([]PipelineJobJudgment, 0, len(sorted))
 		for i := range sorted {
-			if pipelineExecutionStateSame(sorted[i], current) {
-				effective = sorted[i]
-				break
+			if i == 0 || !pipelineExecutionStateSame(sorted[i-1], sorted[i]) {
+				transitions = append(transitions, sorted[i])
 			}
 		}
+		effective := transitions[len(transitions)-1]
 		out = append(out, pipelineJobExecution{
 			Key:                  key,
 			ExecutionID:          current.Execution.FlowRunID,
@@ -88,6 +89,7 @@ func normalizePipelineJobExecutions(records []PipelineJobJudgment, job string, f
 			EffectiveObservation: effective,
 			EffectiveAt:          effective.ObservedAt.UTC(),
 			Observations:         sorted,
+			Transitions:          transitions,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -151,6 +153,13 @@ func earlierFaultBeforeTarget(observations []PipelineJobJudgment, target *Pipeli
 		}
 	}
 	return "", false
+}
+
+func pipelineRecoveryExpectedScheduledTime(definition pipelineJobDefinition, originalSlotTime time.Time) time.Time {
+	if definition.referenceCycleStep > 0 {
+		return originalSlotTime.UTC().Add(definition.referenceCycleLag)
+	}
+	return originalSlotTime.UTC()
 }
 
 func pipelineExecutionMatchesSlotKey(rec *PipelineJobJudgment, definition pipelineJobDefinition, slotKey string) bool {
@@ -283,6 +292,12 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 	if rec.Execution.Outcome != pipelineJobOutcomeSuccess ||
 		rec.Recovery.RecoveryExecutionID == "" || rec.Recovery.RecoveryExecutionID != rec.Execution.FlowRunID ||
 		rec.Recovery.OriginalSlot != slotKey || !pipelineRecoveryOriginalSlotExpected(rec.Job, definition, rec.Recovery.OriginalSlotTime) {
+		assessment.LinkState = "mismatch"
+		assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+		return assessment
+	}
+	expectedScheduled := pipelineRecoveryExpectedScheduledTime(definition, rec.Recovery.OriginalSlotTime)
+	if rec.scheduledTime().Before(expectedScheduled) || exec.EffectiveObservation.ObservedAt.Before(expectedScheduled) {
 		assessment.LinkState = "mismatch"
 		assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 		return assessment

@@ -2219,3 +2219,61 @@ func stringMustJSON(t *testing.T, value any) string {
 	}
 	return string(raw)
 }
+
+func TestExecutionTransitionsFillTimingAndRepeatAcrossWindowBoundary(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "transition-base", "success", "2026-12-25", 500, nil)
+
+	// One execution transitioning from storage_unknown to storage_verified
+	// must keep both observation events even though the outcome stayed success.
+	pending := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:15:00Z"), "transition-run", "success", "2026-12-26", 500, map[string]any{
+		"judgment_id": "transition-storage-pending",
+		"storage":     map[string]any{"status": "unknown"},
+		"data":        map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	verified := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "transition-run", "success", "2026-12-26", 500, nil)
+	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: rt("2026-12-26T07:00:00Z"), Limit: 100}, []PipelineJobJudgment{base, pending, verified}, rt("2026-12-26T07:00:00Z"))
+	validateHistoryDocument(t, history)
+	sawUnknown, sawHealthy := false, false
+	for _, event := range history.Events {
+		if event.ObservedAt == "2026-12-26T06:15:00Z" && event.Verdict == pipelineVerdictStorageUnknown {
+			sawUnknown = true
+		}
+		if event.ObservedAt == "2026-12-26T06:40:00Z" && event.Verdict == pipelineVerdictHealthy {
+			sawHealthy = true
+		}
+	}
+	if !sawUnknown || !sawHealthy || history.SlotSummary.Healthy != 1 {
+		t.Fatalf("storage transition events not preserved: summary=%+v events=%+v", history.SlotSummary, history.Events)
+	}
+
+	// Repeating an unchanged recovery observation inside a later query window
+	// must not fabricate an in-window recovery event or count.
+	failed := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "boundary-orig", "failed", "", 0, nil)
+	recovery := researchTestRecord(t, "20261226T0900Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "boundary-recovery", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "boundary-recovery", "original_failure_execution_id": "boundary-orig", "original_slot": "20261226T0600Z", "stored_original_slot": "20261226T0600Z"},
+	})
+	repeat := recovery
+	repeat.JudgmentID = "boundary-repeat"
+	repeat.ObservedAt = rt("2026-12-26T10:10:00Z")
+	query := PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T10:00:00Z"), To: rt("2026-12-26T11:00:00Z"), Limit: 100}
+	withoutRepeat := EvaluatePipelineJobHistory(query, []PipelineJobJudgment{base, failed, recovery}, rt("2026-12-26T11:00:00Z"))
+	withRepeat := EvaluatePipelineJobHistory(query, []PipelineJobJudgment{repeat, recovery, base, failed}, rt("2026-12-26T11:00:00Z"))
+	validateHistoryDocument(t, withoutRepeat)
+	validateHistoryDocument(t, withRepeat)
+	if len(withRepeat.Events) != 0 || stringMustJSON(t, withoutRepeat) != stringMustJSON(t, withRepeat) {
+		t.Fatalf("repeat across query From fabricated transition: without=%+v with=%+v", withoutRepeat.SlotSummary, withRepeat.SlotSummary)
+	}
+
+	// An explicit fill execution scheduled before the original expected slot
+	// cannot fill an interval whose execution has not yet occurred.
+	early := researchTestRecord(t, "20261226T0500Z", rt("2026-12-26T05:00:00Z"), rt("2026-12-26T05:15:00Z"), "early-fill", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "early-fill", "original_slot": "20261226T0600Z", "stored_original_slot": "20261226T0600Z"},
+	})
+	earlyHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: rt("2026-12-26T12:00:00Z"), Limit: 100}, []PipelineJobJudgment{base, early}, rt("2026-12-26T12:00:00Z"))
+	validateHistoryDocument(t, earlyHistory)
+	earlyFreshness := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], []PipelineJobJudgment{base, early}, rt("2026-12-26T00:00:00Z"), rt("2026-12-26T12:00:00Z"), rt("2026-12-26T12:00:00Z"))
+	if earlyHistory.SlotSummary.MissingExecutionFilled != 0 || earlyFreshness.Verdict.MissingExecutionFilledSlots != 0 || earlyFreshness.Verdict.Verdict != pipelineVerdictRecoveryLinkMismatch {
+		t.Fatalf("early explicit fill was accepted: history=%+v freshness=%+v", earlyHistory.SlotSummary, earlyFreshness.Verdict)
+	}
+}

@@ -292,8 +292,8 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 			}
 			observedInWindow := false
 			for i := range slotExecutions {
-				for j := range slotExecutions[i].Observations {
-					obs := slotExecutions[i].Observations[j]
+				for j := range slotExecutions[i].Transitions {
+					obs := slotExecutions[i].Transitions[j]
 					if !obs.ObservedAt.Before(query.From) && !obs.ObservedAt.After(query.To) && !obs.ObservedAt.After(now) {
 						observedInWindow = true
 						break
@@ -364,15 +364,15 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 					executionClassification = classifyPipelineSlotExecutions(plan.key, plan.slotTime, slotExecutions, idx, prevAsOf, lastGoodSlotDate, definition, now, coverageLower)
 				}
 				seenExecutionEvents := map[string]bool{}
-				for j := range execution.Observations {
-					obs := execution.Observations[j]
+				for j := range execution.Transitions {
+					obs := execution.Transitions[j]
 					if obs.ObservedAt.Before(query.From) || obs.ObservedAt.After(query.To) || obs.ObservedAt.After(now) {
 						continue
 					}
 					var emittedVerdict, originalVerdict, eventType string
 					recovered := false
 					displayLink, displayStorage, displayService := "none", "not_applicable", "not_applicable"
-					if obs.Execution.Outcome == execution.Current.Execution.Outcome {
+					if j == len(execution.Transitions)-1 {
 						emittedVerdict = executionClassification.Result.Verdict
 						originalVerdict = executionClassification.Result.OriginalVerdict
 						recovered = executionClassification.Result.Recovered
