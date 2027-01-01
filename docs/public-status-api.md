@@ -354,7 +354,7 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   execution to link, so no recovery can resolve it; the slot remains
   conflict-unknown and blocks the release gate until it falls outside the
   query period. This fail-closed behavior is intentional in v1; manual review
-  and cleanup is tracked as a follow-up issue. A
+  and cleanup is tracked in issue #223. A
   `recovery_link_missing` history event means recovery linkage
   was not established at that historical observation time; it is not the
   current state or summary count and is retained when a genuinely earlier
