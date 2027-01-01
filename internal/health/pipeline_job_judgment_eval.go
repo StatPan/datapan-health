@@ -370,15 +370,27 @@ func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailur
 // isImplicitMissingExecutionFill recognizes a later run assigned to an
 // expected original slot without any execution record by its missing deadline:
 // the record carries the original slot label, its execution was scheduled for
-// a different (later) time than the original expected run, no execution record
-// exists in the slot, it is inside loaded coverage, and original-slot storage
-// is confirmed by the healthy unique-target verdict.
+// a different (later) time than the original expected run, no other execution
+// exists in the slot (append-only repeat observations of the same fill run are
+// allowed), it is inside loaded coverage, and original-slot storage is
+// confirmed by the healthy unique-target verdict.
 func isImplicitMissingExecutionFill(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, expectedSlotTime time.Time, coverageLower time.Time, rawVerdict string) bool {
 	if rec == nil || rec.Recovery != nil || rawVerdict != pipelineVerdictHealthy {
 		return false
 	}
-	if rec.Slot != slotKey || len(slotRecords) != 1 {
+	if rec.Slot != slotKey {
 		return false
+	}
+	for i := range slotRecords {
+		other := &slotRecords[i]
+		if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
+			continue
+		}
+		if other.Execution.FlowRunID == "" || other.Execution.FlowRunID != rec.Execution.FlowRunID ||
+			other.Execution.Outcome != pipelineJobOutcomeSuccess ||
+			!other.scheduledTime().Equal(rec.scheduledTime()) {
+			return false
+		}
 	}
 	if rec.scheduledTime().Equal(expectedSlotTime.UTC()) {
 		return false

@@ -1937,3 +1937,32 @@ func TestRepeatedFillObservationAndScheduledSuccessEvent(t *testing.T) {
 		t.Fatalf("repeated fill observation was not preserved: history=%+v freshness=%+v", repeatHistory.SlotSummary, freshness.Verdict)
 	}
 }
+
+func TestRepeatedImplicitFillObservationIsPreserved(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "implicit-base", "success", "2026-12-25", 500, nil)
+	from, to := rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z")
+	for _, timing := range []struct {
+		name     string
+		runAt    string
+		observed string
+		repeatAt string
+	}{
+		{"after_grace", "2026-12-26T09:00:00Z", "2026-12-26T09:10:00Z", "2026-12-26T09:20:00Z"},
+		{"before_grace", "2026-12-26T07:00:00Z", "2026-12-26T07:10:00Z", "2026-12-26T07:20:00Z"},
+	} {
+		fill := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.observed), "implicit-fill", "success", "2026-12-26", 500, nil)
+		repeat := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.repeatAt), "implicit-fill", "success", "2026-12-26", 500, map[string]any{"judgment_id": "implicit-repeat-" + timing.name})
+		for _, tc := range []struct {
+			name    string
+			records []PipelineJobJudgment
+		}{{"single", []PipelineJobJudgment{base, fill}}, {"repeat", []PipelineJobJudgment{base, fill, repeat}}} {
+			h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, tc.records, to)
+			validateHistoryDocument(t, h)
+			f := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], tc.records, from, to, to)
+			if h.SlotSummary.MissingExecutionFilled != 1 || f.Verdict.MissingExecutionFilledSlots != 1 || f.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
+				t.Fatalf("%s/%s implicit fill not preserved: history=%+v freshness=%+v", timing.name, tc.name, h.SlotSummary, f.Verdict)
+			}
+		}
+	}
+}
