@@ -299,9 +299,12 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   pinned schedule period fail closed. The pinned scheduled population is 27
   jobs (24 active, 3 paused); schedule-less observe jobs are excluded. Weather
   requires three complete outputs and a target source reference cycle six
-  hours aligned to the scheduled slot; zero rows, missing target reference
-  time, or incomplete outputs are distinguished from healthy execution
-  success.
+  hours aligned to the scheduled slot: scheduled `02:30` UTC targets the
+  previous day `18:00Z`, `08:30` targets `00:00Z`, `14:30` targets `06:00Z`,
+  and `20:30` targets `12:00Z` (8h30m lag; the slot label is that source-cycle
+  key). Zero rows, missing target reference time (for example a stored file
+  whose actual run_id cycle is `06Z` when the original interval was `00Z`), or
+  incomplete outputs are distinguished from healthy execution success.
 - **Schedule history periods**: effective `[start, end)` periods are pinned per
   job. Read-only Prefect metadata checked on 2027-01-02 shows all 27 scheduled
   deployments created on 2026-12-23 around 07:20 UTC; 26 jobs kept one
@@ -316,34 +319,80 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
 - **Failure and recovery linkage**: a `failure` object carries
   `original_execution_id` (must match `execution.flow_run_id`),
   `classification` (fixed enum), and a short safe `reason` with no URLs,
-  query strings, credentials, or raw rows; failed/cancelled outcomes require
-  it. A `recovery` object carries `recovery_execution_id` (must match the
-  succeeding `execution.flow_run_id`), `original_failure_execution_id`, and
-  `original_slot`. The original slot attaches the recovery to the original
-  interval even when the recovery ran later. A later healthy record is counted
-  `recovered` only with a valid explicit recovery link; otherwise the slot is
-  reported unknown with `recovery_link_missing`, never `recovered`. If the
-  referenced original failure judgment is present it must precede the recovery
-  and be non-healthy; explicit linkage naming the original failure execution
-  and slot also supports a missing-to-recovered transition when the original
-  row predates the window or was absent.
+  query strings, credentials, or raw rows (schema and parser both allow only
+  `A-Za-z0-9`, space, `_`, `,`, `-`, starting alphanumeric, at most 160
+  characters); failed/cancelled outcomes require it. A `recovery` object
+  carries `recovery_execution_id` (must match the succeeding
+  `execution.flow_run_id`), `original_slot`, and optional
+  `original_failure_execution_id` and `stored_original_slot`. Recovery
+  executions are matched by original slot (not by their later
+  `execution.scheduled_for`, which may be 37 minutes to 3h39m after the
+  original interval). Linkage, original-slot storage confirmation, and
+  service reflection are separate evidence:
+  - Requested link: when `original_failure_execution_id` is present, the
+    matching original failure record must exist in the loaded slot records,
+    precede the recovery, and be non-healthy. A different known failure ID,
+    an unrecorded ID, a healthy-only slot, or a missing failure record returns
+    unknown `recovery_link_mismatch`, never `recovered`. When
+    `original_failure_execution_id` is absent/null the claim is accepted only
+    as a missing-execution fill: the original slot must be an expected
+    interval, no execution record may exist for it inside loaded coverage,
+    and original-slot storage must be confirmed; it is reported separately as
+    `missing_execution_filled` (summary counter `missing_execution_filled`,
+    event `slot_missing_execution_filled`, `recovered: false`), never as
+    failure `recovered`. If the original slot predates the loaded coverage
+    (history/source loads include 48 hours before the query window and all
+    rows for slots from that lower bound), the absence of a failure record is
+    not read as "no execution": the result is unknown
+    `recovery_scope_unknown`.
+  - Original-slot storage confirmation: the record must have a healthy
+    original-slot execution/storage/data verdict (including weather target
+    reference cycle), `stored_original_slot` (when present) must equal
+    `original_slot`, and `storage.stored_at` must not be before the recovery
+    execution ended or be a copy of the original failure execution end time.
+    Otherwise the link may be confirmed but storage stays unknown
+    `recovery_storage_unverified`. `storage.stored_at` is not used as positive
+    evidence; producer correction of copied `stored_at` values is tracked in
+    producer-reader integration verification.
+  - Service reflection: `GET /datapan/v1/pipelines/history` events expose
+    `recovery_link`, `original_slot_storage`, and `service_reflection`
+    separately. `service_reflection` is `unknown` for recovery/fill claims
+    until independently confirmed (it is not inferred from stored artifacts),
+    and `not_applicable` for ordinary events.
+  A later healthy record observed after the two-hour missing deadline without
+  any recovery object remains unknown `recovery_link_missing` with
+  `original_verdict: record_missing`.
 - **Schema version rule**: Health's JSON schema is canonical and v1 is frozen
   once production writes begin. Because v1 uses `additionalProperties: false`,
   any later field addition or semantic/enum change requires a new
   `datapan.job-judgment/v2` version and coordinated reader/writer rollout;
   readers reject unknown versions. As of this change no production
-  `dataops.pipeline_job_judgments` table/rows exist, so the failure/recovery
-  fields are finalized into v1 before the table is created.
+  `dataops.pipeline_job_judgments` table/rows exist, so all failure/recovery
+  fields (`failure`, `recovery` with optional `original_failure_execution_id`
+  and `stored_original_slot`) are finalized into v1 before the table is
+  created.
 - **Freshness**: `/datapan/v1/pipelines` evaluates the rolling seven-day lookback.
   A missing expected slot after a two-hour grace is recorded as
-  `record_missing` instead of being hidden by healthy neighbors. An expired
-  freshness validity or old latest observation is reported as stale/unknown,
-  and an unreadable or invalid source fails closed with `receipt_state:
-  unavailable` / `invalid`, `unknown` domains, and a blocked gate.
+  `record_missing` instead of being hidden by healthy neighbors, and a healthy
+  record arriving after that deadline without an explicit recovery link stays
+  `recovery_link_missing` unknown. An expired freshness validity or old latest
+  observation is reported as stale/unknown; a stale judgment receipt (latest
+  observation older than seven days) makes all domains unknown with
+  `judgment_history_stale` and blocks the gate. An unreadable or invalid
+  source fails closed with `receipt_state: unavailable` / `invalid`, `unknown`
+  domains, and a blocked gate; the release gate also blocks requested domains
+  whenever `receipt_state` is not `fresh`.
 - **Bounded history**: `GET /datapan/v1/pipelines/history` requires `domain`,
   `from`, and `to`; it returns observed fault, healthy, and recovered events
   with `original_verdict` and `recovered` so recovery within the window shows
-  both the original fault and the recovery. The window is at most 31 days,
+  both the original fault and the recovery even when the original slot
+  predates `from` (a recovery observed in the window is included), and an
+  empty result returns `events: []`. Records dated before known
+  schedule-history coverage are excluded from expected/healthy slot counters
+  and only surface as `schedule_history_unknown`. The summary has a separate
+  `missing_execution_filled` counter (`recovered` counts only explicit
+  failure recovery), and each event includes `recovery_link`,
+  `original_slot_storage`, and `service_reflection`. The window is at most 31 days,
   `limit` is capped at 200 events (default 100), and at most 5,000 source rows
   are accepted per query. Unknown parameters, duplicate parameters, invalid
   domains/timestamps, a future `to`, or an overbroad result return `HTTP 400`;

@@ -5,7 +5,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261224T1800Z",
+    "slot": "20261224T1200Z",
     "observed_at": "2026-12-24T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-0",
@@ -33,10 +33,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-24T00:00:00Z",
-        "2026-12-24T06:00:00Z",
         "2026-12-24T12:00:00Z",
-        "2026-12-24T18:00:00Z"
+        "2026-12-24T18:00:00Z",
+        "2026-12-25T00:00:00Z",
+        "2026-12-25T06:00:00Z"
       ]
     },
     "schedule": {
@@ -61,7 +61,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261225T1800Z",
+    "slot": "20261225T1200Z",
     "observed_at": "2026-12-25T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-1",
@@ -89,10 +89,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-25T00:00:00Z",
-        "2026-12-25T06:00:00Z",
         "2026-12-25T12:00:00Z",
-        "2026-12-25T18:00:00Z"
+        "2026-12-25T18:00:00Z",
+        "2026-12-26T00:00:00Z",
+        "2026-12-26T06:00:00Z"
       ]
     },
     "schedule": {
@@ -117,10 +117,10 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261226T0000Z",
+    "slot": "20261225T1800Z",
     "observed_at": "2026-12-26T03:10:00Z",
     "execution": {
-      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-2",
+      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-3",
       "state_name": "Completed",
       "state_type": "COMPLETED",
       "outcome": "success",
@@ -132,8 +132,64 @@
     "storage": {
       "status": "verified",
       "receipt_kind": "publish",
-      "receipt_sha256": "2840e4fbeddbde719c9d003e562bd07e7b64dae704f2b3e894a55eed6113d6cc",
+      "receipt_sha256": "62e70b8f37bb1b5a7b4e9f457baac64435498f9cfc3d54df8c9b6f79157ccb12",
       "stored_at": "2026-12-26T02:36:00Z",
+      "rows": 900,
+      "location_class": "hf_bucket",
+      "expected_outputs": 3,
+      "complete_outputs": 3,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-26",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 900,
+      "reference_times": [
+        "2026-12-25T18:00:00Z",
+        "2026-12-26T00:00:00Z",
+        "2026-12-26T06:00:00Z",
+        "2026-12-26T12:00:00Z"
+      ]
+    },
+    "schedule": {
+      "cron": "30 2,8,14,20 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T15:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T02:30:00Z"
+    },
+    "judgment_id": "313e6e920d28da696765c5df3c075813"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "weather_ecmwf_forecast_collection",
+    "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
+    "deployment_name": "weather_ecmwf_forecast_collection",
+    "domain": "weather",
+    "slot": "20261226T0000Z",
+    "observed_at": "2026-12-26T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-2",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-26T08:30:00Z",
+      "started_at": "2026-12-26T08:30:00Z",
+      "ended_at": "2026-12-26T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "2840e4fbeddbde719c9d003e562bd07e7b64dae704f2b3e894a55eed6113d6cc",
+      "stored_at": "2026-12-26T08:36:00Z",
       "rows": 0,
       "location_class": "hf_bucket",
       "expected_outputs": 3,
@@ -160,9 +216,9 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-27T15:10:00Z",
+      "freshness_valid_until": "2026-12-27T21:10:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-27T02:30:00Z"
+      "next_scheduled_at": "2026-12-27T08:30:00Z"
     },
     "judgment_id": "314665a36726750d87c7107e424281e1"
   },
@@ -173,62 +229,6 @@
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
     "slot": "20261226T0600Z",
-    "observed_at": "2026-12-26T09:10:00Z",
-    "execution": {
-      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-3",
-      "state_name": "Completed",
-      "state_type": "COMPLETED",
-      "outcome": "success",
-      "scheduled_for": "2026-12-26T08:30:00Z",
-      "started_at": "2026-12-26T08:30:00Z",
-      "ended_at": "2026-12-26T08:35:00Z",
-      "auto_scheduled": true
-    },
-    "storage": {
-      "status": "verified",
-      "receipt_kind": "publish",
-      "receipt_sha256": "62e70b8f37bb1b5a7b4e9f457baac64435498f9cfc3d54df8c9b6f79157ccb12",
-      "stored_at": "2026-12-26T08:36:00Z",
-      "rows": 900,
-      "location_class": "hf_bucket",
-      "expected_outputs": 3,
-      "complete_outputs": 3,
-      "zero_row_outputs": 0
-    },
-    "data": {
-      "as_of": "2026-12-26",
-      "as_of_basis": "synthetic_fixture_only",
-      "row_count": 900,
-      "reference_times": [
-        "2026-12-26T00:00:00Z",
-        "2026-12-26T06:00:00Z",
-        "2026-12-26T12:00:00Z",
-        "2026-12-26T18:00:00Z"
-      ]
-    },
-    "schedule": {
-      "cron": "30 2,8,14,20 * * *",
-      "timezone": "UTC",
-      "approved_state": "active",
-      "deployment_paused": false,
-      "schedule_active": true,
-      "lifecycle": "activated",
-      "activated_at": "2026-12-01T00:00:00Z"
-    },
-    "validity": {
-      "freshness_valid_until": "2026-12-27T21:10:00Z",
-      "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-27T08:30:00Z"
-    },
-    "judgment_id": "313e6e920d28da696765c5df3c075813"
-  },
-  {
-    "schema": "datapan.job-judgment/v1",
-    "job": "weather_ecmwf_forecast_collection",
-    "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
-    "deployment_name": "weather_ecmwf_forecast_collection",
-    "domain": "weather",
-    "slot": "20261226T1200Z",
     "observed_at": "2026-12-26T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-4",
@@ -256,10 +256,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-26T00:00:00Z",
         "2026-12-26T06:00:00Z",
         "2026-12-26T12:00:00Z",
-        "2026-12-26T18:00:00Z"
+        "2026-12-26T18:00:00Z",
+        "2026-12-27T00:00:00Z"
       ]
     },
     "schedule": {
@@ -284,7 +284,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261226T1800Z",
+    "slot": "20261226T1200Z",
     "observed_at": "2026-12-26T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-5",
@@ -312,10 +312,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-26T00:00:00Z",
-        "2026-12-26T06:00:00Z",
         "2026-12-26T12:00:00Z",
-        "2026-12-26T18:00:00Z"
+        "2026-12-26T18:00:00Z",
+        "2026-12-27T00:00:00Z",
+        "2026-12-27T06:00:00Z"
       ]
     },
     "schedule": {
@@ -340,7 +340,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261227T0000Z",
+    "slot": "20261226T1800Z",
     "observed_at": "2026-12-27T03:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-6",
@@ -368,10 +368,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
+        "2026-12-26T18:00:00Z",
         "2026-12-27T00:00:00Z",
         "2026-12-27T06:00:00Z",
-        "2026-12-27T12:00:00Z",
-        "2026-12-27T18:00:00Z"
+        "2026-12-27T12:00:00Z"
       ]
     },
     "schedule": {
@@ -396,7 +396,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261227T0600Z",
+    "slot": "20261227T0000Z",
     "observed_at": "2026-12-27T09:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-7",
@@ -452,7 +452,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261227T1200Z",
+    "slot": "20261227T0600Z",
     "observed_at": "2026-12-27T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-8",
@@ -480,10 +480,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-27T00:00:00Z",
         "2026-12-27T06:00:00Z",
         "2026-12-27T12:00:00Z",
-        "2026-12-27T18:00:00Z"
+        "2026-12-27T18:00:00Z",
+        "2026-12-28T00:00:00Z"
       ]
     },
     "schedule": {
@@ -508,7 +508,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261227T1800Z",
+    "slot": "20261227T1200Z",
     "observed_at": "2026-12-27T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-9",
@@ -536,10 +536,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-27T00:00:00Z",
-        "2026-12-27T06:00:00Z",
         "2026-12-27T12:00:00Z",
-        "2026-12-27T18:00:00Z"
+        "2026-12-27T18:00:00Z",
+        "2026-12-28T00:00:00Z",
+        "2026-12-28T06:00:00Z"
       ]
     },
     "schedule": {
@@ -564,10 +564,10 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261228T0000Z",
+    "slot": "20261227T1800Z",
     "observed_at": "2026-12-28T03:10:00Z",
     "execution": {
-      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-10",
+      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-11",
       "state_name": "Completed",
       "state_type": "COMPLETED",
       "outcome": "success",
@@ -579,8 +579,64 @@
     "storage": {
       "status": "verified",
       "receipt_kind": "publish",
-      "receipt_sha256": "f8958e09a3219ed0a73cfb10b8c105886895f8bd7ca58aef3695eafb7cfb0e5d",
+      "receipt_sha256": "4b931d3a452adc57c3bc8054efb798d3c7c87f500163b777de3a4318d93229fd",
       "stored_at": "2026-12-28T02:36:00Z",
+      "rows": 900,
+      "location_class": "hf_bucket",
+      "expected_outputs": 3,
+      "complete_outputs": 3,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 900,
+      "reference_times": [
+        "2026-12-27T18:00:00Z",
+        "2026-12-28T00:00:00Z",
+        "2026-12-28T06:00:00Z",
+        "2026-12-28T12:00:00Z"
+      ]
+    },
+    "schedule": {
+      "cron": "30 2,8,14,20 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T15:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T02:30:00Z"
+    },
+    "judgment_id": "c0386ed0f73d88605aab8e9f04821190"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "weather_ecmwf_forecast_collection",
+    "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
+    "deployment_name": "weather_ecmwf_forecast_collection",
+    "domain": "weather",
+    "slot": "20261228T0000Z",
+    "observed_at": "2026-12-28T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-10",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T08:30:00Z",
+      "started_at": "2026-12-28T08:30:00Z",
+      "ended_at": "2026-12-28T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "f8958e09a3219ed0a73cfb10b8c105886895f8bd7ca58aef3695eafb7cfb0e5d",
+      "stored_at": "2026-12-28T08:36:00Z",
       "rows": 0,
       "location_class": "hf_bucket",
       "expected_outputs": 3,
@@ -607,9 +663,9 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-29T15:10:00Z",
+      "freshness_valid_until": "2026-12-29T21:10:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-29T02:30:00Z"
+      "next_scheduled_at": "2026-12-29T08:30:00Z"
     },
     "judgment_id": "1961ff6f7114f826049ea721ff03f746"
   },
@@ -620,62 +676,6 @@
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
     "slot": "20261228T0600Z",
-    "observed_at": "2026-12-28T09:10:00Z",
-    "execution": {
-      "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-11",
-      "state_name": "Completed",
-      "state_type": "COMPLETED",
-      "outcome": "success",
-      "scheduled_for": "2026-12-28T08:30:00Z",
-      "started_at": "2026-12-28T08:30:00Z",
-      "ended_at": "2026-12-28T08:35:00Z",
-      "auto_scheduled": true
-    },
-    "storage": {
-      "status": "verified",
-      "receipt_kind": "publish",
-      "receipt_sha256": "4b931d3a452adc57c3bc8054efb798d3c7c87f500163b777de3a4318d93229fd",
-      "stored_at": "2026-12-28T08:36:00Z",
-      "rows": 900,
-      "location_class": "hf_bucket",
-      "expected_outputs": 3,
-      "complete_outputs": 3,
-      "zero_row_outputs": 0
-    },
-    "data": {
-      "as_of": "2026-12-28",
-      "as_of_basis": "synthetic_fixture_only",
-      "row_count": 900,
-      "reference_times": [
-        "2026-12-28T00:00:00Z",
-        "2026-12-28T06:00:00Z",
-        "2026-12-28T12:00:00Z",
-        "2026-12-28T18:00:00Z"
-      ]
-    },
-    "schedule": {
-      "cron": "30 2,8,14,20 * * *",
-      "timezone": "UTC",
-      "approved_state": "active",
-      "deployment_paused": false,
-      "schedule_active": true,
-      "lifecycle": "activated",
-      "activated_at": "2026-12-01T00:00:00Z"
-    },
-    "validity": {
-      "freshness_valid_until": "2026-12-29T21:10:00Z",
-      "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-29T08:30:00Z"
-    },
-    "judgment_id": "c0386ed0f73d88605aab8e9f04821190"
-  },
-  {
-    "schema": "datapan.job-judgment/v1",
-    "job": "weather_ecmwf_forecast_collection",
-    "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
-    "deployment_name": "weather_ecmwf_forecast_collection",
-    "domain": "weather",
-    "slot": "20261228T1200Z",
     "observed_at": "2026-12-28T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-12",
@@ -703,10 +703,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-28T00:00:00Z",
         "2026-12-28T06:00:00Z",
         "2026-12-28T12:00:00Z",
-        "2026-12-28T18:00:00Z"
+        "2026-12-28T18:00:00Z",
+        "2026-12-29T00:00:00Z"
       ]
     },
     "schedule": {
@@ -731,7 +731,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261228T1800Z",
+    "slot": "20261228T1200Z",
     "observed_at": "2026-12-28T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-13",
@@ -759,10 +759,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-28T00:00:00Z",
-        "2026-12-28T06:00:00Z",
         "2026-12-28T12:00:00Z",
-        "2026-12-28T18:00:00Z"
+        "2026-12-28T18:00:00Z",
+        "2026-12-29T00:00:00Z",
+        "2026-12-29T06:00:00Z"
       ]
     },
     "schedule": {
@@ -787,7 +787,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261229T0000Z",
+    "slot": "20261228T1800Z",
     "observed_at": "2026-12-29T03:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-14",
@@ -815,10 +815,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
+        "2026-12-28T18:00:00Z",
         "2026-12-29T00:00:00Z",
         "2026-12-29T06:00:00Z",
-        "2026-12-29T12:00:00Z",
-        "2026-12-29T18:00:00Z"
+        "2026-12-29T12:00:00Z"
       ]
     },
     "schedule": {
@@ -843,7 +843,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261229T0600Z",
+    "slot": "20261229T0000Z",
     "observed_at": "2026-12-29T09:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-15",
@@ -899,7 +899,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261229T1200Z",
+    "slot": "20261229T0600Z",
     "observed_at": "2026-12-29T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-16",
@@ -927,10 +927,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-29T00:00:00Z",
         "2026-12-29T06:00:00Z",
         "2026-12-29T12:00:00Z",
-        "2026-12-29T18:00:00Z"
+        "2026-12-29T18:00:00Z",
+        "2026-12-30T00:00:00Z"
       ]
     },
     "schedule": {
@@ -955,7 +955,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261229T1800Z",
+    "slot": "20261229T1200Z",
     "observed_at": "2026-12-29T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-17",
@@ -983,10 +983,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-29T00:00:00Z",
-        "2026-12-29T06:00:00Z",
         "2026-12-29T12:00:00Z",
-        "2026-12-29T18:00:00Z"
+        "2026-12-29T18:00:00Z",
+        "2026-12-30T00:00:00Z",
+        "2026-12-30T06:00:00Z"
       ]
     },
     "schedule": {
@@ -1011,7 +1011,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261230T0000Z",
+    "slot": "20261229T1800Z",
     "observed_at": "2026-12-30T03:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-18",
@@ -1039,10 +1039,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
+        "2026-12-29T18:00:00Z",
         "2026-12-30T00:00:00Z",
         "2026-12-30T06:00:00Z",
-        "2026-12-30T12:00:00Z",
-        "2026-12-30T18:00:00Z"
+        "2026-12-30T12:00:00Z"
       ]
     },
     "schedule": {
@@ -1067,7 +1067,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261230T0600Z",
+    "slot": "20261230T0000Z",
     "observed_at": "2026-12-30T09:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-19",
@@ -1123,7 +1123,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261230T1200Z",
+    "slot": "20261230T0600Z",
     "observed_at": "2026-12-30T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-20",
@@ -1151,10 +1151,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-30T00:00:00Z",
         "2026-12-30T06:00:00Z",
         "2026-12-30T12:00:00Z",
-        "2026-12-30T18:00:00Z"
+        "2026-12-30T18:00:00Z",
+        "2026-12-31T00:00:00Z"
       ]
     },
     "schedule": {
@@ -1179,7 +1179,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261230T1800Z",
+    "slot": "20261230T1200Z",
     "observed_at": "2026-12-30T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-21",
@@ -1207,10 +1207,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-30T00:00:00Z",
-        "2026-12-30T06:00:00Z",
         "2026-12-30T12:00:00Z",
-        "2026-12-30T18:00:00Z"
+        "2026-12-30T18:00:00Z",
+        "2026-12-31T00:00:00Z",
+        "2026-12-31T06:00:00Z"
       ]
     },
     "schedule": {
@@ -1235,7 +1235,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261231T0000Z",
+    "slot": "20261230T1800Z",
     "observed_at": "2026-12-31T03:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-22",
@@ -1263,10 +1263,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
+        "2026-12-30T18:00:00Z",
         "2026-12-31T00:00:00Z",
         "2026-12-31T06:00:00Z",
-        "2026-12-31T12:00:00Z",
-        "2026-12-31T18:00:00Z"
+        "2026-12-31T12:00:00Z"
       ]
     },
     "schedule": {
@@ -1291,7 +1291,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261231T0600Z",
+    "slot": "20261231T0000Z",
     "observed_at": "2026-12-31T09:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-23",
@@ -1347,7 +1347,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261231T1200Z",
+    "slot": "20261231T0600Z",
     "observed_at": "2026-12-31T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-24",
@@ -1375,10 +1375,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-31T00:00:00Z",
         "2026-12-31T06:00:00Z",
         "2026-12-31T12:00:00Z",
-        "2026-12-31T18:00:00Z"
+        "2026-12-31T18:00:00Z",
+        "2027-01-01T00:00:00Z"
       ]
     },
     "schedule": {
@@ -1403,7 +1403,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20261231T1800Z",
+    "slot": "20261231T1200Z",
     "observed_at": "2026-12-31T21:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-25",
@@ -1431,10 +1431,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2026-12-31T00:00:00Z",
-        "2026-12-31T06:00:00Z",
         "2026-12-31T12:00:00Z",
-        "2026-12-31T18:00:00Z"
+        "2026-12-31T18:00:00Z",
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T06:00:00Z"
       ]
     },
     "schedule": {
@@ -1459,7 +1459,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20270101T0000Z",
+    "slot": "20261231T1800Z",
     "observed_at": "2027-01-01T03:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-26",
@@ -1487,10 +1487,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
+        "2026-12-31T18:00:00Z",
         "2027-01-01T00:00:00Z",
         "2027-01-01T06:00:00Z",
-        "2027-01-01T12:00:00Z",
-        "2027-01-01T18:00:00Z"
+        "2027-01-01T12:00:00Z"
       ]
     },
     "schedule": {
@@ -1515,7 +1515,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20270101T0600Z",
+    "slot": "20270101T0000Z",
     "observed_at": "2027-01-01T09:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-27",
@@ -1571,7 +1571,7 @@
     "flow_name": "datapan-job-weather_ecmwf_forecast_collection",
     "deployment_name": "weather_ecmwf_forecast_collection",
     "domain": "weather",
-    "slot": "20270101T1200Z",
+    "slot": "20270101T0600Z",
     "observed_at": "2027-01-01T15:10:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-weather_ecmwf_forecast_collection-28",
@@ -1599,10 +1599,10 @@
       "as_of_basis": "synthetic_fixture_only",
       "row_count": 900,
       "reference_times": [
-        "2027-01-01T00:00:00Z",
         "2027-01-01T06:00:00Z",
         "2027-01-01T12:00:00Z",
-        "2027-01-01T18:00:00Z"
+        "2027-01-01T18:00:00Z",
+        "2027-01-02T00:00:00Z"
       ]
     },
     "schedule": {

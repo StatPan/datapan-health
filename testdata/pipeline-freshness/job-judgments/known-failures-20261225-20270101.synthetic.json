@@ -301,7 +301,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-support_program_collection-1",
       "classification": "runner_error",
-      "reason": "domestic:intake_exit_1_transport"
+      "reason": "domestic_intake_exit_1_transport"
     }
   },
   {
@@ -356,7 +356,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-yfinance_stock_price_collection-1",
       "classification": "runner_error",
-      "reason": "domestic:validation_exit_1"
+      "reason": "domestic_validation_exit_1"
     }
   },
   {
@@ -411,7 +411,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-research_paper_collection-1",
       "classification": "provider_contract_error",
-      "reason": "hf_space:http_409"
+      "reason": "hf_space_http_409"
     }
   },
   {
@@ -466,7 +466,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-fred_macro_collection-1",
       "classification": "runner_error",
-      "reason": "runner:incomplete_slot_reconcile"
+      "reason": "runner_incomplete_slot_reconcile"
     }
   },
   {
@@ -521,7 +521,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-1",
       "classification": "runner_error",
-      "reason": "runner:incomplete_slot_reconcile"
+      "reason": "runner_incomplete_slot_reconcile"
     }
   },
   {
@@ -676,7 +676,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-research_paper_collection-2",
       "classification": "provider_contract_error",
-      "reason": "hf_space:http_409"
+      "reason": "hf_space_http_409"
     }
   },
   {
@@ -731,7 +731,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-fred_macro_collection-2",
       "classification": "runner_error",
-      "reason": "runner:incomplete_slot_reconcile"
+      "reason": "runner_incomplete_slot_reconcile"
     }
   },
   {
@@ -786,7 +786,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-2",
       "classification": "runner_error",
-      "reason": "runner:incomplete_slot_reconcile"
+      "reason": "runner_incomplete_slot_reconcile"
     }
   },
   {
@@ -1191,7 +1191,7 @@
     "failure": {
       "original_execution_id": "synthetic-run-research_paper_collection-4",
       "classification": "provider_rate_limited",
-      "reason": "arxiv:provider_http_429"
+      "reason": "arxiv_provider_http_429"
     }
   },
   {

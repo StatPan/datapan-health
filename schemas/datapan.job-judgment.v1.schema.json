@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.datapan.dev/datapan.job-judgment.v1.schema.json",
   "title": "Datapan per-job append-only execution/storage/data judgment record v1",
-  "description": "Health-owned strict contract for one job slot judgment. Health maps the pinned 27 scheduled jobs to domains and ignores schedule-less observe jobs. No credentials, query URLs, raw rows, or storage URIs are permitted. Optional failure/recovery linkage records original execution ID, recovery execution ID, original interval, and a fixed cause classification with a short secret-free reason. A healthy later execution without an explicit recovery link is never treated as recovery.",
+  "description": "Health-owned strict contract for one job slot judgment. Health maps the pinned 27 scheduled jobs to domains and ignores schedule-less observe jobs. No credentials, query URLs, raw rows, or storage URIs are permitted. Optional failure/recovery linkage records original execution ID, recovery execution ID, original interval, optional stored-original-slot evidence, and a fixed cause classification with a short secret-free reason. `recovery` with `original_failure_execution_id` links a later successful execution to a recorded original failure; `recovery` without it claims a later fill of an expected interval that had no execution. A healthy later execution without a valid explicit claim is never treated as recovery or fill.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -366,7 +366,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 160,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._:,/-]{0,159}$"
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 _,-]{0,159}$"
         }
       }
     },
@@ -375,7 +375,6 @@
       "additionalProperties": false,
       "required": [
         "recovery_execution_id",
-        "original_failure_execution_id",
         "original_slot"
       ],
       "properties": {
@@ -384,11 +383,21 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
         },
         "original_failure_execution_id": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
         },
         "original_slot": {
           "type": "string",
+          "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+        },
+        "stored_original_slot": {
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[0-9]{8}T[0-9]{4}Z$"
         }
       }

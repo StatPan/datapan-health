@@ -529,6 +529,7 @@ func EvaluateDualAxisReleaseGate(services *ServiceStatusDocument, requestedServi
 	for _, d := range status.Domains {
 		byDomain[d.Domain] = d
 	}
+	receiptBlocked := status.ReceiptState != PipelineReceiptStateFresh
 	blockedDomains := []string{}
 	dataReasons := make(map[string]string)
 	for _, name := range requestedDomains {
@@ -536,6 +537,19 @@ func EvaluateDualAxisReleaseGate(services *ServiceStatusDocument, requestedServi
 		if !ok {
 			blockedDomains = append(blockedDomains, name)
 			dataReasons[name] = "domain_missing"
+			continue
+		}
+		if receiptBlocked {
+			blockedDomains = append(blockedDomains, name)
+			if d.State != PipelineStateHealthy && d.State != PipelineStatePaused {
+				dataReasons[name] = d.State + ":" + d.Reason
+			} else {
+				receiptState := status.ReceiptState
+				if receiptState == "" {
+					receiptState = PipelineReceiptStateInvalid
+				}
+				dataReasons[name] = "unknown:receipt_" + receiptState
+			}
 			continue
 		}
 		if d.State != PipelineStateHealthy && d.State != PipelineStatePaused {

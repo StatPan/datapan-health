@@ -86,6 +86,7 @@
         "incomplete",
         "missing_record",
         "recovered",
+        "missing_execution_filled",
         "unknown"
       ],
       "properties": {
@@ -128,6 +129,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1000
+        },
+        "missing_execution_filled": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
         }
       }
     },
@@ -151,7 +157,10 @@
           "storage_rows",
           "expected_outputs",
           "complete_outputs",
-          "data_as_of"
+          "data_as_of",
+          "recovery_link",
+          "original_slot_storage",
+          "service_reflection"
         ],
         "properties": {
           "observed_at": {
@@ -190,7 +199,8 @@
               "slot_data_date_stalled",
               "slot_missing_record",
               "pending_activation",
-              "slot_unknown"
+              "slot_unknown",
+              "slot_missing_execution_filled"
             ]
           },
           "verdict": {
@@ -223,7 +233,11 @@
               "judgment_history_unavailable",
               "judgment_history_invalid",
               "schedule_history_unknown",
-              "recovery_link_missing"
+              "recovery_link_missing",
+              "recovery_link_mismatch",
+              "recovery_storage_unverified",
+              "recovery_scope_unknown",
+              "missing_execution_filled"
             ]
           },
           "original_verdict": {
@@ -256,7 +270,11 @@
               "judgment_history_unavailable",
               "judgment_history_invalid",
               "schedule_history_unknown",
-              "recovery_link_missing"
+              "recovery_link_missing",
+              "recovery_link_mismatch",
+              "recovery_storage_unverified",
+              "recovery_scope_unknown",
+              "missing_execution_filled"
             ]
           },
           "recovered": {
@@ -301,6 +319,28 @@
               "null"
             ],
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "recovery_link": {
+            "enum": [
+              "none",
+              "confirmed",
+              "mismatch",
+              "scope_unknown",
+              "missing"
+            ]
+          },
+          "original_slot_storage": {
+            "enum": [
+              "not_applicable",
+              "confirmed",
+              "unverified"
+            ]
+          },
+          "service_reflection": {
+            "enum": [
+              "not_applicable",
+              "unknown"
+            ]
           }
         }
       }

@@ -65,6 +65,10 @@ const (
 	pipelineVerdictRecovered                           = "recovered"
 	pipelineVerdictScheduleHistoryUnknown              = "schedule_history_unknown"
 	pipelineVerdictRecoveryLinkMissing                 = "recovery_link_missing"
+	pipelineVerdictRecoveryLinkMismatch                = "recovery_link_mismatch"
+	pipelineVerdictRecoveryStorageUnverified           = "recovery_storage_unverified"
+	pipelineVerdictRecoveryScopeUnknown                = "recovery_scope_unknown"
+	pipelineVerdictMissingExecutionFilled              = "missing_execution_filled"
 
 	pipelineFailureProviderRateLimited   = "provider_rate_limited"
 	pipelineFailureProviderUnavailable   = "provider_unavailable"
@@ -99,7 +103,7 @@ var (
 	pipelineJobSlotPattern       = regexp.MustCompile(`^[0-9]{8}T[0-9]{4}Z$`)
 	pipelineJobSHA256Pattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	pipelineJobDatePattern       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-	pipelineFailureReasonPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:,/-]{0,159}$`)
+	pipelineFailureReasonPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _,-]{0,159}$`)
 )
 
 type pipelineJobSchedulePeriod struct {
@@ -113,7 +117,8 @@ type pipelineJobDefinition struct {
 	domain             string
 	paused             bool
 	expectedOutputs    int
-	referenceCycleStep int // hours; 0 means the scheduled time is the target reference time
+	referenceCycleStep int           // hours; 0 means the scheduled time is the target reference time
+	referenceCycleLag  time.Duration // lag from scheduled run time to the source reference cycle
 	schedules          []pipelineJobSchedulePeriod
 }
 
@@ -223,7 +228,7 @@ var pipelineScheduledJobDefinitions = map[string]pipelineJobDefinition{
 	"semiconductor_proxy_fred_collection": {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("40 8 * * *", "UTC")},
 	"yfinance_macro_collection":           {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 8 * * 1-6", "Asia/Seoul")},
 	// weather
-	"weather_ecmwf_forecast_collection": {domain: "weather", expectedOutputs: 3, referenceCycleStep: 6, schedules: pipelineSingleSchedule("30 2,8,14,20 * * *", "UTC")},
+	"weather_ecmwf_forecast_collection": {domain: "weather", expectedOutputs: 3, referenceCycleStep: 6, referenceCycleLag: 8*time.Hour + 30*time.Minute, schedules: pipelineSingleSchedule("30 2,8,14,20 * * *", "UTC")},
 	"weather_ecmwf_publication_quality": {domain: "weather", paused: true, expectedOutputs: 1, schedules: pipelineSingleSchedule("0 3,9,15,21 * * *", "UTC")},
 	// other agreed domains (history only; public 5-domain response stays fixed)
 	"realestate_apt_trade_collection": {domain: "realestate", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 6 10 * *", "UTC")},
@@ -294,6 +299,7 @@ type PipelineJobRecovery struct {
 	OriginalFailureExecutionID string
 	OriginalSlot               string
 	OriginalSlotTime           time.Time
+	StoredOriginalSlot         string
 }
 
 type PipelineJobJudgment struct {
@@ -371,6 +377,7 @@ type pipelineJobRecoveryWire struct {
 	RecoveryExecutionID        string `json:"recovery_execution_id"`
 	OriginalFailureExecutionID string `json:"original_failure_execution_id"`
 	OriginalSlot               string `json:"original_slot"`
+	StoredOriginalSlot         string `json:"stored_original_slot"`
 }
 
 type pipelineJobJudgmentWire struct {
@@ -780,7 +787,7 @@ func parsePipelineJobFailureWire(wire *pipelineJobFailureWire, execution Pipelin
 	if !pipelineFailureClassifications()[classification] {
 		return nil, pipelineJudgmentInvalid("invalid_failure_classification")
 	}
-	if !pipelineFailureReasonPattern.MatchString(reason) || strings.Contains(reason, "://") {
+	if !pipelineFailureReasonPattern.MatchString(reason) {
 		return nil, pipelineJudgmentInvalid("invalid_failure_reason")
 	}
 	return &PipelineJobFailure{OriginalExecutionID: originalID, Classification: classification, Reason: reason}, nil
@@ -799,21 +806,30 @@ func parsePipelineJobRecoveryWire(wire *pipelineJobRecoveryWire, execution Pipel
 	recoveryID := strings.TrimSpace(wire.RecoveryExecutionID)
 	originalFailureID := strings.TrimSpace(wire.OriginalFailureExecutionID)
 	originalSlot := strings.TrimSpace(wire.OriginalSlot)
+	storedOriginalSlot := strings.TrimSpace(wire.StoredOriginalSlot)
 	if !pipelineJobIdentifierPattern.MatchString(recoveryID) || execution.FlowRunID == "" || recoveryID != execution.FlowRunID {
 		return nil, pipelineJudgmentInvalid("invalid_recovery_execution_id")
 	}
-	if !pipelineJobIdentifierPattern.MatchString(originalFailureID) || originalFailureID == recoveryID {
-		return nil, pipelineJudgmentInvalid("invalid_recovery_original_failure_id")
+	if originalFailureID != "" {
+		if !pipelineJobIdentifierPattern.MatchString(originalFailureID) || originalFailureID == recoveryID {
+			return nil, pipelineJudgmentInvalid("invalid_recovery_original_failure_id")
+		}
 	}
 	originalSlotTime, err := parsePipelineJobSlot(originalSlot)
 	if err != nil {
 		return nil, pipelineJudgmentInvalid("invalid_recovery_original_slot")
+	}
+	if storedOriginalSlot != "" {
+		if _, err := parsePipelineJobSlot(storedOriginalSlot); err != nil {
+			return nil, pipelineJudgmentInvalid("invalid_recovery_stored_original_slot")
+		}
 	}
 	return &PipelineJobRecovery{
 		RecoveryExecutionID:        recoveryID,
 		OriginalFailureExecutionID: originalFailureID,
 		OriginalSlot:               originalSlot,
 		OriginalSlotTime:           originalSlotTime,
+		StoredOriginalSlot:         storedOriginalSlot,
 	}, nil
 }
 

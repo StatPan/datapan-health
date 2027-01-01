@@ -8,28 +8,30 @@ import (
 )
 
 const (
-	pipelineJobStatusLookback = 7 * 24 * time.Hour
-	pipelineJobMissingGrace   = 2 * time.Hour
+	pipelineJobStatusLookback     = 7 * 24 * time.Hour
+	pipelineJobMissingGrace       = 2 * time.Hour
+	pipelineJobLoadedCoverageBack = 48 * time.Hour
 )
 
 type pipelineJobVerdict struct {
-	Verdict            string
-	State              string
-	Severity           string
-	Reason             string
-	OriginalVerdict    string
-	Recovered          bool
-	LatestRecord       *PipelineJobJudgment
-	Slots              []pipelineSlotResult
-	ExpectedSlots      int
-	HealthySlots       int
-	FailedSlots        int
-	ZeroRowSlots       int
-	IncompleteSlots    int
-	MissingRecordSlots int
-	UnknownSlots       int
-	RecoveredSlots     int
-	DataAdvanced       *bool
+	Verdict                     string
+	State                       string
+	Severity                    string
+	Reason                      string
+	OriginalVerdict             string
+	Recovered                   bool
+	LatestRecord                *PipelineJobJudgment
+	Slots                       []pipelineSlotResult
+	ExpectedSlots               int
+	HealthySlots                int
+	FailedSlots                 int
+	ZeroRowSlots                int
+	IncompleteSlots             int
+	MissingRecordSlots          int
+	UnknownSlots                int
+	RecoveredSlots              int
+	MissingExecutionFilledSlots int
+	DataAdvanced                *bool
 }
 
 type pipelineSlotResult struct {
@@ -77,7 +79,7 @@ func pipelineTargetReferenceTime(definition pipelineJobDefinition, scheduled tim
 		return value
 	}
 	step := time.Duration(definition.referenceCycleStep) * time.Hour
-	return value.Truncate(step)
+	return value.Add(-definition.referenceCycleLag).Truncate(step)
 }
 
 func (r *PipelineJobJudgment) scheduledTime() time.Time {
@@ -90,9 +92,13 @@ func (r *PipelineJobJudgment) scheduledTime() time.Time {
 // evaluationSlotTime is the expected interval a judgment belongs to. A
 // recovery judgment may have been executed later, but its explicit
 // recovery.original_slot attaches it to the original interval.
-func (r *PipelineJobJudgment) evaluationSlotTime() time.Time {
+func (r *PipelineJobJudgment) evaluationSlotTime(definition pipelineJobDefinition) time.Time {
 	if r != nil && r.Recovery != nil {
-		return r.Recovery.OriginalSlotTime.UTC()
+		slot := r.Recovery.OriginalSlotTime.UTC()
+		if definition.referenceCycleStep > 0 {
+			return slot.Add(definition.referenceCycleLag).UTC()
+		}
+		return slot
 	}
 	return r.scheduledTime()
 }
@@ -192,7 +198,12 @@ func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *tim
 		return pipelineVerdictExecutionSucceededIncompleteOutputs, PipelineStateProjectionStalled, PipelineSeverityCritical, "incomplete_expected_outputs"
 	}
 	if definition.referenceCycleStep > 0 {
-		target := pipelineTargetReferenceTime(definition, record.evaluationSlotTime())
+		target := pipelineTargetReferenceTime(definition, record.evaluationSlotTime(definition))
+		if record.Recovery != nil {
+			// A recovery record's original slot label is already the source
+			// reference cycle.
+			target = record.Recovery.OriginalSlotTime.UTC()
+		}
 		if !record.Data.ReferenceTimesKnown {
 			return pipelineVerdictCompletenessUnknown, PipelineStateUnknown, PipelineSeverityUnknown, "reference_times_missing"
 		}
@@ -213,7 +224,7 @@ func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *tim
 	if previousAsOf == nil {
 		return pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_date_baseline_missing"
 	}
-	currentDate := record.evaluationSlotTime().UTC()
+	currentDate := record.evaluationSlotTime(definition).UTC()
 	if currentDate.Before(previousSlotDate) {
 		return pipelineVerdictDataDateStalled, PipelineStateDataDateStalled, PipelineSeverityCritical, "data_date_stalled"
 	}
@@ -286,11 +297,26 @@ func earlierNonHealthyVerdict(rec *PipelineJobJudgment, slotRecords []PipelineJo
 // the original failure execution and the original slot.
 func pipelineRecoveryOriginalSlotExpected(job string, definition pipelineJobDefinition, slotTime time.Time) bool {
 	slotTime = slotTime.UTC()
-	from, to := slotTime, slotTime
 	if definition.referenceCycleStep > 0 {
-		to = slotTime.Add(time.Duration(definition.referenceCycleStep)*time.Hour - time.Minute)
+		scheduled := slotTime.Add(definition.referenceCycleLag).UTC()
+		period, ok := definition.scheduleAt(scheduled)
+		if !ok {
+			return false
+		}
+		spec, err := parsePipelineCron(period.cron)
+		if err != nil {
+			return false
+		}
+		location, err := time.LoadLocation(period.timezone)
+		if err != nil {
+			return false
+		}
+		if !spec.matches(scheduled.In(location)) {
+			return false
+		}
+		return pipelineExpectedSlotKey(definition, scheduled) == pipelineJobSlotTimeKey(slotTime)
 	}
-	slots, _, err := pipelineExpectedSlots(job, from, to)
+	slots, _, err := pipelineExpectedSlots(job, slotTime, slotTime)
 	if err != nil {
 		return false
 	}
@@ -303,40 +329,180 @@ func pipelineRecoveryOriginalSlotExpected(job string, definition pipelineJobDefi
 	return false
 }
 
-func validRecoveryLink(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time) bool {
+func pipelineLoadedCoverageLower(from time.Time) time.Time {
+	return from.UTC().Add(-pipelineJobLoadedCoverageBack)
+}
+
+// recoveryStorageTimestampConsistent treats storage.stored_at only as a
+// consistency signal: a valid stored result cannot be stamped before the
+// recovery execution itself ended, and a copied original-failure end time is
+// treated as unconfirmed while producer corrections are pending.
+func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
 	if rec == nil || rec.Recovery == nil {
 		return false
 	}
-	if rec.Execution.Outcome != pipelineJobOutcomeSuccess {
+	if rec.Storage.Status != pipelineStorageVerified {
 		return false
 	}
-	if rec.Recovery.RecoveryExecutionID == "" || rec.Recovery.RecoveryExecutionID != rec.Execution.FlowRunID {
+	storedAt := rec.Storage.StoredAt
+	if storedAt == nil {
+		return true
+	}
+	recEnd := rec.Execution.EndedAt
+	if recEnd == nil {
+		recEnd = rec.Execution.StartedAt
+	}
+	if recEnd != nil && storedAt.Before(*recEnd) {
 		return false
 	}
-	if rec.Recovery.OriginalFailureExecutionID == "" || rec.Recovery.OriginalFailureExecutionID == rec.Recovery.RecoveryExecutionID {
-		return false
+	if originalFailure != nil && originalFailure.Execution.EndedAt != nil && storedAt.Equal(*originalFailure.Execution.EndedAt) {
+		if recEnd == nil || !storedAt.Equal(*recEnd) {
+			return false
+		}
 	}
-	if rec.Recovery.OriginalSlot != slotKey || !pipelineRecoveryOriginalSlotExpected(rec.Job, definition, rec.Recovery.OriginalSlotTime) {
-		return false
+	return true
+}
+
+type pipelineRecoveryAssessment struct {
+	Claim           bool
+	Fill            bool
+	LinkState       string
+	StorageState    string
+	Outcome         string
+	OriginalFailure *PipelineJobJudgment
+}
+
+// assessRecoveryRecord evaluates the three separate pieces of evidence:
+// requested link (explicit recovery object matching an actual prior failure
+// record, or an explicit missing-execution fill claim), original-slot storage
+// confirmation, and service reflection (not inferable here, always unknown).
+func assessRecoveryRecord(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string) pipelineRecoveryAssessment {
+	assessment := pipelineRecoveryAssessment{LinkState: "none", StorageState: "not_applicable"}
+	if rec == nil || rec.Recovery == nil {
+		return assessment
+	}
+	assessment.Claim = true
+	if rec.Execution.Outcome != pipelineJobOutcomeSuccess ||
+		rec.Recovery.RecoveryExecutionID == "" || rec.Recovery.RecoveryExecutionID != rec.Execution.FlowRunID ||
+		rec.Recovery.OriginalSlot != slotKey || !pipelineRecoveryOriginalSlotExpected(rec.Job, definition, rec.Recovery.OriginalSlotTime) {
+		assessment.LinkState = "mismatch"
+		assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+		return assessment
+	}
+	claimedFailureID := rec.Recovery.OriginalFailureExecutionID
+	if claimedFailureID == "" {
+		// No failure link: this is only valid as a fill of an expected slot
+		// that had no execution at all inside loaded coverage.
+		for i := range slotRecords {
+			other := &slotRecords[i]
+			if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
+				continue
+			}
+			assessment.LinkState = "mismatch"
+			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+			return assessment
+		}
+		if rec.Recovery.OriginalSlotTime.Before(coverageLower) {
+			assessment.LinkState = "scope_unknown"
+			assessment.Outcome = pipelineVerdictRecoveryScopeUnknown
+			return assessment
+		}
+		assessment.Fill = true
+		assessment.LinkState = "confirmed"
+	} else {
+		if claimedFailureID == rec.Recovery.RecoveryExecutionID {
+			assessment.LinkState = "mismatch"
+			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+			return assessment
+		}
+		matchedFound := false
+		matchedValid := false
+		for i := range slotRecords {
+			other := &slotRecords[i]
+			if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
+				continue
+			}
+			if other.Execution.FlowRunID != claimedFailureID {
+				continue
+			}
+			matchedFound = true
+			if !recordPrecedes(other, rec) {
+				continue
+			}
+			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
+			if verdict == pipelineVerdictHealthy {
+				continue
+			}
+			matchedValid = true
+			copyRec := *other
+			assessment.OriginalFailure = &copyRec
+			break
+		}
+		if !matchedFound {
+			if rec.Recovery.OriginalSlotTime.Before(coverageLower) {
+				assessment.LinkState = "scope_unknown"
+				assessment.Outcome = pipelineVerdictRecoveryScopeUnknown
+				return assessment
+			}
+			assessment.LinkState = "mismatch"
+			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+			return assessment
+		}
+		if !matchedValid {
+			assessment.LinkState = "mismatch"
+			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
+			return assessment
+		}
+		assessment.LinkState = "confirmed"
+	}
+	if rawVerdict != pipelineVerdictHealthy {
+		assessment.StorageState = "unverified"
+		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
+		return assessment
+	}
+	if rec.Recovery.StoredOriginalSlot != "" && rec.Recovery.StoredOriginalSlot != rec.Recovery.OriginalSlot {
+		assessment.StorageState = "unverified"
+		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
+		return assessment
+	}
+	if !recoveryStorageTimestampConsistent(rec, assessment.OriginalFailure) {
+		assessment.StorageState = "unverified"
+		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
+		return assessment
+	}
+	assessment.StorageState = "confirmed"
+	if assessment.Fill {
+		assessment.Outcome = pipelineVerdictMissingExecutionFilled
+	} else {
+		assessment.Outcome = pipelineVerdictRecovered
+	}
+	return assessment
+}
+
+func recoverySlotOriginalVerdict(hadEarlierFault bool, earlierFaultVerdict string, assessment pipelineRecoveryAssessment, slotRecords []PipelineJobJudgment, rec *PipelineJobJudgment, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time) string {
+	if hadEarlierFault {
+		return earlierFaultVerdict
+	}
+	if assessment.OriginalFailure != nil {
+		verdict, _, _, _ := pipelineVerdictFromExecution(assessment.OriginalFailure, prevAsOf, prevDate, definition, now)
+		if verdict != pipelineVerdictHealthy {
+			return verdict
+		}
 	}
 	for i := range slotRecords {
 		other := &slotRecords[i]
-		if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
+		if rec != nil && other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
 			continue
 		}
-		if other.Execution.FlowRunID != rec.Recovery.OriginalFailureExecutionID {
+		if rec != nil && !recordPrecedes(other, rec) {
 			continue
-		}
-		if !recordPrecedes(other, rec) {
-			return false
 		}
 		verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
 		if verdict == pipelineVerdictHealthy {
-			return false
+			return pipelineVerdictHealthy
 		}
-		return true
 	}
-	return true
+	return pipelineVerdictRecordMissing
 }
 
 func recordsByScheduledSlot(records []PipelineJobJudgment) map[string][]PipelineJobJudgment {
@@ -371,6 +537,7 @@ func earliestRecordForSlot(records []PipelineJobJudgment) *PipelineJobJudgment {
 
 func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords []PipelineJobJudgment, from, to, now time.Time) pipelineJobEvaluation {
 	ev := pipelineJobEvaluation{Job: job, Domain: definition.domain, Paused: definition.paused}
+	coverageLower := pipelineLoadedCoverageLower(from)
 	var jobRecords []PipelineJobJudgment
 	for _, rec := range allRecords {
 		if rec.Job == job {
@@ -429,7 +596,7 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	var baseline *PipelineJobJudgment
 	for i := range ev.Records {
 		rec := &ev.Records[i]
-		if rec.evaluationSlotTime().Before(from) && recordHasCompleteVerifiedStorage(rec, definition) && rec.Data.AsOf != nil {
+		if rec.evaluationSlotTime(definition).Before(from) && recordHasCompleteVerifiedStorage(rec, definition) && rec.Data.AsOf != nil {
 			if baseline == nil || rec.ObservedAt.After(baseline.ObservedAt) {
 				copyRec := *rec
 				baseline = &copyRec
@@ -439,7 +606,7 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	if baseline != nil {
 		asOf := baseline.Data.AsOf.UTC()
 		lastGoodAsOf = &asOf
-		lastGoodSlotDate = baseline.evaluationSlotTime().UTC()
+		lastGoodSlotDate = baseline.evaluationSlotTime(definition).UTC()
 	}
 	slots := make([]pipelineSlotResult, 0, len(expectedSlots))
 	seenSlotKeys := map[string]bool{}
@@ -485,6 +652,15 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 		curVerdict, curState, curSeverity, curReason := pipelineVerdictFromExecution(latestSlot, prevAsOf, lastGoodSlotDate, definition, now)
 		origVerdict, _, _, _ := pipelineVerdictFromExecution(first, prevAsOf, lastGoodSlotDate, definition, now)
 		earlierFaultVerdict, hadEarlierFault := earlierNonHealthyVerdict(latestSlot, slotRecords, prevAsOf, lastGoodSlotDate, definition, now)
+		deadline := slotTime.Add(pipelineJobMissingGrace)
+		hadRecordByDeadline := false
+		for _, slotRec := range slotRecords {
+			if !slotRec.ObservedAt.After(deadline) && !slotRec.ObservedAt.After(now) {
+				hadRecordByDeadline = true
+				break
+			}
+		}
+		lateMissing := !hadRecordByDeadline && !deadline.After(now)
 		res := pipelineSlotResult{
 			Job: job, Domain: definition.domain, Slot: key,
 			SlotTime: slotTime.UTC(), ObservedAt: latestSlot.ObservedAt.UTC(),
@@ -508,20 +684,38 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 			complete := int64(1)
 			res.CompleteOutputs = &complete
 		}
-		if curVerdict == pipelineVerdictHealthy {
-			if latestSlot.Recovery != nil && validRecoveryLink(latestSlot, slotRecords, key, prevAsOf, lastGoodSlotDate, definition, now) {
-				res.Verdict = pipelineVerdictRecovered
+		assessment := assessRecoveryRecord(latestSlot, slotRecords, key, prevAsOf, lastGoodSlotDate, definition, now, coverageLower, curVerdict)
+		if assessment.Claim {
+			res.OriginalVerdict = recoverySlotOriginalVerdict(hadEarlierFault, earlierFaultVerdict, assessment, slotRecords, latestSlot, prevAsOf, lastGoodSlotDate, definition, now)
+			res.Recovered = assessment.Outcome == pipelineVerdictRecovered
+			switch assessment.Outcome {
+			case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled:
+				res.Verdict = assessment.Outcome
 				res.State = PipelineStateProjectionStalled
 				res.Severity = PipelineSeverityWarn
-				res.Reason = "recovered_after_failure"
-				res.Recovered = true
-				if hadEarlierFault {
-					res.OriginalVerdict = earlierFaultVerdict
+				if assessment.Outcome == pipelineVerdictRecovered {
+					res.Reason = "recovered_after_failure"
+					totalCounts["recovered"]++
 				} else {
-					res.OriginalVerdict = pipelineVerdictRecordMissing
+					res.Reason = "missing_execution_filled"
+					totalCounts["filled"]++
 				}
-				totalCounts["recovered"]++
-			} else if latestSlot.Recovery != nil || hadEarlierFault {
+				if lateMissing {
+					totalCounts["missing"]++
+				}
+			default:
+				res.Verdict = assessment.Outcome
+				res.State = PipelineStateUnknown
+				res.Severity = PipelineSeverityUnknown
+				res.Reason = assessment.Outcome
+				if lateMissing && !hadEarlierFault {
+					totalCounts["missing"]++
+				} else {
+					totalCounts["unknown"]++
+				}
+			}
+		} else if curVerdict == pipelineVerdictHealthy {
+			if hadEarlierFault || lateMissing {
 				res.Verdict = pipelineVerdictRecoveryLinkMissing
 				res.State = PipelineStateUnknown
 				res.Severity = PipelineSeverityUnknown
@@ -531,7 +725,11 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 				} else {
 					res.OriginalVerdict = pipelineVerdictRecordMissing
 				}
-				totalCounts["unknown"]++
+				if lateMissing && !hadEarlierFault {
+					totalCounts["missing"]++
+				} else {
+					totalCounts["unknown"]++
+				}
 			} else {
 				totalCounts["healthy"]++
 			}
@@ -550,13 +748,17 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 			}
 		}
 		slots = append(slots, res)
-		if res.Verdict != pipelineVerdictRecoveryLinkMissing && recordHasCompleteVerifiedStorage(latestSlot, definition) && latestSlot.Data.AsOf != nil {
+		updateBaseline := res.Verdict != pipelineVerdictRecoveryLinkMissing
+		if assessment.Claim {
+			updateBaseline = assessment.Outcome == pipelineVerdictRecovered || assessment.Outcome == pipelineVerdictMissingExecutionFilled
+		}
+		if updateBaseline && recordHasCompleteVerifiedStorage(latestSlot, definition) && latestSlot.Data.AsOf != nil {
 			asOf := latestSlot.Data.AsOf.UTC()
 			if lastGoodAsOf == nil || asOf.After(*lastGoodAsOf) {
 				copyAsOf := asOf
 				lastGoodAsOf = &copyAsOf
 			}
-			lastGoodSlotDate = latestSlot.evaluationSlotTime().UTC()
+			lastGoodSlotDate = latestSlot.evaluationSlotTime(definition).UTC()
 		}
 	}
 	// Include observed slots which fall outside the cron grid (for example a
@@ -570,13 +772,25 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 		if latestSlot == nil || earliest == nil || latestSlot.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
 			continue
 		}
-		slotTime := latestSlot.evaluationSlotTime().UTC()
+		slotTime := latestSlot.evaluationSlotTime(definition).UTC()
 		if slotTime.Before(from) || slotTime.After(to) {
+			continue
+		}
+		if _, known := definition.scheduleAt(slotTime); !known {
 			continue
 		}
 		if activationStart != nil && slotTime.Before(*activationStart) {
 			continue
 		}
+		deadline := slotTime.Add(pipelineJobMissingGrace)
+		hadRecordByDeadline := false
+		for _, slotRec := range slotRecords {
+			if !slotRec.ObservedAt.After(deadline) && !slotRec.ObservedAt.After(now) {
+				hadRecordByDeadline = true
+				break
+			}
+		}
+		lateMissing := !hadRecordByDeadline && !deadline.After(now)
 		verdict, state, severity, reason := pipelineVerdictFromExecution(latestSlot, nil, time.Time{}, definition, now)
 		origVerdict, _, _, _ := pipelineVerdictFromExecution(earliest, nil, time.Time{}, definition, now)
 		earlierFaultVerdict, hadEarlierFault := earlierNonHealthyVerdict(latestSlot, slotRecords, nil, time.Time{}, definition, now)
@@ -587,28 +801,50 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 			Current: latestSlot, Original: earliest, ExecutionOutcome: latestSlot.Execution.Outcome,
 			StorageStatus: latestSlot.Storage.Status,
 		}
-		if verdict == pipelineVerdictHealthy {
-			if latestSlot.Recovery != nil && validRecoveryLink(latestSlot, slotRecords, key, nil, time.Time{}, definition, now) {
-				res.Verdict = pipelineVerdictRecovered
+		assessment := assessRecoveryRecord(latestSlot, slotRecords, key, nil, time.Time{}, definition, now, coverageLower, verdict)
+		if assessment.Claim {
+			res.OriginalVerdict = recoverySlotOriginalVerdict(hadEarlierFault, earlierFaultVerdict, assessment, slotRecords, latestSlot, nil, time.Time{}, definition, now)
+			res.Recovered = assessment.Outcome == pipelineVerdictRecovered
+			switch assessment.Outcome {
+			case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled:
+				res.Verdict = assessment.Outcome
 				res.State = PipelineStateProjectionStalled
 				res.Severity = PipelineSeverityWarn
-				res.Reason = "recovered_after_failure"
-				res.Recovered = true
-				if hadEarlierFault {
-					res.OriginalVerdict = earlierFaultVerdict
+				if assessment.Outcome == pipelineVerdictRecovered {
+					res.Reason = "recovered_after_failure"
+					totalCounts["recovered"]++
 				} else {
-					res.OriginalVerdict = pipelineVerdictRecordMissing
+					res.Reason = "missing_execution_filled"
+					totalCounts["filled"]++
 				}
-			} else if latestSlot.Recovery != nil || hadEarlierFault {
-				res.Verdict = pipelineVerdictRecoveryLinkMissing
+				if lateMissing {
+					totalCounts["missing"]++
+				}
+			default:
+				res.Verdict = assessment.Outcome
 				res.State = PipelineStateUnknown
 				res.Severity = PipelineSeverityUnknown
-				res.Reason = "recovery_link_missing"
-				if hadEarlierFault {
-					res.OriginalVerdict = earlierFaultVerdict
+				res.Reason = assessment.Outcome
+				if lateMissing && !hadEarlierFault {
+					totalCounts["missing"]++
 				} else {
-					res.OriginalVerdict = pipelineVerdictRecordMissing
+					totalCounts["unknown"]++
 				}
+			}
+		} else if verdict == pipelineVerdictHealthy && (hadEarlierFault || lateMissing) {
+			res.Verdict = pipelineVerdictRecoveryLinkMissing
+			res.State = PipelineStateUnknown
+			res.Severity = PipelineSeverityUnknown
+			res.Reason = "recovery_link_missing"
+			if hadEarlierFault {
+				res.OriginalVerdict = earlierFaultVerdict
+			} else {
+				res.OriginalVerdict = pipelineVerdictRecordMissing
+			}
+			if lateMissing && !hadEarlierFault {
+				totalCounts["missing"]++
+			} else {
+				totalCounts["unknown"]++
 			}
 		}
 		slots = append(slots, res)
@@ -628,20 +864,21 @@ func expectedOutputsValue(definition pipelineJobDefinition) *int64 {
 
 func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *PipelineJobJudgment, slots []pipelineSlotResult, now time.Time, counts map[string]int) pipelineJobVerdict {
 	verdict := pipelineJobVerdict{
-		Verdict:            pipelineVerdictHealthy,
-		State:              PipelineStateHealthy,
-		Severity:           PipelineSeverityOK,
-		Reason:             "healthy",
-		LatestRecord:       latest,
-		Slots:              slots,
-		ExpectedSlots:      len(slots),
-		HealthySlots:       counts["healthy"],
-		FailedSlots:        counts["failed"] + counts["zero_rows"] + counts["incomplete"] + counts["data_stalled"],
-		ZeroRowSlots:       counts["zero_rows"],
-		IncompleteSlots:    counts["incomplete"],
-		MissingRecordSlots: counts["missing"],
-		UnknownSlots:       counts["unknown"] + counts["missing"],
-		RecoveredSlots:     counts["recovered"],
+		Verdict:                     pipelineVerdictHealthy,
+		State:                       PipelineStateHealthy,
+		Severity:                    PipelineSeverityOK,
+		Reason:                      "healthy",
+		LatestRecord:                latest,
+		Slots:                       slots,
+		ExpectedSlots:               len(slots),
+		HealthySlots:                counts["healthy"],
+		FailedSlots:                 counts["failed"] + counts["zero_rows"] + counts["incomplete"] + counts["data_stalled"],
+		ZeroRowSlots:                counts["zero_rows"],
+		IncompleteSlots:             counts["incomplete"],
+		MissingRecordSlots:          counts["missing"],
+		UnknownSlots:                counts["unknown"] + counts["missing"],
+		RecoveredSlots:              counts["recovered"],
+		MissingExecutionFilledSlots: counts["filled"],
 	}
 	if len(slots) == 0 {
 		verdict.Verdict = pipelineVerdictExecutionUnknown
@@ -655,7 +892,7 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 	rank := map[string]int{PipelineSeverityOK: 1, PipelineSeverityWarn: 2, PipelineSeverityUnknown: 3, PipelineSeverityCritical: 4}
 	chosen := pipelineSlotResult{Verdict: pipelineVerdictHealthy, State: PipelineStateHealthy, Severity: PipelineSeverityOK, Reason: "healthy"}
 	for _, slot := range slots {
-		if slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy {
+		if slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictMissingExecutionFilled || slot.Verdict == pipelineVerdictHealthy {
 			continue
 		}
 		if rank[slot.Severity] > rank[chosen.Severity] ||
@@ -700,6 +937,14 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		verdict.DataAdvanced = dataAdvancedForSlots(slots)
 		return verdict
 	}
+	if counts["filled"] > 0 {
+		verdict.Verdict = pipelineVerdictMissingExecutionFilled
+		verdict.State = PipelineStateProjectionStalled
+		verdict.Severity = PipelineSeverityWarn
+		verdict.Reason = "missing_execution_filled"
+		verdict.DataAdvanced = dataAdvancedForSlots(slots)
+		return verdict
+	}
 	verdict.DataAdvanced = dataAdvancedForSlots(slots)
 	return verdict
 }
@@ -711,7 +956,7 @@ func dataAdvancedForSlots(slots []pipelineSlotResult) *bool {
 		switch slot.Verdict {
 		case pipelineVerdictHealthy:
 			hasHealthy = true
-		case pipelineVerdictRecovered, pipelineVerdictDataDateStalled:
+		case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled, pipelineVerdictDataDateStalled:
 			hasFault = true
 			hasHealthy = true
 		}
@@ -820,11 +1065,16 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 	} else {
 		doc.ReceiptState = "unavailable"
 	}
-	if latestObserved.Before(now.Add(-7*24*time.Hour)) && observedAny {
+	receiptStale := latestObserved.Before(now.Add(-7*24*time.Hour)) && observedAny
+	if receiptStale {
 		doc.ReceiptState = "stale"
 	}
 
 	for _, domain := range trackedPipelineDomains {
+		if receiptStale {
+			doc.Domains = append(doc.Domains, unknownPipelineDomainStatus(domain, "judgment_history_stale"))
+			continue
+		}
 		status := buildPipelineDomainStatus(domain, evals, now)
 		doc.Domains = append(doc.Domains, status)
 	}

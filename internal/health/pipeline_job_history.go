@@ -13,31 +13,35 @@ type PipelineJobPopulation struct {
 }
 
 type PipelineJobSlotSummary struct {
-	Expected      int `json:"expected"`
-	Healthy       int `json:"healthy"`
-	Failed        int `json:"failed"`
-	ZeroRows      int `json:"zero_rows"`
-	Incomplete    int `json:"incomplete"`
-	MissingRecord int `json:"missing_record"`
-	Recovered     int `json:"recovered"`
-	Unknown       int `json:"unknown"`
+	Expected               int `json:"expected"`
+	Healthy                int `json:"healthy"`
+	Failed                 int `json:"failed"`
+	ZeroRows               int `json:"zero_rows"`
+	Incomplete             int `json:"incomplete"`
+	MissingRecord          int `json:"missing_record"`
+	Recovered              int `json:"recovered"`
+	MissingExecutionFilled int `json:"missing_execution_filled"`
+	Unknown                int `json:"unknown"`
 }
 
 type PipelineJobHistoryEvent struct {
-	ObservedAt       string  `json:"observed_at"`
-	Slot             string  `json:"slot"`
-	Job              string  `json:"job"`
-	Domain           string  `json:"domain"`
-	EventType        string  `json:"event_type"`
-	Verdict          string  `json:"verdict"`
-	OriginalVerdict  string  `json:"original_verdict"`
-	Recovered        bool    `json:"recovered"`
-	ExecutionOutcome *string `json:"execution_outcome"`
-	StorageStatus    *string `json:"storage_status"`
-	StorageRows      *int64  `json:"storage_rows"`
-	ExpectedOutputs  *int64  `json:"expected_outputs"`
-	CompleteOutputs  *int64  `json:"complete_outputs"`
-	DataAsOf         *string `json:"data_as_of"`
+	ObservedAt          string  `json:"observed_at"`
+	Slot                string  `json:"slot"`
+	Job                 string  `json:"job"`
+	Domain              string  `json:"domain"`
+	EventType           string  `json:"event_type"`
+	Verdict             string  `json:"verdict"`
+	OriginalVerdict     string  `json:"original_verdict"`
+	Recovered           bool    `json:"recovered"`
+	ExecutionOutcome    *string `json:"execution_outcome"`
+	StorageStatus       *string `json:"storage_status"`
+	StorageRows         *int64  `json:"storage_rows"`
+	ExpectedOutputs     *int64  `json:"expected_outputs"`
+	CompleteOutputs     *int64  `json:"complete_outputs"`
+	DataAsOf            *string `json:"data_as_of"`
+	RecoveryLink        string  `json:"recovery_link"`
+	OriginalSlotStorage string  `json:"original_slot_storage"`
+	ServiceReflection   string  `json:"service_reflection"`
 }
 
 type PipelineJobHistoryDocument struct {
@@ -69,6 +73,8 @@ func pipelineHistoryEventType(verdict string) string {
 		return "slot_healthy"
 	case pipelineVerdictRecovered:
 		return "slot_recovered"
+	case pipelineVerdictMissingExecutionFilled:
+		return "slot_missing_execution_filled"
 	case pipelineVerdictExecutionFailed, pipelineVerdictExecutionCancelled:
 		return "slot_execution_failed"
 	case pipelineVerdictExecutionSucceededStorageMissing, pipelineVerdictStorageMismatch:
@@ -102,14 +108,17 @@ func isHistoricalFaultVerdict(verdict string) bool {
 
 func slotEventFromRecord(eventTime time.Time, slot, job, domain string, record *PipelineJobJudgment, verdict, originalVerdict, eventType string, recovered bool) PipelineJobHistoryEvent {
 	ev := PipelineJobHistoryEvent{
-		ObservedAt:      eventTime.UTC().Format(time.RFC3339),
-		Slot:            slot,
-		Job:             job,
-		Domain:          domain,
-		EventType:       eventType,
-		Verdict:         verdict,
-		OriginalVerdict: originalVerdict,
-		Recovered:       recovered,
+		ObservedAt:          eventTime.UTC().Format(time.RFC3339),
+		Slot:                slot,
+		Job:                 job,
+		Domain:              domain,
+		EventType:           eventType,
+		Verdict:             verdict,
+		OriginalVerdict:     originalVerdict,
+		Recovered:           recovered,
+		RecoveryLink:        "none",
+		OriginalSlotStorage: "not_applicable",
+		ServiceReflection:   "not_applicable",
 	}
 	if record != nil {
 		outcome := record.Execution.Outcome
@@ -145,6 +154,19 @@ func slotEventFromRecord(eventTime time.Time, slot, job, domain string, record *
 	return ev
 }
 
+func slotEventWithRecoveryDisplay(ev PipelineJobHistoryEvent, recoveryLink, storageState, serviceReflection string) PipelineJobHistoryEvent {
+	if recoveryLink != "" {
+		ev.RecoveryLink = recoveryLink
+	}
+	if storageState != "" {
+		ev.OriginalSlotStorage = storageState
+	}
+	if serviceReflection != "" {
+		ev.ServiceReflection = serviceReflection
+	}
+	return ev
+}
+
 type historySlotPlan struct {
 	slotTime time.Time
 	key      string
@@ -153,6 +175,7 @@ type historySlotPlan struct {
 
 func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []PipelineJobJudgment, now time.Time) PipelineJobHistoryDocument {
 	now = now.UTC()
+	coverageLower := pipelineLoadedCoverageLower(query.From)
 	doc := PipelineJobHistoryDocument{
 		SchemaVersion: PipelineJobHistorySchemaVersion,
 		GeneratedAt:   now.Format(time.RFC3339),
@@ -166,7 +189,7 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 	jobs := jobDefinitionsForDomain(query.Domain)
 	activeJobs := 0
 	pausedJobs := 0
-	var events []PipelineJobHistoryEvent
+	events := make([]PipelineJobHistoryEvent, 0)
 	summary := PipelineJobSlotSummary{}
 
 	for _, job := range jobs {
@@ -211,7 +234,7 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 		var baseline *PipelineJobJudgment
 		for i := range jobRecords {
 			rec := &jobRecords[i]
-			if rec.evaluationSlotTime().Before(query.From) && recordHasCompleteVerifiedStorage(rec, definition) && rec.Data.AsOf != nil {
+			if rec.evaluationSlotTime(definition).Before(query.From) && recordHasCompleteVerifiedStorage(rec, definition) && rec.Data.AsOf != nil {
 				if baseline == nil || rec.ObservedAt.After(baseline.ObservedAt) {
 					copyRec := *rec
 					baseline = &copyRec
@@ -221,7 +244,7 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 		if baseline != nil {
 			asOf := baseline.Data.AsOf.UTC()
 			lastGoodAsOf = &asOf
-			lastGoodSlotDate = baseline.evaluationSlotTime().UTC()
+			lastGoodSlotDate = baseline.evaluationSlotTime(definition).UTC()
 		}
 
 		plans := make([]historySlotPlan, 0, len(expectedSlots))
@@ -241,8 +264,18 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 			if lastRec == nil {
 				continue
 			}
-			slotTime := lastRec.evaluationSlotTime().UTC()
-			if slotTime.Before(query.From) || slotTime.After(query.To) {
+			slotTime := lastRec.evaluationSlotTime(definition).UTC()
+			if _, known := definition.scheduleAt(slotTime); !known {
+				continue
+			}
+			observedInWindow := false
+			for _, rec := range slotRecords {
+				if !rec.ObservedAt.Before(query.From) && !rec.ObservedAt.After(query.To) && !rec.ObservedAt.After(now) {
+					observedInWindow = true
+					break
+				}
+			}
+			if !observedInWindow && (slotTime.Before(query.From) || slotTime.After(query.To)) {
 				continue
 			}
 			if activationStart != nil && slotTime.Before(*activationStart) {
@@ -308,27 +341,45 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 					continue
 				}
 				verdict, _, _, _ := pipelineVerdictFromExecution(&rec, lastGoodAsOf, lastGoodSlotDate, definition, now)
-				if isHistoricalFaultVerdict(verdict) && originalFaultVerdict == "" {
-					originalFaultVerdict = verdict
-				}
+				assessment := assessRecoveryRecord(&rec, slotRecords, plan.key, lastGoodAsOf, lastGoodSlotDate, definition, now, coverageLower, verdict)
 				emittedVerdict := verdict
 				recovered := false
 				eventType := pipelineHistoryEventType(verdict)
-				if verdict == pipelineVerdictHealthy {
-					if rec.Recovery != nil && validRecoveryLink(&rec, slotRecords, plan.key, lastGoodAsOf, lastGoodSlotDate, definition, now) {
+				recoveryLink := "none"
+				storageState := "not_applicable"
+				serviceState := "not_applicable"
+				if rec.Recovery != nil {
+					recoveryLink = assessment.LinkState
+					storageState = assessment.StorageState
+					serviceState = "unknown"
+					switch assessment.Outcome {
+					case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled:
 						if originalFaultVerdict == "" {
 							originalFaultVerdict = pipelineVerdictRecordMissing
 						}
-						emittedVerdict = pipelineVerdictRecovered
-						recovered = true
-						eventType = "slot_recovered"
-					} else if rec.Recovery != nil || originalFaultVerdict != "" {
+						emittedVerdict = assessment.Outcome
+						recovered = assessment.Outcome == pipelineVerdictRecovered
+						eventType = pipelineHistoryEventType(assessment.Outcome)
+					default:
+						if isHistoricalFaultVerdict(verdict) && originalFaultVerdict == "" {
+							originalFaultVerdict = verdict
+						}
+						emittedVerdict = assessment.Outcome
+						eventType = "slot_unknown"
+					}
+				} else if verdict == pipelineVerdictHealthy {
+					if originalFaultVerdict != "" {
 						emittedVerdict = pipelineVerdictRecoveryLinkMissing
 						eventType = "slot_unknown"
+						recoveryLink = "missing"
+						storageState = "unverified"
+						serviceState = "unknown"
 					} else {
 						lastEmittedKey = eventType + "|" + emittedVerdict
 						continue
 					}
+				} else if isHistoricalFaultVerdict(verdict) && originalFaultVerdict == "" {
+					originalFaultVerdict = verdict
 				}
 				key := eventType + "|" + emittedVerdict
 				if key == lastEmittedKey {
@@ -336,9 +387,28 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 				}
 				original := originalFaultVerdict
 				if original == "" {
-					original = emittedVerdict
+					if rec.Recovery != nil {
+						for j := range slotRecords {
+							other := slotRecords[j]
+							if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
+								continue
+							}
+							if recordPrecedes(&other, &rec) {
+								otherVerdict, _, _, _ := pipelineVerdictFromExecution(&other, lastGoodAsOf, lastGoodSlotDate, definition, now)
+								if otherVerdict == pipelineVerdictHealthy {
+									original = pipelineVerdictHealthy
+									break
+								}
+							}
+						}
+					}
+					if original == "" {
+						original = emittedVerdict
+					}
 				}
-				events = append(events, slotEventFromRecord(rec.ObservedAt, plan.key, job, definition.domain, &rec, emittedVerdict, original, eventType, recovered))
+				ev := slotEventFromRecord(rec.ObservedAt, plan.key, job, definition.domain, &rec, emittedVerdict, original, eventType, recovered)
+				ev = slotEventWithRecoveryDisplay(ev, recoveryLink, storageState, serviceState)
+				events = append(events, ev)
 				lastEmittedKey = key
 			}
 
@@ -348,34 +418,48 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 				summary.Unknown++
 				continue
 			}
-			verdict, _, _, _ := pipelineVerdictFromExecution(latestSlot, lastGoodAsOf, lastGoodSlotDate, definition, now)
-			validLatestRecovery := verdict == pipelineVerdictHealthy && latestSlot.Recovery != nil &&
-				validRecoveryLink(latestSlot, slotRecords, plan.key, lastGoodAsOf, lastGoodSlotDate, definition, now)
-			if verdict == pipelineVerdictHealthy {
-				if validLatestRecovery {
+			latestRaw, _, _, _ := pipelineVerdictFromExecution(latestSlot, lastGoodAsOf, lastGoodSlotDate, definition, now)
+			latestAssessment := assessRecoveryRecord(latestSlot, slotRecords, plan.key, lastGoodAsOf, lastGoodSlotDate, definition, now, coverageLower, latestRaw)
+			updateBaseline := recordHasCompleteVerifiedStorage(latestSlot, definition) && latestSlot.Data.AsOf != nil
+			if latestAssessment.Claim {
+				switch latestAssessment.Outcome {
+				case pipelineVerdictRecovered:
 					if originalFaultVerdict == "" {
 						originalFaultVerdict = pipelineVerdictRecordMissing
 					}
-					if !countedOriginalFault {
+					if !countedOriginalFault && originalFaultVerdict != pipelineVerdictRecordMissing {
 						countSlotSummaryCurrent(&summary, originalFaultVerdict)
 					}
 					summary.Recovered++
-				} else if latestSlot.Recovery != nil || originalFaultVerdict != "" {
+				case pipelineVerdictMissingExecutionFilled:
+					if originalFaultVerdict == "" {
+						originalFaultVerdict = pipelineVerdictRecordMissing
+					}
+					if !countedOriginalFault && originalFaultVerdict != pipelineVerdictRecordMissing {
+						countSlotSummaryCurrent(&summary, originalFaultVerdict)
+					}
+					summary.MissingExecutionFilled++
+				default:
 					summary.Unknown++
+					updateBaseline = false
+				}
+			} else if latestRaw == pipelineVerdictHealthy {
+				if originalFaultVerdict != "" {
+					summary.Unknown++
+					updateBaseline = false
 				} else {
 					summary.Healthy++
 				}
 			} else {
-				countSlotSummaryCurrent(&summary, verdict)
+				countSlotSummaryCurrent(&summary, latestRaw)
 			}
-			skipBaseline := verdict == pipelineVerdictHealthy && (latestSlot.Recovery != nil && !validLatestRecovery)
-			if !skipBaseline && recordHasCompleteVerifiedStorage(latestSlot, definition) && latestSlot.Data.AsOf != nil {
+			if updateBaseline {
 				asOf := latestSlot.Data.AsOf.UTC()
 				if lastGoodAsOf == nil || asOf.After(*lastGoodAsOf) {
 					copyAsOf := asOf
 					lastGoodAsOf = &copyAsOf
 				}
-				lastGoodSlotDate = latestSlot.evaluationSlotTime().UTC()
+				lastGoodSlotDate = latestSlot.evaluationSlotTime(definition).UTC()
 			}
 		}
 	}
@@ -418,6 +502,8 @@ func countSlotSummaryCurrent(summary *PipelineJobSlotSummary, verdict string) {
 		summary.Incomplete++
 	case pipelineVerdictRecordMissing, pipelineVerdictExecutionMissing:
 		summary.MissingRecord++
+	case pipelineVerdictMissingExecutionFilled:
+		summary.MissingExecutionFilled++
 	default:
 		summary.Unknown++
 	}
