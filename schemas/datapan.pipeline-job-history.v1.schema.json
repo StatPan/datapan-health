@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.pipeline-job-history.v1.schema.json",
+  "title": "Datapan bounded private pipeline job judgment history v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "domain",
+    "from",
+    "to",
+    "schedule_state",
+    "population",
+    "slot_summary",
+    "events",
+    "truncated"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "datapan.pipeline-job-history.v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "domain": {
+      "enum": [
+        "assembly",
+        "camping",
+        "fsc",
+        "macro",
+        "weather",
+        "legal",
+        "realestate",
+        "research",
+        "support"
+      ]
+    },
+    "from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "to": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "schedule_state": {
+      "enum": [
+        "active",
+        "paused_by_policy"
+      ]
+    },
+    "population": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheduled_total",
+        "scheduled_active",
+        "scheduled_paused",
+        "observe_excluded"
+      ],
+      "properties": {
+        "scheduled_total": {
+          "const": 27
+        },
+        "scheduled_active": {
+          "const": 24
+        },
+        "scheduled_paused": {
+          "const": 3
+        },
+        "observe_excluded": {
+          "const": true
+        }
+      }
+    },
+    "slot_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected",
+        "healthy",
+        "failed",
+        "zero_rows",
+        "incomplete",
+        "missing_record",
+        "recovered",
+        "unknown"
+      ],
+      "properties": {
+        "expected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "healthy": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "zero_rows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "missing_record": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "recovered": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "observed_at",
+          "slot",
+          "job",
+          "domain",
+          "event_type",
+          "verdict",
+          "original_verdict",
+          "recovered",
+          "execution_outcome",
+          "storage_status",
+          "storage_rows",
+          "expected_outputs",
+          "complete_outputs",
+          "data_as_of"
+        ],
+        "properties": {
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "slot": {
+            "type": "string",
+            "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+          },
+          "job": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,127}$"
+          },
+          "domain": {
+            "enum": [
+              "assembly",
+              "camping",
+              "fsc",
+              "macro",
+              "weather",
+              "legal",
+              "realestate",
+              "research",
+              "support"
+            ]
+          },
+          "event_type": {
+            "enum": [
+              "slot_healthy",
+              "slot_recovered",
+              "slot_execution_failed",
+              "slot_storage_missing",
+              "slot_zero_rows",
+              "slot_incomplete_outputs",
+              "slot_data_date_stalled",
+              "slot_missing_record",
+              "pending_activation",
+              "slot_unknown"
+            ]
+          },
+          "verdict": {
+            "enum": [
+              "healthy",
+              "pending_activation",
+              "paused_expected",
+              "paused_unexpected",
+              "execution_failed",
+              "execution_cancelled",
+              "execution_missing",
+              "execution_scheduled",
+              "execution_unknown",
+              "execution_succeeded_storage_missing",
+              "execution_succeeded_zero_rows",
+              "execution_succeeded_incomplete_outputs",
+              "storage_completeness_unknown",
+              "storage_mismatch",
+              "storage_not_applicable",
+              "storage_unknown",
+              "storage_verified_execution_unknown",
+              "data_date_stalled",
+              "data_date_missing",
+              "data_date_baseline_missing",
+              "stale",
+              "invalid",
+              "record_missing",
+              "recovered",
+              "no_expected_slot_in_window",
+              "judgment_history_unavailable",
+              "judgment_history_invalid"
+            ]
+          },
+          "original_verdict": {
+            "enum": [
+              "healthy",
+              "pending_activation",
+              "paused_expected",
+              "paused_unexpected",
+              "execution_failed",
+              "execution_cancelled",
+              "execution_missing",
+              "execution_scheduled",
+              "execution_unknown",
+              "execution_succeeded_storage_missing",
+              "execution_succeeded_zero_rows",
+              "execution_succeeded_incomplete_outputs",
+              "storage_completeness_unknown",
+              "storage_mismatch",
+              "storage_not_applicable",
+              "storage_unknown",
+              "storage_verified_execution_unknown",
+              "data_date_stalled",
+              "data_date_missing",
+              "data_date_baseline_missing",
+              "stale",
+              "invalid",
+              "record_missing",
+              "recovered",
+              "no_expected_slot_in_window",
+              "judgment_history_unavailable",
+              "judgment_history_invalid"
+            ]
+          },
+          "recovered": {
+            "type": "boolean"
+          },
+          "execution_outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "storage_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "storage_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "expected_outputs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "complete_outputs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "data_as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          }
+        }
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  }
+}

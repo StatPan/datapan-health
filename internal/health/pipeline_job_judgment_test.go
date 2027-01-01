@@ -1,0 +1,904 @@
+package health
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/StatPan/datapan-health/schemas"
+)
+
+const jobJudgmentFixtureDir = "../../testdata/pipeline-freshness/job-judgments"
+const jobJudgmentFixtureStart = "2026-12-25T16:00:00Z"
+const jobJudgmentFixtureEnd = "2027-01-01T16:00:00Z"
+
+func loadJobJudgmentFixture(t *testing.T, name string) ([]PipelineJobJudgment, []json.RawMessage) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(jobJudgmentFixtureDir, name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("decode fixture array %s: %v", name, err)
+	}
+	records := make([]PipelineJobJudgment, 0, len(rows))
+	for i, row := range rows {
+		if err := schemas.ValidateJobJudgmentV1(row); err != nil {
+			t.Fatalf("fixture %s row %d schema invalid: %v", name, i, err)
+		}
+		record, err := ParsePipelineJobJudgmentJSON(row)
+		if err != nil {
+			t.Fatalf("fixture %s row %d parse invalid: %v", name, i, err)
+		}
+		records = append(records, *record)
+	}
+	return records, rows
+}
+
+func fixtureTimes(t *testing.T) (time.Time, time.Time) {
+	t.Helper()
+	from, err := time.Parse(time.RFC3339, jobJudgmentFixtureStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := time.Parse(time.RFC3339, jobJudgmentFixtureEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return from.UTC(), to.UTC()
+}
+
+func validateStatusDocument(t *testing.T, doc PipelineFreshnessStatusDocument) {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	if err := schemas.ValidatePipelineFreshnessStatusV1(raw); err != nil {
+		t.Fatalf("status schema invalid: %v\n%s", err, raw)
+	}
+}
+
+func validateHistoryDocument(t *testing.T, doc PipelineJobHistoryDocument) {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal history: %v", err)
+	}
+	if err := schemas.ValidatePipelineJobHistoryV1(raw); err != nil {
+		t.Fatalf("history schema invalid: %v\n%s", err, raw)
+	}
+}
+
+func TestPipelineJobRosterPins24Active3PausedAndExcludesObserve(t *testing.T) {
+	active, paused := pipelineScheduledPopulation()
+	if active != 24 || paused != 3 || len(pipelineScheduledJobDefinitions) != 27 {
+		t.Fatalf("population active=%d paused=%d total=%d", active, paused, len(pipelineScheduledJobDefinitions))
+	}
+	for _, job := range []string{"camping_api_facade_contract", "macro_regime_analysis", "weather_ecmwf_publication_quality"} {
+		def, ok := pipelineScheduledJobDefinitions[job]
+		if !ok || !def.paused {
+			t.Fatalf("expected pinned paused job %s", job)
+		}
+	}
+	if _, ok := pipelineScheduledJobDefinitions["observe"]; ok {
+		t.Fatal("schedule-less observe job must be excluded")
+	}
+	if _, ok := pipelineScheduledJobDefinitions["private-worker-health/observe"]; ok {
+		t.Fatal("private-worker-health/observe must be excluded")
+	}
+	if got := pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"].expectedOutputs; got != 3 {
+		t.Fatalf("weather expected outputs=%d want 3", got)
+	}
+	if got := pipelinePopulation(); got.ScheduledTotal != 27 || got.ScheduledActive != 24 || got.ScheduledPaused != 3 || !got.ObserveExcluded {
+		t.Fatalf("unexpected population %+v", got)
+	}
+	for job, def := range pipelineScheduledJobDefinitions {
+		if def.domain == "" || def.cron == "" || def.timezone == "" || def.expectedOutputs <= 0 {
+			t.Fatalf("job %s missing pinned metadata: %+v", job, def)
+		}
+		if _, err := pipelineExpectedSlots(job, time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatalf("job %s cron invalid: %v", job, err)
+		}
+	}
+}
+
+func TestParsePipelineJobJudgmentStrictValidation(t *testing.T) {
+	_, rows := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	var base map[string]any
+	if err := json.Unmarshal(rows[0], &base); err != nil {
+		t.Fatal(err)
+	}
+	clone := func() map[string]any {
+		raw, _ := json.Marshal(base)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(rows[0]); err != nil {
+		t.Fatalf("valid fixture row rejected: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"unknown job observe", func(m map[string]any) { m["job"] = "observe" }},
+		{"unknown domain", func(m map[string]any) { m["domain"] = "unknown" }},
+		{"wrong domain mapping", func(m map[string]any) { m["domain"] = "fsc" }},
+		{"extra secret field", func(m map[string]any) { m["db_dsn"] = "postgres://secret" }},
+		{"offset timestamp", func(m map[string]any) { m["observed_at"] = "2026-12-26T03:10:00+09:00" }},
+		{"bad slot", func(m map[string]any) { m["slot"] = "2026-12-26" }},
+		{"incomplete verified storage", func(m map[string]any) {
+			storage := m["storage"].(map[string]any)
+			delete(storage, "receipt_sha256")
+		}},
+		{"wrong schedule cron", func(m map[string]any) {
+			m["schedule"].(map[string]any)["cron"] = "0 0 * * *"
+		}},
+		{"wrong expected outputs", func(m map[string]any) {
+			m["storage"].(map[string]any)["expected_outputs"] = 2
+		}},
+		{"paused lifecycle for active job", func(m map[string]any) {
+			m["schedule"].(map[string]any)["lifecycle"] = "paused_expected"
+		}},
+		{"deployment paused mismatch", func(m map[string]any) {
+			m["schedule"].(map[string]any)["deployment_paused"] = true
+		}},
+		{"duplicate reference times", func(m map[string]any) {
+			m["data"].(map[string]any)["reference_times"] = []string{"2026-12-26T00:00:00Z", "2026-12-26T00:00:00Z"}
+		}},
+		{"offset reference time", func(m map[string]any) {
+			m["data"].(map[string]any)["reference_times"] = []string{"2026-12-26T09:00:00+09:00"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := clone()
+			tc.mutate(m)
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParsePipelineJobJudgmentJSON(raw); err == nil {
+				t.Fatalf("expected rejection for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestWeatherZeroRowsAreNotHiddenByHealthyNeighborsOrLatest(t *testing.T) {
+	records, _ := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	now, err := time.Parse(time.RFC3339, jobJudgmentFixtureEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := EvaluatePipelineJobFreshness(records, nil, now)
+	validateStatusDocument(t, doc)
+	var weather PipelineDomainStatus
+	for _, d := range doc.Domains {
+		if d.Domain == "weather" {
+			weather = d
+		}
+	}
+	if weather.State != PipelineStateProjectionStalled || weather.Severity != PipelineSeverityCritical || weather.Reason != "zero_row_expected_slot" {
+		t.Fatalf("weather not blocked on zero-row slots: %+v", weather)
+	}
+	if doc.GatePassed || doc.OverallState != PipelineOverallCritical {
+		t.Fatalf("gate should be blocked critical: %+v", doc)
+	}
+	from, _ := fixtureTimes(t)
+	ev := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], records, from, now, now)
+	if ev.Verdict.ExpectedSlots != 28 || ev.Verdict.ZeroRowSlots != 2 || ev.Verdict.HealthySlots != 26 || ev.Verdict.FailedSlots != 2 {
+		t.Fatalf("unexpected weather slot counts: %+v", ev.Verdict)
+	}
+	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 200}, records, now)
+	validateHistoryDocument(t, history)
+	if history.SlotSummary.ZeroRows != 2 || history.SlotSummary.MissingRecord != 0 {
+		t.Fatalf("unexpected weather history summary: %+v", history.SlotSummary)
+	}
+	zeroSlots := map[string]bool{}
+	for _, event := range history.Events {
+		if event.EventType == "slot_zero_rows" && event.Verdict == pipelineVerdictExecutionSucceededZeroRows {
+			zeroSlots[event.Slot] = true
+			if event.ExpectedOutputs == nil || *event.ExpectedOutputs != 3 || event.CompleteOutputs == nil || *event.CompleteOutputs != 0 {
+				t.Fatalf("zero-row event missing complete 3-kind evidence: %+v", event)
+			}
+		}
+	}
+	if !zeroSlots["20261226T0000Z"] || !zeroSlots["20261228T0000Z"] {
+		t.Fatalf("expected both 00Z zero-row slots, got %v", zeroSlots)
+	}
+	// Both observed 00Z slots had zero rows in the execution record,
+	// publication proof, and publication result, while a reflected file for
+	// that date existed without the target 00Z reference time.
+	for _, rec := range records {
+		if rec.Job != "weather_ecmwf_forecast_collection" || (rec.Slot != "20261226T0000Z" && rec.Slot != "20261228T0000Z") {
+			continue
+		}
+		if rec.Storage.Rows == nil || *rec.Storage.Rows != 0 || rec.Storage.CompleteOutputs == nil || *rec.Storage.CompleteOutputs != 0 || rec.Storage.ZeroRowOutputs == nil || *rec.Storage.ZeroRowOutputs != 3 {
+			t.Fatalf("zero-row slot missing zero-row evidence: %+v", rec)
+		}
+		if rec.Data.AsOf == nil || rec.Data.AsOf.Format("2006-01-02") != rec.Slot[:4]+"-"+rec.Slot[4:6]+"-"+rec.Slot[6:8] || rec.Data.RowCount == nil || *rec.Data.RowCount != 0 {
+			t.Fatalf("zero-row slot must retain the reflected date file with zero rows: %+v", rec.Data)
+		}
+		if !rec.Data.ReferenceTimesKnown {
+			t.Fatalf("zero-row slot missing reference-time evidence: %+v", rec.Data)
+		}
+		target := rec.scheduledTime().UTC().Truncate(6 * time.Hour)
+		for _, reference := range rec.Data.ReferenceTimes {
+			if reference.Equal(target) {
+				t.Fatalf("zero-row slot unexpectedly contains target reference time %s: %+v", target.Format(time.RFC3339), rec.Data.ReferenceTimes)
+			}
+		}
+		if len(rec.Data.ReferenceTimes) == 0 {
+			t.Fatalf("zero-row slot should show other cycles present in the date reflection: %+v", rec.Data)
+		}
+	}
+	if history.Population.ScheduledTotal != 27 || history.Population.ScheduledActive != 24 || history.Population.ScheduledPaused != 3 {
+		t.Fatalf("history population mismatch: %+v", history.Population)
+	}
+}
+
+func TestWeatherRecoveryShowsOriginalFailureAndRecovery(t *testing.T) {
+	records, _ := loadJobJudgmentFixture(t, "weather-recovered-20261225-20270101.synthetic.json")
+	now, _ := time.Parse(time.RFC3339, jobJudgmentFixtureEnd)
+	from, _ := fixtureTimes(t)
+	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 200}, records, now)
+	validateHistoryDocument(t, history)
+	if history.SlotSummary.ZeroRows != 2 || history.SlotSummary.Recovered != 1 {
+		t.Fatalf("recovery summary must retain original zero-row count and recovery: %+v", history.SlotSummary)
+	}
+	var sawOriginal, sawRecovered bool
+	for _, event := range history.Events {
+		if event.Slot != "20261226T0000Z" {
+			continue
+		}
+		if event.EventType == "slot_zero_rows" && event.Verdict == pipelineVerdictExecutionSucceededZeroRows && !event.Recovered {
+			sawOriginal = true
+		}
+		if event.EventType == "slot_recovered" && event.Recovered && event.Verdict == pipelineVerdictRecovered && event.OriginalVerdict == pipelineVerdictExecutionSucceededZeroRows {
+			sawRecovered = true
+		}
+	}
+	if !sawOriginal || !sawRecovered {
+		t.Fatalf("expected both original zero-row and recovery events, got %+v", history.Events)
+	}
+	ev := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], records, from, now, now)
+	if ev.Verdict.ExpectedSlots != 28 || ev.Verdict.ZeroRowSlots != 1 || ev.Verdict.RecoveredSlots != 1 {
+		t.Fatalf("unexpected recovered slot counts: %+v", ev.Verdict)
+	}
+}
+
+func TestWeatherTargetReferenceTimeIsRequiredEvenWhenDateFileHasRows(t *testing.T) {
+	now, _ := time.Parse(time.RFC3339, jobJudgmentFixtureEnd)
+	from, _ := fixtureTimes(t)
+	records, _ := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	reflectionWithOtherCycles := []string{
+		"2026-12-26T06:00:00Z", "2026-12-26T12:00:00Z", "2026-12-26T18:00:00Z",
+	}
+	dateFileRecord := parseSynthetic(t, map[string]any{
+		"judgment_id":     "synthetic-weather-date-file-without-target-ref",
+		"job":             "weather_ecmwf_forecast_collection",
+		"flow_name":       "datapan-job-weather_ecmwf_forecast_collection",
+		"deployment_name": "weather_ecmwf_forecast_collection",
+		"domain":          "weather",
+		"slot":            "20261226T0000Z",
+		"observed_at":     "2026-12-26T03:10:00Z",
+		"execution": map[string]any{
+			"flow_run_id": "synthetic-run-weather-date-file", "state_name": "Completed", "state_type": "COMPLETED",
+			"outcome": "success", "scheduled_for": "2026-12-26T02:30:00Z", "started_at": "2026-12-26T02:30:00Z",
+			"ended_at": "2026-12-26T02:35:00Z", "auto_scheduled": true,
+		},
+		"storage": map[string]any{
+			"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("c", 64),
+			"stored_at": "2026-12-26T02:36:00Z", "rows": int64(1200), "location_class": "hf_bucket",
+			"expected_outputs": int64(3), "complete_outputs": int64(3), "zero_row_outputs": int64(0),
+		},
+		"data": map[string]any{
+			"as_of": "2026-12-26", "as_of_basis": "synthetic_fixture_only", "row_count": int64(1200),
+			"reference_times": reflectionWithOtherCycles,
+		},
+		"schedule": map[string]any{
+			"cron": "30 2,8,14,20 * * *", "timezone": "UTC", "approved_state": "active",
+			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-01T00:00:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2026-12-27T15:10:00Z", "grace_seconds": int64(7200), "next_scheduled_at": "2026-12-27T02:30:00Z",
+		},
+	})
+	replaced := make([]PipelineJobJudgment, 0, len(records))
+	for _, rec := range records {
+		if rec.Job == "weather_ecmwf_forecast_collection" && rec.Slot == "20261226T0000Z" && rec.ObservedAt.Format(time.RFC3339) == "2026-12-26T03:10:00Z" {
+			replaced = append(replaced, dateFileRecord)
+			continue
+		}
+		replaced = append(replaced, rec)
+	}
+	ev := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], replaced, from, now, now)
+	if ev.Verdict.ZeroRowSlots != 2 {
+		t.Fatalf("date file with other cycles must not hide missing target reference time: %+v", ev.Verdict)
+	}
+	var targetSlot *pipelineSlotResult
+	for i := range ev.Verdict.Slots {
+		slot := &ev.Verdict.Slots[i]
+		if slot.Slot == "20261226T0000Z" && slot.OriginalVerdict == pipelineVerdictExecutionSucceededZeroRows {
+			targetSlot = slot
+		}
+	}
+	if targetSlot == nil || targetSlot.Verdict != pipelineVerdictExecutionSucceededZeroRows || targetSlot.Reason != "target_reference_time_missing" || targetSlot.Severity != PipelineSeverityCritical {
+		t.Fatalf("missing target reference time not classified as zero-row slot: %+v", targetSlot)
+	}
+	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 200}, replaced, now)
+	validateHistoryDocument(t, history)
+	if history.SlotSummary.ZeroRows != 2 {
+		t.Fatalf("history must count missing target reference time as zero-row slot: %+v", history.SlotSummary)
+	}
+
+	// Control: the same date file and row counts become healthy once the
+	// target 00Z reference time is actually present inside the data.
+	withTarget := dateFileRecord
+	withTarget.Data.ReferenceTimes = append([]time.Time{time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)}, dateFileRecord.Data.ReferenceTimes...)
+	control := make([]PipelineJobJudgment, 0, len(replaced))
+	for _, rec := range replaced {
+		if rec.JudgmentID == dateFileRecord.JudgmentID {
+			control = append(control, withTarget)
+			continue
+		}
+		control = append(control, rec)
+	}
+	// Replace only the 12/28 zero-row slot with a healthy record so the
+	// control has no other fault.
+	controlHealthy := make([]PipelineJobJudgment, 0, len(control))
+	for _, rec := range control {
+		if rec.Job == "weather_ecmwf_forecast_collection" && rec.Slot == "20261228T0000Z" && rec.ObservedAt.Format(time.RFC3339) == "2026-12-28T03:10:00Z" {
+			healthy := rec
+			healthy.Storage.Rows = int64Ptr(900)
+			healthy.Storage.CompleteOutputs = int64Ptr(3)
+			healthy.Storage.ZeroRowOutputs = int64Ptr(0)
+			healthy.Data.RowCount = int64Ptr(900)
+			healthy.Data.ReferenceTimes = append([]time.Time{time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)}, rec.Data.ReferenceTimes...)
+			controlHealthy = append(controlHealthy, healthy)
+			continue
+		}
+		controlHealthy = append(controlHealthy, rec)
+	}
+	controlEv := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], controlHealthy, from, now, now)
+	if controlEv.Verdict.ZeroRowSlots != 0 || controlEv.Verdict.Verdict != pipelineVerdictHealthy {
+		t.Fatalf("control with target reference time present should be healthy: %+v", controlEv.Verdict)
+	}
+	// Missing reference_times metadata must stay unknown, not healthy.
+	unknownRef := dateFileRecord
+	unknownRef.Data.ReferenceTimes = nil
+	unknownRef.Data.ReferenceTimesKnown = false
+	unknownEv := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], []PipelineJobJudgment{unknownRef}, from, now, now)
+	var unknownSlot *pipelineSlotResult
+	for i := range unknownEv.Verdict.Slots {
+		if unknownEv.Verdict.Slots[i].Slot == "20261226T0000Z" {
+			unknownSlot = &unknownEv.Verdict.Slots[i]
+		}
+	}
+	if unknownSlot == nil || unknownSlot.Verdict != pipelineVerdictCompletenessUnknown || unknownSlot.Reason != "reference_times_missing" || unknownSlot.Severity != PipelineSeverityUnknown {
+		t.Fatalf("missing reference_times evidence must fail closed unknown: %+v", unknownSlot)
+	}
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func TestKnownNamedFailuresAreCountedAndMissingRecordIsDistinct(t *testing.T) {
+	records, _ := loadJobJudgmentFixture(t, "known-failures-20261225-20270101.synthetic.json")
+	now, _ := time.Parse(time.RFC3339, jobJudgmentFixtureEnd)
+	from, _ := fixtureTimes(t)
+	evals := evaluateAllJobs(records, from, now, now)
+	expectedFailed := map[string]int{
+		"fred_macro_collection":               2,
+		"semiconductor_proxy_fred_collection": 2,
+		"research_paper_collection":           3,
+		"support_program_collection":          1,
+		"yfinance_stock_price_collection":     1,
+	}
+	for job, want := range expectedFailed {
+		ev := evals[job]
+		if ev.Verdict.FailedSlots != want || ev.Verdict.ZeroRowSlots != 0 {
+			t.Fatalf("job %s failed slots=%d want %d (summary=%+v)", job, ev.Verdict.FailedSlots, want, ev.Verdict)
+		}
+		if ev.Verdict.Verdict != pipelineVerdictExecutionFailed || ev.Verdict.Reason != "execution_failed" {
+			t.Fatalf("job %s verdict=%s reason=%s", job, ev.Verdict.Verdict, ev.Verdict.Reason)
+		}
+	}
+	// Missing observation for one expected slot must remain unknown and not
+	// be hidden by the latest healthy slot.
+	var filtered []PipelineJobJudgment
+	for _, rec := range records {
+		if rec.Job == "research_paper_collection" && rec.Slot == "20261228T0623Z" {
+			continue
+		}
+		filtered = append(filtered, rec)
+	}
+	evMissing := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], filtered, from, now, now)
+	if evMissing.Verdict.MissingRecordSlots != 1 {
+		t.Fatalf("expected one missing record slot, got %+v", evMissing.Verdict)
+	}
+	// Still keep the known failed slots in the other evaluations.
+	researchWithFailure := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], records, from, now, now)
+	if researchWithFailure.Verdict.FailedSlots != 3 {
+		t.Fatalf("research failure count changed: %+v", researchWithFailure.Verdict)
+	}
+	// History for macro must show execution_failed events for fred and
+	// semiconductor_proxy_fred.
+	macroHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "macro", From: from, To: now, Limit: 200}, records, now)
+	validateHistoryDocument(t, macroHistory)
+	if macroHistory.SlotSummary.Failed != 4 {
+		t.Fatalf("macro failed summary=%+v", macroHistory.SlotSummary)
+	}
+	failedJobs := map[string]int{}
+	for _, event := range macroHistory.Events {
+		if event.EventType == "slot_execution_failed" {
+			failedJobs[event.Job]++
+		}
+	}
+	if failedJobs["fred_macro_collection"] != 2 || failedJobs["semiconductor_proxy_fred_collection"] != 2 {
+		t.Fatalf("unexpected macro failed events: %v", failedJobs)
+	}
+}
+
+func makeJudgmentJSON(t *testing.T, overrides map[string]any) []byte {
+	t.Helper()
+	base := map[string]any{
+		"schema":          "datapan.job-judgment/v1",
+		"judgment_id":     "synthetic-unit-record",
+		"job":             "fred_macro_collection",
+		"flow_name":       "datapan-job-fred_macro_collection",
+		"deployment_name": "fred_macro_collection",
+		"domain":          "macro",
+		"slot":            "20261231T0830Z",
+		"observed_at":     "2026-12-31T08:40:00Z",
+		"execution": map[string]any{
+			"flow_run_id":    "synthetic-run",
+			"state_name":     "Completed",
+			"state_type":     "COMPLETED",
+			"outcome":        "success",
+			"scheduled_for":  "2026-12-31T08:30:00Z",
+			"started_at":     "2026-12-31T08:30:00Z",
+			"ended_at":       "2026-12-31T08:35:00Z",
+			"auto_scheduled": true,
+		},
+		"storage": map[string]any{
+			"status":           "verified",
+			"receipt_kind":     "publish",
+			"receipt_sha256":   strings.Repeat("a", 64),
+			"stored_at":        "2026-12-31T08:36:00Z",
+			"rows":             int64(100),
+			"location_class":   "hf_bucket",
+			"expected_outputs": int64(1),
+			"complete_outputs": int64(1),
+			"zero_row_outputs": int64(0),
+		},
+		"data": map[string]any{
+			"as_of":       "2026-12-30",
+			"as_of_basis": "synthetic_unit",
+			"row_count":   int64(100),
+		},
+		"schedule": map[string]any{
+			"cron":              "30 8 * * *",
+			"timezone":          "UTC",
+			"approved_state":    "active",
+			"deployment_paused": false,
+			"schedule_active":   true,
+			"lifecycle":         "activated",
+			"activated_at":      "2026-12-01T00:00:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2027-01-02T10:40:00Z",
+			"grace_seconds":         int64(7200),
+			"next_scheduled_at":     "2027-01-01T08:30:00Z",
+		},
+	}
+	for key, value := range overrides {
+		if key == "execution" || key == "storage" || key == "data" || key == "schedule" || key == "validity" {
+			base[key] = value
+			continue
+		}
+		base[key] = value
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func parseSynthetic(t *testing.T, overrides map[string]any) PipelineJobJudgment {
+	t.Helper()
+	record, err := ParsePipelineJobJudgmentJSON(makeJudgmentJSON(t, overrides))
+	if err != nil {
+		t.Fatalf("parse synthetic judgment: %v", err)
+	}
+	return *record
+}
+
+func syntheticFredRecords(t *testing.T, mutate func(slot time.Time, dayIndex int, base map[string]any) map[string]any) []PipelineJobJudgment {
+	t.Helper()
+	// Daily 08:30 UTC schedule; baseline 12/30 and window days 12/31..1/6.
+	// Use a short window ending 2027-01-02T10:00Z so 7 expected slots are
+	// within lookback.
+	slots := []time.Time{}
+	for day := 31; day <= 31; day++ {
+		slots = append(slots, time.Date(2026, 12, day, 8, 30, 0, 0, time.UTC))
+	}
+	for day := 1; day <= 6; day++ {
+		slots = append(slots, time.Date(2027, 1, day, 8, 30, 0, 0, time.UTC))
+	}
+	var out []PipelineJobJudgment
+	// baseline at 12/30 08:30
+	baseSlot := time.Date(2026, 12, 30, 8, 30, 0, 0, time.UTC)
+	for i, slot := range append([]time.Time{baseSlot}, slots...) {
+		overrides := map[string]any{
+			"judgment_id": "synthetic-fred-" + slot.Format("20060102"),
+			"slot":        pipelineSlotKey(slot),
+			"observed_at": slot.Add(10 * time.Minute).Format(time.RFC3339),
+			"execution": map[string]any{
+				"flow_run_id": "synthetic-run-" + slot.Format("20060102"), "state_name": "Completed", "state_type": "COMPLETED",
+				"outcome": "success", "scheduled_for": slot.Format(time.RFC3339), "started_at": slot.Format(time.RFC3339),
+				"ended_at": slot.Add(5 * time.Minute).Format(time.RFC3339), "auto_scheduled": true,
+			},
+			"storage": map[string]any{
+				"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("b", 64),
+				"stored_at": slot.Add(6 * time.Minute).Format(time.RFC3339), "rows": int64(100), "location_class": "hf_bucket",
+				"expected_outputs": int64(1), "complete_outputs": int64(1), "zero_row_outputs": int64(0),
+			},
+			"data": map[string]any{"as_of": slot.AddDate(0, 0, -1).Format("2006-01-02"), "as_of_basis": "synthetic_unit", "row_count": int64(100)},
+			"validity": map[string]any{
+				"freshness_valid_until": slot.Add(36 * time.Hour).Format(time.RFC3339),
+				"grace_seconds":         int64(7200), "next_scheduled_at": slot.Add(24 * time.Hour).Format(time.RFC3339),
+			},
+		}
+		if mutate != nil {
+			overrides = mutate(slot, i, overrides)
+		}
+		out = append(out, parseSynthetic(t, overrides))
+	}
+	return out
+}
+
+func TestExecutionSuccessWithoutStorageAndStorageWithUnknownExecution(t *testing.T) {
+	now := time.Date(2027, 1, 6, 10, 0, 0, 0, time.UTC)
+	// execution success, storage missing
+	records := syntheticFredRecords(t, func(slot time.Time, i int, base map[string]any) map[string]any {
+		if i == 7 { // last window slot 1/5? just mutate last record via i==7 (baseline+7)
+			base["storage"] = map[string]any{"status": "missing"}
+			base["data"] = map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil}
+		}
+		return base
+	})
+	from := now.Add(-pipelineJobStatusLookback)
+	ev := evaluateActiveJob("fred_macro_collection", pipelineScheduledJobDefinitions["fred_macro_collection"], records, from, now, now)
+	if ev.Verdict.Verdict != pipelineVerdictExecutionSucceededStorageMissing || ev.Verdict.Severity != PipelineSeverityCritical {
+		t.Fatalf("execution success without storage not flagged: %+v", ev.Verdict)
+	}
+
+	// storage verified but execution outcome unknown
+	records = syntheticFredRecords(t, func(slot time.Time, i int, base map[string]any) map[string]any {
+		if i == 7 {
+			exec := base["execution"].(map[string]any)
+			exec["outcome"] = "unknown"
+			exec["state_name"] = "Unknown"
+			exec["state_type"] = "UNKNOWN"
+		}
+		return base
+	})
+	ev = evaluateActiveJob("fred_macro_collection", pipelineScheduledJobDefinitions["fred_macro_collection"], records, from, now, now)
+	if ev.Verdict.Verdict != pipelineVerdictStorageVerifiedExecutionUnknown || ev.Verdict.Severity != PipelineSeverityUnknown {
+		t.Fatalf("storage verified with unknown execution not unknown: %+v", ev.Verdict)
+	}
+}
+
+func TestDataDateStalledIsDistinctFromMissingStorage(t *testing.T) {
+	now := time.Date(2027, 1, 6, 10, 0, 0, 0, time.UTC)
+	records := syntheticFredRecords(t, func(slot time.Time, i int, base map[string]any) map[string]any {
+		// Freeze data date from the baseline onward; stored rows exist and
+		// execution succeeds, so only date advancement catches the stall.
+		data := base["data"].(map[string]any)
+		data["as_of"] = "2026-12-29"
+		return base
+	})
+	from := now.Add(-pipelineJobStatusLookback)
+	ev := evaluateActiveJob("fred_macro_collection", pipelineScheduledJobDefinitions["fred_macro_collection"], records, from, now, now)
+	if ev.Verdict.Verdict != pipelineVerdictDataDateStalled || ev.Verdict.Severity != PipelineSeverityCritical {
+		t.Fatalf("stalled data date not flagged: %+v", ev.Verdict)
+	}
+}
+
+func TestPendingActivationDoesNotBecomePausedOrFault(t *testing.T) {
+	now := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+	var records []PipelineJobJudgment
+	for job, def := range pipelineScheduledJobDefinitions {
+		if def.paused {
+			continue
+		}
+		overrides := map[string]any{
+			"judgment_id":     "pending-" + job,
+			"job":             job,
+			"flow_name":       "datapan-job-" + job,
+			"deployment_name": job,
+			"domain":          def.domain,
+			"slot":            "20270102T0000Z",
+			"observed_at":     "2027-01-02T00:05:00Z",
+			"execution": map[string]any{
+				"flow_run_id": nil, "state_name": "Scheduled", "state_type": "SCHEDULED",
+				"outcome": "scheduled", "scheduled_for": nil, "started_at": nil, "ended_at": nil, "auto_scheduled": true,
+			},
+			"storage": map[string]any{"status": "unknown"},
+			"data":    map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+			"schedule": map[string]any{
+				"cron": def.cron, "timezone": def.timezone, "approved_state": "active",
+				"deployment_paused": true, "schedule_active": true, "lifecycle": "registered_paused", "activated_at": nil,
+			},
+			"validity": map[string]any{"freshness_valid_until": nil, "grace_seconds": nil, "next_scheduled_at": nil},
+		}
+		records = append(records, parseSynthetic(t, overrides))
+	}
+	doc := EvaluatePipelineJobFreshness(records, nil, now)
+	validateStatusDocument(t, doc)
+	for _, domain := range doc.Domains {
+		if domain.State != PipelineStatePaused || domain.Severity != PipelineSeverityOK {
+			t.Fatalf("pending activation domain %s treated as fault: %+v", domain.Domain, domain)
+		}
+		if domain.Reason != "pending_activation" && domain.Reason != "paused_by_policy" {
+			t.Fatalf("domain %s unexpected reason %s", domain.Domain, domain.Reason)
+		}
+	}
+	if !doc.GatePassed || doc.Summary.Paused != 5 || doc.Summary.TotalDomains != 5 {
+		t.Fatalf("pending activation should not block: %+v", doc.Summary)
+	}
+	gate := EvaluatePipelineReleaseGate(doc, nil)
+	if !gate.GatePassed {
+		t.Fatalf("gate should pass pending activation: %+v", gate)
+	}
+}
+
+func TestUnavailableAndInvalidSourcesFailClosedUnknown(t *testing.T) {
+	now := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		err     error
+		receipt string
+	}{
+		{"unreadable db", ErrPipelineJudgmentUnavailable, "unavailable"},
+		{"invalid receipt", ErrPipelineJobJudgmentInvalid, "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := EvaluatePipelineJobFreshness(nil, tc.err, now)
+			validateStatusDocument(t, doc)
+			if doc.ReceiptState != tc.receipt || doc.OverallState != PipelineOverallUnknown || doc.GatePassed || doc.Summary.Unknown != 5 {
+				t.Fatalf("unexpected fail-closed state: %+v", doc)
+			}
+			for _, domain := range doc.Domains {
+				if domain.State != PipelineStateUnknown || domain.Severity != PipelineSeverityUnknown {
+					t.Fatalf("domain %s should be unknown: %+v", domain.Domain, domain)
+				}
+			}
+		})
+	}
+}
+
+func TestPostgresRowValidationAndRelationName(t *testing.T) {
+	records, _ := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	record := records[0]
+	raw := makeJudgmentJSON(t, map[string]any{
+		"judgment_id": record.JudgmentID, "job": record.Job, "flow_name": record.FlowName,
+		"deployment_name": record.DeploymentName, "domain": record.Domain, "slot": record.Slot,
+		"observed_at": record.ObservedAt.Format(time.RFC3339),
+		"execution": map[string]any{
+			"flow_run_id": "synthetic-run", "state_name": "Completed", "state_type": "COMPLETED",
+			"outcome": record.Execution.Outcome, "scheduled_for": record.Execution.ScheduledFor.Format(time.RFC3339),
+			"started_at": record.Execution.StartedAt.Format(time.RFC3339), "ended_at": record.Execution.EndedAt.Format(time.RFC3339),
+			"auto_scheduled": true,
+		},
+		"storage": map[string]any{
+			"status": "verified", "receipt_kind": "publish", "receipt_sha256": record.Storage.ReceiptSHA256,
+			"stored_at": record.Storage.StoredAt.Format(time.RFC3339), "rows": int64(900), "location_class": "hf_bucket",
+			"expected_outputs": int64(3), "complete_outputs": int64(3), "zero_row_outputs": int64(0),
+		},
+		"data": map[string]any{"as_of": "2026-12-24", "as_of_basis": "synthetic_fixture_only", "row_count": int64(900)},
+		"schedule": map[string]any{
+			"cron": "30 2,8,14,20 * * *", "timezone": "UTC", "approved_state": "active",
+			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-01T00:00:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2026-12-26T03:10:00Z", "grace_seconds": int64(7200), "next_scheduled_at": "2026-12-25T02:30:00Z",
+		},
+	})
+	// makeJudgmentJSON uses a fixed judgment_id; use real fixture raw bytes to
+	// test column matching.
+	_, rows := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	record2, err := ParsePipelineJobJudgmentJSON(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := pipelineJobJudgmentRow{
+		JudgmentID: record2.JudgmentID, Job: record2.Job, Domain: record2.Domain,
+		Slot: record2.Slot, ObservedAt: record2.ObservedAt, Judgment: rows[0],
+	}
+	if _, err := parsePipelineJobJudgmentRow(row); err != nil {
+		t.Fatalf("valid row rejected: %v", err)
+	}
+	row.Slot = "20261225T0000Z"
+	if _, err := parsePipelineJobJudgmentRow(row); err == nil {
+		t.Fatal("expected row column mismatch rejection")
+	}
+	if _, err := validatePipelineJudgmentRelation("dataops.pipeline_job_judgments; DROP TABLE x"); err == nil {
+		t.Fatal("expected unsafe relation rejection")
+	}
+	if got, err := validatePipelineJudgmentRelation(DefaultPipelineJobJudgmentRelation); err != nil || got != DefaultPipelineJobJudgmentRelation {
+		t.Fatalf("default relation rejected: %q %v", got, err)
+	}
+	if got := validatePipelineJudgmentRelationSanitized(DefaultPipelineJobJudgmentRelation); got != `"dataops"."pipeline_job_judgments"` {
+		t.Fatalf("unexpected quoted relation %q", got)
+	}
+	_ = raw
+}
+
+func TestHistoryQueryValidationBounds(t *testing.T) {
+	now := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+	valid := url.Values{
+		"domain": {"weather"},
+		"from":   {now.Add(-24 * time.Hour).Format(time.RFC3339)},
+		"to":     {now.Format(time.RFC3339)},
+		"limit":  {"10"},
+	}
+	if _, err := ParsePipelineJobHistoryQuery(valid, now); err != nil {
+		t.Fatalf("valid query rejected: %v", err)
+	}
+	badCases := []struct {
+		name   string
+		values url.Values
+	}{
+		{"missing domain", url.Values{"from": valid["from"], "to": valid["to"]}},
+		{"unknown domain", url.Values{"domain": {"bogus"}, "from": valid["from"], "to": valid["to"]}},
+		{"unknown key", url.Values{"domain": {"weather"}, "from": valid["from"], "to": valid["to"], "sql": {"select 1"}}},
+		{"duplicate key", url.Values{"domain": {"weather", "macro"}, "from": valid["from"], "to": valid["to"]}},
+		{"from after to", url.Values{"domain": {"weather"}, "from": valid["to"], "to": valid["from"]}},
+		{"too broad", url.Values{"domain": {"weather"}, "from": {now.Add(-32 * 24 * time.Hour).Format(time.RFC3339)}, "to": {now.Format(time.RFC3339)}}},
+		{"limit too large", url.Values{"domain": {"weather"}, "from": valid["from"], "to": valid["to"], "limit": {"201"}}},
+		{"limit zero", url.Values{"domain": {"weather"}, "from": valid["from"], "to": valid["to"], "limit": {"0"}}},
+		{"future to", url.Values{"domain": {"weather"}, "from": valid["from"], "to": {now.Add(10 * time.Minute).Format(time.RFC3339)}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParsePipelineJobHistoryQuery(tc.values, now); err == nil {
+				t.Fatalf("expected query rejection for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPipelineHistoryRouteIsBoundedPrivateAndReturnsSchemaValidDocument(t *testing.T) {
+	now := time.Now().UTC()
+	records, _ := loadJobJudgmentFixture(t, "weather-zero-rows-20261225-20270101.synthetic.json")
+	pubSource := livenessTestPublicSource{
+		doc: PublicStatusDocument{SchemaVersion: PublicStatusSchemaVersion, GeneratedAt: now, Operations: []PublicOperationStatus{}},
+	}
+	handler, err := NewPublicStatusHandler(pubSource, []string{"https://datapan.statpan.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.WithPipelineJobJudgmentSource(&StaticPipelineJobJudgmentSource{Records: records})
+	from, _ := fixtureTimes(t)
+	query := url.Values{
+		"domain": {"weather"},
+		"from":   {from.Format(time.RFC3339)},
+		"to":     {now.Format(time.RFC3339)},
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines/history?"+query.Encode(), nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("history route status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("history cache control=%q", rec.Header().Get("Cache-Control"))
+	}
+	if err := schemas.ValidatePipelineJobHistoryV1(rec.Body.Bytes()); err != nil {
+		t.Fatalf("history response schema invalid: %v", err)
+	}
+	// Existing public status still rejects arbitrary query strings.
+	recBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines?sql=select", nil)
+	handler.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusNotFound {
+		t.Fatalf("public status query should remain 404, got %d", recBad.Code)
+	}
+	// Bad history query gets 400.
+	rec400 := httptest.NewRecorder()
+	req400 := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines/history", nil)
+	handler.ServeHTTP(rec400, req400)
+	if rec400.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing history query, got %d", rec400.Code)
+	}
+}
+
+func TestJobJudgmentSourceFailureHandlerFailsClosed(t *testing.T) {
+	now := time.Now().UTC()
+	pubSource := livenessTestPublicSource{
+		doc: PublicStatusDocument{SchemaVersion: PublicStatusSchemaVersion, GeneratedAt: now, Operations: []PublicOperationStatus{}},
+	}
+	handler, err := NewPublicStatusHandler(pubSource, []string{"https://datapan.statpan.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.WithPipelineJobJudgmentSource(&StaticPipelineJobJudgmentSource{Err: errors.New("db down")})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/datapan/v1/pipelines", nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status route should return unknown document, got %d", rec.Code)
+	}
+	if err := schemas.ValidatePipelineFreshnessStatusV1(rec.Body.Bytes()); err != nil {
+		t.Fatalf("invalid unknown status document: %v", err)
+	}
+	var doc PipelineFreshnessStatusDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.ReceiptState != "unavailable" || doc.GatePassed || doc.Summary.Unknown != 5 {
+		t.Fatalf("unexpected fail-closed document: %+v", doc)
+	}
+}
+
+func TestExpiredFreshnessAndOldLatestObservationFailClosedUnknown(t *testing.T) {
+	now := time.Date(2027, 1, 6, 10, 0, 0, 0, time.UTC)
+	records := syntheticFredRecords(t, func(slot time.Time, i int, base map[string]any) map[string]any {
+		if i == 7 {
+			base["validity"] = map[string]any{
+				"freshness_valid_until": now.Add(-time.Minute).Format(time.RFC3339),
+				"grace_seconds":         int64(7200),
+				"next_scheduled_at":     slot.Add(24 * time.Hour).Format(time.RFC3339),
+			}
+		}
+		return base
+	})
+	ev := evaluateActiveJob("fred_macro_collection", pipelineScheduledJobDefinitions["fred_macro_collection"], records, now.Add(-pipelineJobStatusLookback), now, now)
+	if ev.Verdict.Verdict != pipelineVerdictStale || ev.Verdict.State != PipelineStateStale || ev.Verdict.Severity != PipelineSeverityUnknown {
+		t.Fatalf("expired freshness did not fail closed unknown: %+v", ev.Verdict)
+	}
+
+	fixture, _ := loadJobJudgmentFixture(t, "known-failures-20261225-20270101.synthetic.json")
+	later := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	doc := EvaluatePipelineJobFreshness(fixture, nil, later)
+	validateStatusDocument(t, doc)
+	if doc.ReceiptState != "stale" || doc.OverallState != PipelineOverallUnknown || doc.GatePassed {
+		t.Fatalf("old latest observation did not fail closed unknown: %+v", doc)
+	}
+}
+
+func TestFilePipelineJobJudgmentSourceLoadsAndRejectsCorruption(t *testing.T) {
+	path := filepath.Join(jobJudgmentFixtureDir, "weather-recovered-20261225-20270101.synthetic.json")
+	src := NewFilePipelineJobJudgmentSource(path)
+	records, err := src.LoadFreshness(context.Background(), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("load fixture source: %v", err)
+	}
+	expected, _ := loadJobJudgmentFixture(t, "weather-recovered-20261225-20270101.synthetic.json")
+	if len(records) != len(expected) {
+		t.Fatalf("loaded %d records, want %d", len(records), len(expected))
+	}
+	if _, err := NewFilePipelineJobJudgmentSource(filepath.Join(t.TempDir(), "missing.json")).LoadFreshness(context.Background(), time.Now().UTC()); !errors.Is(err, ErrPipelineJudgmentUnavailable) {
+		t.Fatalf("missing file error=%v", err)
+	}
+	badPath := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badPath, []byte(`[{"schema":"datapan.job-judgment/v1","extra":true}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFilePipelineJobJudgmentSource(badPath).LoadFreshness(context.Background(), time.Now().UTC()); !errors.Is(err, ErrPipelineJobJudgmentInvalid) {
+		t.Fatalf("corrupt fixture error=%v", err)
+	}
+}

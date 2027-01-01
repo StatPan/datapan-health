@@ -757,6 +757,7 @@ type PublicStatusHandler struct {
 	liveness      LivenessSnapshotSource
 	livenessCache *livenessResponseCache
 	pipelines     PipelineFreshnessSource
+	jobJudgments  PipelineJobJudgmentSource
 	specSweep     SpecSweepSource
 }
 
@@ -773,6 +774,15 @@ func (h *PublicStatusHandler) WithSpecSweepSource(source SpecSweepSource) *Publi
 // projection lag without giving Health any DB or private bucket credentials.
 func (h *PublicStatusHandler) WithPipelineFreshnessSource(source PipelineFreshnessSource) *PublicStatusHandler {
 	h.pipelines = source
+	return h
+}
+
+// WithPipelineJobJudgmentSource attaches the Prefect job-judgment source.
+// When present it supersedes the legacy per-domain receipt for /datapan/v1/
+// pipelines, /datapan/v1/pipelines/gate, /datapan/services/, and the private
+// bounded history route.
+func (h *PublicStatusHandler) WithPipelineJobJudgmentSource(source PipelineJobJudgmentSource) *PublicStatusHandler {
+	h.jobJudgments = source
 	return h
 }
 
@@ -881,11 +891,12 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	operationPageRoute := r.URL.Path == "/datapan/v2/operations"
 	pipelineStatusRoute := r.URL.Path == "/datapan/v1/pipelines"
 	pipelineGateRoute := r.URL.Path == "/datapan/v1/pipelines/gate"
+	pipelineHistoryRoute := r.URL.Path == "/datapan/v1/pipelines/history"
 	pipelinePublicGateRoute := pipelineStatusRoute && wantsPipelineReleaseGate(r)
 	coverageLookupRoute := r.URL.Path == "/datapan/v1/coverage/lookup"
 	livenessListRoute := r.URL.Path == "/datapan/v1/liveness"
 	livenessDetailRoute := strings.HasPrefix(r.URL.Path, "/datapan/v1/liveness/")
-	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute && !pipelinePublicGateRoute && !coverageLookupRoute {
+	if r.URL.RawQuery != "" && !operationPageRoute && !livenessListRoute && !pipelineGateRoute && !pipelinePublicGateRoute && !pipelineHistoryRoute && !coverageLookupRoute {
 		writePublicError(w, http.StatusNotFound)
 		return
 	}
@@ -943,6 +954,10 @@ func (h *PublicStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	if pipelineGateRoute {
 		h.servePipelineGateJSON(w, r)
+		return
+	}
+	if pipelineHistoryRoute {
+		h.servePipelineJobHistoryJSON(w, r)
 		return
 	}
 	if r.URL.Path == "/datapan/v1/coverage" {
@@ -1033,7 +1048,7 @@ func isDatapanJSONRoute(path string) bool {
 	// The installed Infra adapter strips /datapan before forwarding this
 	// existing status route. Keep that private contract on the same read-only
 	// handler and admission budget; public ingress still owns its allowlist.
-	return path == "/datapan/v1/coverage" || path == "/datapan/v1/coverage/lookup" || path == "/datapan/v1/pipelines" || path == "/datapan/v1/pipelines/gate" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
+	return path == "/datapan/v1/coverage" || path == "/datapan/v1/coverage/lookup" || path == "/datapan/v1/pipelines" || path == "/datapan/v1/pipelines/gate" || path == "/datapan/v1/pipelines/history" || path == "/datapan/v1/liveness" || strings.HasPrefix(path, "/datapan/v1/liveness/") || path == "/datapan/v1/services" || path == "/datapan/v1/dependencies" || path == "/datapan/v1/status" || path == "/v1/status" || path == "/datapan/v2/operations"
 }
 
 func isDatapanHTMLRoute(path string) bool {

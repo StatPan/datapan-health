@@ -14,6 +14,7 @@ route, or prove availability of any Datapan product.
 | `GET /datapan/dependencies/` | Korean HTML | Results for the ten configured external API functions, with allowlisted explanation/actions and up to 50 Gatus result-receipt history points per function. |
 | `GET /datapan/v1/pipelines` | `datapan.pipeline-freshness-status.v1` | Redacted content-advancement and HF-to-DB projection status for `assembly`, `camping`, `fsc`, `macro`, `weather`. Flags `content_stalled` at `2×` expected refresh even when job exit codes succeed; supports `br`/`gzip` negotiation and encoding-specific `ETag`. Sending `Accept: application/vnd.datapan.pipeline-release-gate.v1+json` returns the `datapan.pipeline-release-gate.v1` document instead (`Vary: Accept`); when no receipt is present this is `HTTP 503` with `gate_passed: false` and `receipt_state: unavailable`, never `404`. |
 | `GET /datapan/v1/pipelines/gate` | `datapan.pipeline-release-gate.v1` | Release gate verdict (`?domains=weather,camping` optional). Returns `HTTP 200` (`gate_passed: true`) when every requested domain is `healthy` or `paused`, or `HTTP 503` (`gate_passed: false`, `Cache-Control: no-store`) when any domain is stalled/stale/unknown, including missing or invalid receipts. Deployments whose edge exposes only `/datapan/v1/pipelines` can select the same document there with the vendor `Accept` media type above. |
+| `GET /datapan/v1/pipelines/history` | `datapan.pipeline-job-history.v1` | Private bounded read-only job history for one known `domain` over inclusive RFC3339 `from`/`to` (maximum 31 days, optional `limit` 1–200, default 100). Invalid or overbroad queries return `HTTP 400`, source failures `HTTP 503`, and all responses `Cache-Control: no-store`. Not part of the public ingress allowlist unless separately exposed. |
 | `GET /datapan/v1/liveness` | `datapan.health-liveness.v1` | Paginated summary-only liveness list (`limit` default 100, max 500; `offset` default 0, max 100000; `status`, `q` max 128B, `sort`). Strictly omits `history` arrays; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/liveness/{dataset_id}` | `datapan.health-liveness-detail.v1` | Single-dataset liveness detail with `compact.v1` history tuples `[t, s, c, ms, r]`. Rejects query strings; supports `br`/`gzip` negotiation and encoding-specific `ETag`. |
 | `GET /datapan/v1/services` | `datapan.service-status.v1` | Dataset API, Registry distribution, Datapan Web/Atlas, and Health itself. A service is `unknown` unless its own check supplies a public surface and immutable deployment identity. |
@@ -266,6 +267,56 @@ alerts, and release-gate blocks.
   - `macro`: refresh `24h` → content stall `> 48h`; lag warn `> 6h` / stalled `> 24h`; data date warn `> 3d` / critical `> 7d`.
   - `camping`: refresh `24h` → content stall `> 48h`; lag warn `> 12h` / stalled `> 48h`; data date warn `> 7d` / critical `> 14d`.
   - `assembly` with `schedule_state: "paused_by_policy"` reports `paused` (`ok`, non-blocking).
+
+### Pipeline job judgment source and history
+
+Health can build the existing five-domain pipeline freshness status and gate
+from append-only per-job judgments instead of the legacy receipt; the response
+schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
+`/datapan/services/` remain unchanged.
+
+- **Source selection**: `PIPELINE_JOB_JUDGMENTS_FILE` (offline or synthetic
+  strict JSON array for verification) takes precedence over
+  `PIPELINE_JOB_JUDGMENT_DSN`; when neither is set, the legacy
+  `PIPELINE_FRESHNESS_STATE` receipt remains in use. With a PostgreSQL DSN,
+  `PIPELINE_JOB_JUDGMENT_RELATION` defaults to
+  `dataops.pipeline_job_judgments`; the relation name is validated as a plain
+  `schema.table` identifier. The source opens a read-only pool with
+  `default_transaction_read_only=on`, uses parameterized `SELECT` statements
+  only with a 5-second query timeout, and never writes or changes permissions.
+  The relation must expose `judgment_id`, `job`, `domain`, `slot`, `observed_at`,
+  and `judgment` (strict judgment JSON); rows whose columns disagree with the
+  embedded judgment fail closed. Judgment production and database account
+  provisioning remain platform-owned.
+- **Strict job judgment**: one JSON record matches
+  `schemas/datapan.job-judgment.v1.schema.json` and includes an execution
+  outcome, storage confirmation, data date and `reference_times` when known,
+  schedule lifecycle, validity window, and observed timestamp. Unknown jobs,
+  rows over 32 KiB, unsupported fields, or schedule/timezone changes against
+  the pinned roster fail closed. The pinned scheduled population is 27 jobs
+  (24 active, 3 paused); schedule-less observe jobs are excluded. Weather
+  requires three complete outputs and a target source reference cycle six hours
+  aligned to the scheduled slot; zero rows, missing target reference time, or
+  incomplete outputs are distinguished from healthy execution success.
+- **Freshness**: `/datapan/v1/pipelines` evaluates the rolling seven-day lookback.
+  A missing expected slot after a two-hour grace is recorded as
+  `record_missing` instead of being hidden by healthy neighbors. An expired
+  freshness validity or old latest observation is reported as stale/unknown,
+  and an unreadable or invalid source fails closed with `receipt_state:
+  unavailable` / `invalid`, `unknown` domains, and a blocked gate.
+- **Bounded history**: `GET /datapan/v1/pipelines/history` requires `domain`,
+  `from`, and `to`; it returns observed fault, healthy, and recovered events
+  with `original_verdict` and `recovered` so recovery within the window shows
+  both the original fault and the recovery. The window is at most 31 days,
+  `limit` is capped at 200 events (default 100), and at most 5,000 source rows
+  are accepted per query. Unknown parameters, duplicate parameters, invalid
+  domains/timestamps, a future `to`, or an overbroad result return `HTTP 400`;
+  an unavailable source returns `HTTP 503`. Responses use the strict
+  `schemas/datapan.pipeline-job-history.v1.schema.json` document with
+  `Cache-Control: no-store` and never include DSNs, SQL, or raw rows.
+- **Offline fixtures**: `testdata/pipeline-freshness/job-judgments/` contains
+  synthetic-only judgment arrays for local verification; they are not claims
+  about production observations.
 
 ## Dependency observation and incident meaning
 

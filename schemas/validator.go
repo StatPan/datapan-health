@@ -75,6 +75,12 @@ var pipelineFreshnessStatusV1Schema []byte
 //go:embed datapan.pipeline-release-gate.v1.schema.json
 var pipelineReleaseGateV1Schema []byte
 
+//go:embed datapan.job-judgment.v1.schema.json
+var jobJudgmentV1Schema []byte
+
+//go:embed datapan.pipeline-job-history.v1.schema.json
+var pipelineJobHistoryV1Schema []byte
+
 //go:embed datapan.health-spec-sweep.v1.schema.json
 var healthSpecSweepV1Schema []byte
 
@@ -151,6 +157,12 @@ var (
 	pipelineReleaseGateV1Once          sync.Once
 	pipelineReleaseGateV1              *jsonschema.Schema
 	pipelineReleaseGateV1Err           error
+	jobJudgmentV1Once                  sync.Once
+	jobJudgmentV1                      *jsonschema.Schema
+	jobJudgmentV1Err                   error
+	pipelineJobHistoryV1Once           sync.Once
+	pipelineJobHistoryV1               *jsonschema.Schema
+	pipelineJobHistoryV1Err            error
 	healthSpecSweepV1Once              sync.Once
 	healthSpecSweepV1                  *jsonschema.Schema
 	healthSpecSweepV1Err               error
@@ -455,4 +467,21 @@ func validate(data []byte, schema *jsonschema.Schema, schemaErr error, kind stri
 		return errors.New(kind + " does not match its pinned schema")
 	}
 	return nil
+}
+
+// ValidateJobJudgmentV1 validates one strict per-job judgment record.
+func ValidateJobJudgmentV1(data []byte) error {
+	jobJudgmentV1Once.Do(func() {
+		jobJudgmentV1, jobJudgmentV1Err = compile(jobJudgmentV1Schema, "https://schemas.datapan.dev/datapan.job-judgment.v1.schema.json")
+	})
+	return validate(data, jobJudgmentV1, jobJudgmentV1Err, "job judgment v1")
+}
+
+// ValidatePipelineJobHistoryV1 validates the private bounded job history
+// response before it is written by the handler.
+func ValidatePipelineJobHistoryV1(data []byte) error {
+	pipelineJobHistoryV1Once.Do(func() {
+		pipelineJobHistoryV1, pipelineJobHistoryV1Err = compile(pipelineJobHistoryV1Schema, "https://schemas.datapan.dev/datapan.pipeline-job-history.v1.schema.json")
+	})
+	return validate(data, pipelineJobHistoryV1, pipelineJobHistoryV1Err, "pipeline job history v1")
 }

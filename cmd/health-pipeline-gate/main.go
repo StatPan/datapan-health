@@ -15,6 +15,9 @@ import (
 
 func main() {
 	receiptPath := flag.String("receipt", os.Getenv("PIPELINE_FRESHNESS_STATE"), "redacted pipeline freshness receipt JSON path")
+	jobJudgmentDSN := flag.String("pipeline-job-judgment-dsn", os.Getenv("PIPELINE_JOB_JUDGMENT_DSN"), "read-only PostgreSQL DSN for pipeline job judgments")
+	jobJudgmentRelation := flag.String("pipeline-job-judgment-relation", envOrDefault("PIPELINE_JOB_JUDGMENT_RELATION", health.DefaultPipelineJobJudgmentRelation), "read-only pipeline job judgment relation (schema.table)")
+	jobJudgmentFile := flag.String("pipeline-job-judgments-file", os.Getenv("PIPELINE_JOB_JUDGMENTS_FILE"), "optional local synthetic pipeline job-judgment JSON array")
 	domainsArg := flag.String("domains", "", "optional comma-separated domains to gate (default: all tracked domains)")
 	gatusURL := flag.String("gatus-url", os.Getenv("GATUS_URL"), "optional Gatus base URL for active alert push")
 	gatusToken := flag.String("gatus-token", os.Getenv("GATUS_TOKEN"), "optional Gatus bearer token")
@@ -38,9 +41,25 @@ func main() {
 		now = parsed.UTC()
 	}
 
-	src := health.NewFilePipelineFreshnessSource(*receiptPath)
-	receipt, receiptErr := src.Receipt(context.Background())
-	status := health.EvaluatePipelineFreshness(receipt, receiptErr, now)
+	var status health.PipelineFreshnessStatusDocument
+	if strings.TrimSpace(*jobJudgmentFile) != "" {
+		src := health.NewFilePipelineJobJudgmentSource(*jobJudgmentFile)
+		records, loadErr := src.LoadFreshness(context.Background(), now)
+		status = health.EvaluatePipelineJobFreshness(records, loadErr, now)
+	} else if strings.TrimSpace(*jobJudgmentDSN) != "" {
+		src, sourceErr := health.NewPostgresPipelineJobJudgmentSource(context.Background(), *jobJudgmentDSN, *jobJudgmentRelation)
+		if sourceErr != nil {
+			status = health.EvaluatePipelineJobFreshness(nil, sourceErr, now)
+		} else {
+			defer src.Close()
+			records, loadErr := src.LoadFreshness(context.Background(), now)
+			status = health.EvaluatePipelineJobFreshness(records, loadErr, now)
+		}
+	} else {
+		src := health.NewFilePipelineFreshnessSource(*receiptPath)
+		receipt, receiptErr := src.Receipt(context.Background())
+		status = health.EvaluatePipelineFreshness(receipt, receiptErr, now)
+	}
 	gate := health.EvaluatePipelineReleaseGate(status, requested)
 
 	if strings.TrimSpace(*gatusURL) != "" && strings.TrimSpace(*gatusToken) != "" {
@@ -64,4 +83,11 @@ func main() {
 	if !gate.GatePassed {
 		os.Exit(1)
 	}
+}
+
+func envOrDefault(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
 }

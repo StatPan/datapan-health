@@ -848,15 +848,26 @@ func wantsPipelineReleaseGate(r *http.Request) bool {
 	return false
 }
 
-func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.Request) {
+func (h *PublicStatusHandler) evaluatePipelineFreshness(ctx context.Context, now time.Time) PipelineFreshnessStatusDocument {
+	if h.jobJudgments != nil {
+		records, err := h.jobJudgments.LoadFreshness(ctx, now.UTC())
+		if err != nil {
+			return EvaluatePipelineJobFreshness(nil, err, now.UTC())
+		}
+		return EvaluatePipelineJobFreshness(records, nil, now.UTC())
+	}
 	var receipt *PipelineFreshnessReceipt
 	var receiptErr error
 	if h.pipelines == nil {
 		receiptErr = ErrPipelineReceiptUnavailable
 	} else {
-		receipt, receiptErr = h.pipelines.Receipt(r.Context())
+		receipt, receiptErr = h.pipelines.Receipt(ctx)
 	}
-	doc := EvaluatePipelineFreshness(receipt, receiptErr, time.Now().UTC())
+	return EvaluatePipelineFreshness(receipt, receiptErr, now.UTC())
+}
+
+func (h *PublicStatusHandler) servePipelinesJSON(w http.ResponseWriter, r *http.Request) {
+	doc := h.evaluatePipelineFreshness(r.Context(), time.Now().UTC())
 	raw, err := json.Marshal(doc)
 	if err != nil || schemas.ValidatePipelineFreshnessStatusV1(raw) != nil {
 		writePublicError(w, http.StatusServiceUnavailable)
@@ -900,14 +911,7 @@ func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *ht
 		writePublicError(w, http.StatusBadRequest)
 		return
 	}
-	var receipt *PipelineFreshnessReceipt
-	var receiptErr error
-	if h.pipelines == nil {
-		receiptErr = ErrPipelineReceiptUnavailable
-	} else {
-		receipt, receiptErr = h.pipelines.Receipt(r.Context())
-	}
-	status := EvaluatePipelineFreshness(receipt, receiptErr, time.Now().UTC())
+	status := h.evaluatePipelineFreshness(r.Context(), time.Now().UTC())
 	var svcDoc *ServiceStatusDocument
 	if h.services != nil {
 		if sd, sErr := h.services.Snapshot(r.Context()); sErr == nil {
@@ -941,5 +945,44 @@ func (h *PublicStatusHandler) servePipelineGateJSON(w http.ResponseWriter, r *ht
 		return
 	}
 	w.WriteHeader(httpStatus)
+	_, _ = w.Write(raw)
+}
+
+func (h *PublicStatusHandler) servePipelineJobHistoryJSON(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	query, err := ParsePipelineJobHistoryQuery(r.URL.Query(), now)
+	if err != nil {
+		writePublicError(w, http.StatusBadRequest)
+		return
+	}
+	if h.jobJudgments == nil {
+		writePublicError(w, http.StatusServiceUnavailable)
+		return
+	}
+	records, err := h.jobJudgments.LoadHistory(r.Context(), query)
+	if err != nil {
+		if errors.Is(err, ErrPipelineHistoryTooBroad) || errors.Is(err, ErrPipelineHistoryQueryInvalid) {
+			writePublicError(w, http.StatusBadRequest)
+			return
+		}
+		writePublicError(w, http.StatusServiceUnavailable)
+		return
+	}
+	doc := EvaluatePipelineJobHistory(query, records, now)
+	raw, err := json.Marshal(doc)
+	if err != nil || schemas.ValidatePipelineJobHistoryV1(raw) != nil {
+		writePublicError(w, http.StatusServiceUnavailable)
+		return
+	}
+	raw = append(raw, '\n')
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
