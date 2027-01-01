@@ -311,38 +311,36 @@ func pipelineLoadedCoverageLower(from time.Time) time.Time {
 	return from.UTC().Add(-pipelineJobLoadedCoverageBack)
 }
 
-// recoveryStorageTimestampConsistent treats storage.stored_at only as a
-// consistency signal: a valid stored result cannot be stamped before the
-// recovery execution itself ended, and a copied original-failure end time is
-// treated as unconfirmed while producer corrections are pending.
-func storageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
-	if rec == nil || rec.Storage.Status != pipelineStorageVerified {
+// recoveryStorageConfirmed decides original-slot storage confirmation from
+// evidence rather than timestamp ordering. A reused stored artifact normally
+// predates the recovery execution that reused it, so stored_at only has to be
+// a real receipt time: not before the original slot's expected scheduled time
+// and not in the future. The receipt and the original-slot storage verdict
+// (reference cycle/slot checks) remain required; a receiptless timestamp,
+// including one copied from the original failure end time, is rejected.
+func recoveryStorageConfirmed(rec *PipelineJobJudgment, definition pipelineJobDefinition, now time.Time) bool {
+	if rec == nil || rec.Recovery == nil || rec.Storage.Status != pipelineStorageVerified {
+		return false
+	}
+	if rec.Storage.ReceiptKind == "" || rec.Storage.ReceiptSHA256 == "" {
 		return false
 	}
 	storedAt := rec.Storage.StoredAt
 	if storedAt == nil {
-		return true
-	}
-	recEnd := rec.Execution.EndedAt
-	if recEnd == nil {
-		recEnd = rec.Execution.StartedAt
-	}
-	if recEnd != nil && storedAt.Before(*recEnd) {
 		return false
 	}
-	if originalFailure != nil && originalFailure.Execution.EndedAt != nil && storedAt.Equal(*originalFailure.Execution.EndedAt) {
-		if recEnd == nil || !storedAt.Equal(*recEnd) {
-			return false
-		}
+	originalScheduled := pipelineRecoveryExpectedScheduledTime(definition, rec.Recovery.OriginalSlotTime)
+	if storedAt.Before(originalScheduled) {
+		return false
+	}
+	upper := now.UTC()
+	if rec.ObservedAt.UTC().Before(upper) {
+		upper = rec.ObservedAt.UTC()
+	}
+	if storedAt.After(upper) {
+		return false
 	}
 	return true
-}
-
-func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
-	if rec == nil || rec.Recovery == nil {
-		return false
-	}
-	return storageTimestampConsistent(rec, originalFailure)
 }
 
 type pipelineRecoveryAssessment struct {
@@ -424,16 +422,7 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	// Seed data-date advancement from the latest complete stored execution
 	// before this evaluation window so the first expected slot in the window
 	// has a baseline instead of being falsely unknown on every rolling window.
-	var baseline *PipelineJobJudgment
-	for i := range executions {
-		rec := &executions[i].Current
-		if rec.evaluationSlotTime(definition).Before(from) && recordHasCompleteVerifiedStorage(rec, definition) && rec.Data.AsOf != nil {
-			if baseline == nil || rec.ObservedAt.After(baseline.ObservedAt) {
-				copyRec := *rec
-				baseline = &copyRec
-			}
-		}
-	}
+	baseline := latestCompleteBaselineExecution(executions, definition, from)
 	if baseline != nil {
 		asOf := baseline.Data.AsOf.UTC()
 		lastGoodAsOf = &asOf

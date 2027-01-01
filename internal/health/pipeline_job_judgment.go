@@ -303,22 +303,23 @@ type PipelineJobRecovery struct {
 }
 
 type PipelineJobJudgment struct {
-	JudgmentID     string
-	Job            string
-	FlowName       string
-	DeploymentName string
-	Domain         string
-	Slot           string
-	SlotTime       time.Time
-	ObservedAt     time.Time
-	Execution      PipelineJobExecution
-	Storage        PipelineJobStorage
-	Data           PipelineJobData
-	Schedule       PipelineJobSchedule
-	Validity       PipelineJobValidity
-	Failure        *PipelineJobFailure
-	Recovery       *PipelineJobRecovery
-	Previous       *PipelineJobJudgment
+	JudgmentID      string
+	Job             string
+	FlowName        string
+	DeploymentName  string
+	Domain          string
+	Slot            string
+	SlotTime        time.Time
+	ObservedAt      time.Time
+	DeclaredVerdict string
+	Execution       PipelineJobExecution
+	Storage         PipelineJobStorage
+	Data            PipelineJobData
+	Schedule        PipelineJobSchedule
+	Validity        PipelineJobValidity
+	Failure         *PipelineJobFailure
+	Recovery        *PipelineJobRecovery
+	Previous        *PipelineJobJudgment
 }
 
 type pipelineJobExecutionWire struct {
@@ -565,21 +566,22 @@ func ParsePipelineJobJudgmentJSON(raw []byte) (*PipelineJobJudgment, error) {
 		return nil, err
 	}
 	return &PipelineJobJudgment{
-		JudgmentID:     wire.JudgmentID,
-		Job:            wire.Job,
-		FlowName:       wire.FlowName,
-		DeploymentName: wire.DeploymentName,
-		Domain:         wire.Domain,
-		Slot:           wire.Slot,
-		SlotTime:       slotTime,
-		ObservedAt:     observedAt,
-		Execution:      execution,
-		Storage:        storage,
-		Data:           data,
-		Schedule:       schedule,
-		Validity:       validity,
-		Failure:        failure,
-		Recovery:       recovery,
+		JudgmentID:      wire.JudgmentID,
+		Job:             wire.Job,
+		FlowName:        wire.FlowName,
+		DeploymentName:  wire.DeploymentName,
+		Domain:          wire.Domain,
+		Slot:            wire.Slot,
+		SlotTime:        slotTime,
+		ObservedAt:      observedAt,
+		DeclaredVerdict: normalizeOptionalPipelineString(wire.Verdict),
+		Execution:       execution,
+		Storage:         storage,
+		Data:            data,
+		Schedule:        schedule,
+		Validity:        validity,
+		Failure:         failure,
+		Recovery:        recovery,
 	}, nil
 }
 

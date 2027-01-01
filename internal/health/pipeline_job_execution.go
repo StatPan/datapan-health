@@ -1,109 +1,9 @@
 package health
 
 import (
-	"reflect"
 	"sort"
 	"time"
 )
-
-// pipelineJobExecution is one execution identity (Prefect flow run) with its
-// current state and chronological observations. All judgment consumers
-// (freshness, history, summary counts, and the release gate) operate on this
-// normalized list rather than raw append-only observation rows.
-type pipelineJobExecution struct {
-	Key                  string
-	ExecutionID          string
-	Current              PipelineJobJudgment
-	EffectiveObservation PipelineJobJudgment
-	EffectiveAt          time.Time
-	Observations         []PipelineJobJudgment
-	Transitions          []PipelineJobJudgment
-}
-
-func pipelineExecutionStateSame(a, b PipelineJobJudgment) bool {
-	a.JudgmentID = ""
-	b.JudgmentID = ""
-	a.ObservedAt = time.Time{}
-	b.ObservedAt = time.Time{}
-	a.Previous = nil
-	b.Previous = nil
-	return reflect.DeepEqual(a, b)
-}
-
-type pipelineJobObservationKey struct {
-	JudgmentID string
-	ObservedAt int64
-	Slot       string
-}
-
-// normalizePipelineJobExecutions filters observations once to the loaded
-// coverage range and upper bound (never later than now or the requested
-// window), groups them by execution identity, sorts each execution's
-// observations chronologically, and returns executions sorted deterministically
-// by current observation.
-func normalizePipelineJobExecutions(records []PipelineJobJudgment, job string, from, to, now time.Time) []pipelineJobExecution {
-	lower := pipelineLoadedCoverageLower(from)
-	upper := to.UTC()
-	if now.UTC().Before(upper) {
-		upper = now.UTC()
-	}
-	seen := map[pipelineJobObservationKey]bool{}
-	grouped := map[string][]PipelineJobJudgment{}
-	for _, rec := range records {
-		if rec.Job != job {
-			continue
-		}
-		observed := rec.ObservedAt.UTC()
-		if observed.Before(lower) || observed.After(upper) {
-			continue
-		}
-		key := pipelineJobObservationKey{JudgmentID: rec.JudgmentID, ObservedAt: observed.UnixNano(), Slot: rec.Slot}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		execKey := "judgment:" + rec.JudgmentID + "@" + observed.Format(time.RFC3339Nano)
-		if id := rec.Execution.FlowRunID; id != "" {
-			execKey = "run:" + id
-		}
-		grouped[execKey] = append(grouped[execKey], rec)
-	}
-	out := make([]pipelineJobExecution, 0, len(grouped))
-	for key, observations := range grouped {
-		sorted := sortedJobRecords(observations)
-		if len(sorted) == 0 {
-			continue
-		}
-		current := sorted[len(sorted)-1]
-		transitions := make([]PipelineJobJudgment, 0, len(sorted))
-		for i := range sorted {
-			if i == 0 || !pipelineExecutionStateSame(sorted[i-1], sorted[i]) {
-				transitions = append(transitions, sorted[i])
-			}
-		}
-		effective := transitions[len(transitions)-1]
-		out = append(out, pipelineJobExecution{
-			Key:                  key,
-			ExecutionID:          current.Execution.FlowRunID,
-			Current:              current,
-			EffectiveObservation: effective,
-			EffectiveAt:          effective.ObservedAt.UTC(),
-			Observations:         sorted,
-			Transitions:          transitions,
-		})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].EffectiveAt.Equal(out[j].EffectiveAt) {
-			return out[i].EffectiveAt.Before(out[j].EffectiveAt)
-		}
-		a, b := out[i].EffectiveObservation, out[j].EffectiveObservation
-		if a.JudgmentID != b.JudgmentID {
-			return a.JudgmentID < b.JudgmentID
-		}
-		return out[i].Key < out[j].Key
-	})
-	return out
-}
 
 func latestPipelineJobExecution(executions []pipelineJobExecution) *pipelineJobExecution {
 	if len(executions) == 0 {
@@ -178,9 +78,76 @@ type pipelineSlotClassification struct {
 	MissingByDeadline   bool
 	DeadlinePassed      bool
 	SlotMismatch        bool
+	Reconfirmation      bool
+}
+
+// pipelineExecutionIsVerifiedReconfirmation reports whether an execution is a
+// verified success for the same expected slot that can re-confirm an already
+// recovered slot without downgrading it: success outcome with complete
+// verified storage, normal healthy data judgment, and no recovery claim.
+func pipelineExecutionIsVerifiedReconfirmation(execution *pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time) bool {
+	if execution == nil {
+		return false
+	}
+	rec := &execution.Current
+	if rec.Execution.Outcome != pipelineJobOutcomeSuccess || rec.Recovery != nil {
+		return false
+	}
+	if !recordHasCompleteVerifiedStorage(rec, definition) {
+		return false
+	}
+	if !pipelineExecutionMatchesSlotKey(rec, definition, slotKey) {
+		return false
+	}
+	verdict, _, _, _ := pipelineVerdictFromExecution(rec, prevAsOf, prevSlotDate, definition, now)
+	return verdict == pipelineVerdictHealthy
 }
 
 func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
+	base := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, targetIndex, prevAsOf, prevSlotDate, definition, now, coverageLower)
+	if base.Claim && base.Assessment.Outcome == pipelineVerdictRecovered {
+		return base
+	}
+	if len(executions) == 0 || targetIndex <= 0 || targetIndex >= len(executions) {
+		return base
+	}
+	if !pipelineExecutionIsVerifiedReconfirmation(&executions[targetIndex], slotKey, prevAsOf, prevSlotDate, definition, now) {
+		return base
+	}
+	for i := targetIndex - 1; i >= 0; i-- {
+		if pipelineExecutionIsVerifiedReconfirmation(&executions[i], slotKey, prevAsOf, prevSlotDate, definition, now) {
+			continue
+		}
+		candidate := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, i, prevAsOf, prevSlotDate, definition, now, coverageLower)
+		if !candidate.Claim || candidate.Assessment.Outcome != pipelineVerdictRecovered {
+			break
+		}
+		target := &executions[targetIndex]
+		result := candidate.Result
+		result.ObservedAt = target.Current.ObservedAt.UTC()
+		result.Current = &executions[targetIndex].Current
+		result.ExecutionOutcome = target.Current.Execution.Outcome
+		result.StorageStatus = target.Current.Storage.Status
+		if target.Current.Storage.Rows != nil {
+			rows := *target.Current.Storage.Rows
+			result.StorageRows = &rows
+		}
+		if target.Current.Data.AsOf != nil {
+			value := target.Current.Data.AsOf.Format("2006-01-02")
+			result.DataAsOf = &value
+		}
+		if target.Current.Storage.CompleteOutputs != nil {
+			complete := *target.Current.Storage.CompleteOutputs
+			result.CompleteOutputs = &complete
+		}
+		candidate.Result = result
+		candidate.Reconfirmation = true
+		return candidate
+	}
+	return base
+}
+
+func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
 	classification := pipelineSlotClassification{}
 	if len(executions) == 0 || targetIndex < 0 || targetIndex >= len(executions) {
 		return classification
@@ -383,7 +350,7 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
 		return assessment
 	}
-	if !recoveryStorageTimestampConsistent(rec, assessment.OriginalFailure) {
+	if !recoveryStorageConfirmed(rec, definition, now) {
 		assessment.StorageState = "unverified"
 		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
 		return assessment

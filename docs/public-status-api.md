@@ -295,9 +295,17 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   individual judgments), filtered once to the loaded coverage and upper bound
   (never later than `now` or the requested window), ordered chronologically,
   and exposed as one execution with its current state plus observation
-  history. Freshness, history events, summary counts, and the release gate
-  consume only this normalized execution list; duplicate observations and
-  shuffled row order do not change any of those outputs.
+  history. State transitions are tracked per execution (one event per distinct
+  state transition, including a return to a prior state), and each transition
+  is classified using only observations at or before its own time. Freshness,
+  history events, summary counts, and the release gate consume only this
+  normalized execution list; duplicate observations and shuffled row order do
+  not change any of those outputs. Check-only observations (`verdict:
+  not_applied` with `execution.outcome: unknown` and no failure/recovery
+  object) are neutral: they are not counted as healthy, recovered, or failed
+  and never replace a prior failure or recovery state. The data-date baseline
+  before a window is chosen by latest slot time, not latest observation time,
+  so re-observing an older execution cannot replace a newer slot's baseline.
 - **Strict job judgment**: one JSON record matches
   `schemas/datapan.job-judgment.v1.schema.json` and includes an execution
   outcome, storage confirmation, data date and `reference_times` when known,
@@ -340,13 +348,17 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   - Requested link: when `original_failure_execution_id` is present, the
     matching original failure execution must exist in the loaded slot, precede
     the recovery, and be non-healthy. A different known failure ID, an
-    unrecorded ID, a healthy-only slot, a scheduled-only record, or a missing
-    failure execution returns unknown `recovery_link_mismatch`, never
-    `recovered`. When `original_failure_execution_id` is absent/null the claim
-    is accepted only as an explicit missing-execution fill: the original slot
-    must be an expected interval, no other execution may exist in the slot
-    inside loaded coverage, and original-slot storage must be confirmed; it is
-    reported separately as `missing_execution_filled` (summary counter
+    unrecorded ID, a healthy-only slot, a scheduled-only record, a recovery
+    execution scheduled or observed before the original slot's expected
+    scheduled time, or a missing failure execution returns unknown
+    `recovery_link_mismatch`, never `recovered`. When
+    `original_failure_execution_id` is absent/null the claim is accepted only
+    as an explicit missing-execution fill: the original slot must be an
+    expected interval, the recovery execution must not be scheduled or
+    observed before the original expected scheduled time, no other execution
+    may exist in the slot inside loaded coverage, and original-slot storage
+    must be confirmed; it is reported separately as `missing_execution_filled`
+    (summary counter
     `missing_execution_filled`, event `slot_missing_execution_filled`,
     `recovered: false`), never as failure `recovered`. A healthy success
     without a `recovery` object is never inferred as a fill: if an earlier
@@ -357,15 +369,24 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
     and all rows for slots from that lower bound), the absence of a failure
     execution is not read as "no execution": the result is unknown
     `recovery_scope_unknown`.
-  - Original-slot storage confirmation: the record must have a healthy
+  - Original-slot storage confirmation: the record must have a verified
+    storage with a receipt (`receipt_kind` and `receipt_sha256`), a healthy
     original-slot execution/storage/data verdict (including weather target
-    reference cycle), `stored_original_slot` (when present) must equal
-    `original_slot`, and `storage.stored_at` must not be before the recovery
-    execution ended or be a copy of the original failure execution end time.
-    Otherwise the link may be confirmed but storage stays unknown
-    `recovery_storage_unverified`. `storage.stored_at` is not used as positive
-    evidence; producer correction of copied `stored_at` values is tracked in
-    producer-reader integration verification.
+    reference cycle/actual stored reference time and interval), and
+    `stored_original_slot` (when present) must equal `original_slot`.
+    `storage.stored_at` must be at or after the original slot's expected
+    scheduled time and not in the future (nor after the observation time).
+    A stored artifact reused by a recovery normally predates the recovery
+    execution's end, so stored-at ordering against the recovery execution is
+    not a rejection. A missing receipt or a receiptless timestamp copied from
+    the original failure end time remains unconfirmed. Otherwise the link may
+    be confirmed but storage stays unknown `recovery_storage_unverified`.
+  - Confirmed recovery stays confirmed across re-confirmation: once a slot has
+    a valid confirmed recovery, later verified re-confirmation successes
+    (success outcome, complete verified storage, healthy same-slot data
+    judgment, and no new recovery claim) do not downgrade the slot and do not
+    add another recovery count; the recovered count remains one. A later
+    observed failure or storage defect downgrades the slot normally.
   - Service reflection: `GET /datapan/v1/pipelines/history` events expose
     `recovery_link`, `original_slot_storage`, and `service_reflection`
     separately. `service_reflection` is `unknown` for recovery/fill claims
@@ -373,7 +394,8 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
     and `not_applicable` for ordinary events.
   A later healthy record observed after the two-hour missing deadline without
   any recovery object remains unknown `recovery_link_missing` with
-  `original_verdict: record_missing`.
+  `original_verdict: record_missing`, unless it is a verified re-confirmation
+  success after an already confirmed recovery in the same slot.
 - **Schema version rule**: Health's JSON schema is canonical and v1 is frozen
   once production writes begin. Because v1 uses `additionalProperties: false`,
   any later field addition or semantic/enum change requires a new
@@ -412,7 +434,9 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   `schemas/datapan.pipeline-job-history.v1.schema.json` document with
   `Cache-Control: no-store` and never include DSNs, SQL, or raw rows.
 - **Offline fixtures**: `testdata/pipeline-freshness/job-judgments/` contains
-  synthetic-only judgment arrays for local verification; they are not claims
+  synthetic-only judgment arrays (plus the producer-shaped kosis
+  recovery/replay sequence fixture built with the data producer's judgment
+  builder) for local verification; they are not claims
   about production observations.
 
 ## Dependency observation and incident meaning

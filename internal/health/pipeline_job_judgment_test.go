@@ -1656,7 +1656,7 @@ func TestRecoveryMissingFillMismatchAndScopeAreDistinct(t *testing.T) {
 	assertHistoryEvent(t, outsideFailureHistory, "20261226T0600Z", pipelineVerdictRecoveryScopeUnknown, "scope_unknown", "not_applicable")
 }
 
-func TestWeatherRecoveryRequiresStoredOriginalCycleAndRejectsCopiedStoredAt(t *testing.T) {
+func TestWeatherRecoveryRequiresStoredOriginalCycleAndReceiptEvidence(t *testing.T) {
 	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
 	baseWeather := func(slot, scheduledFor, observedAt, runID, outcome, asOf string, rows int64, refs []string, extra map[string]any) PipelineJobJudgment {
 		overrides := map[string]any{
@@ -1743,7 +1743,8 @@ func TestWeatherRecoveryRequiresStoredOriginalCycleAndRejectsCopiedStoredAt(t *t
 		t.Fatalf("12/28 storage unverified event missing: %+v", hist.Events)
 	}
 
-	// Stored timestamp copied from original failure end time is not storage confirmation.
+	// A receiptless stored timestamp, including a copy of the original failure
+	// end time, is not storage confirmation.
 	copiedStoredAt := baseWeather("20261228T0000Z", "2026-12-28T12:09:00Z", "2026-12-28T12:20:00Z", "run-recovery-copied", "success", "2026-12-28", 910,
 		[]string{"2026-12-28T00:00:00Z", "2026-12-28T06:00:00Z", "2026-12-28T12:00:00Z", "2026-12-28T18:00:00Z"}, map[string]any{
 			"recovery": map[string]any{
@@ -1753,13 +1754,15 @@ func TestWeatherRecoveryRequiresStoredOriginalCycleAndRejectsCopiedStoredAt(t *t
 		})
 	failureEndTime := rt("2026-12-28T08:35:00Z")
 	copiedStoredAt.Storage.StoredAt = &failureEndTime
+	copiedStoredAt.Storage.ReceiptKind = ""
 	evCopied := evaluateActiveJob("weather_ecmwf_forecast_collection", def, []PipelineJobJudgment{baseline, failure, copiedStoredAt}, from, to, now)
 	if evCopied.Verdict.RecoveredSlots != 0 || evCopied.Verdict.Verdict != pipelineVerdictRecoveryStorageUnverified {
-		t.Fatalf("copied original-failure stored_at was accepted as recovery: %+v", evCopied.Verdict)
+		t.Fatalf("receiptless copied original-failure stored_at was accepted as recovery: %+v", evCopied.Verdict)
 	}
 
 	// Valid original-cycle storage confirmed and recovery observed later is
-	// matched by original slot, not by its later scheduled_for.
+	// matched by original slot, not by its later scheduled_for. Reusing a
+	// stored artifact stores it before the recovery run ends, which is normal.
 	validRecovery := baseWeather("20261228T0000Z", "2026-12-28T12:09:00Z", "2026-12-28T12:20:00Z", "run-recovery-valid", "success", "2026-12-28", 910,
 		[]string{"2026-12-28T00:00:00Z", "2026-12-28T06:00:00Z", "2026-12-28T12:00:00Z", "2026-12-28T18:00:00Z"}, map[string]any{
 			"recovery": map[string]any{
@@ -1767,7 +1770,7 @@ func TestWeatherRecoveryRequiresStoredOriginalCycleAndRejectsCopiedStoredAt(t *t
 				"original_slot": "20261228T0000Z", "stored_original_slot": "20261228T0000Z",
 			},
 		})
-	validStoredAt := rt("2026-12-28T12:20:00Z")
+	validStoredAt := rt("2026-12-28T12:00:00Z")
 	validRecovery.Storage.StoredAt = &validStoredAt
 	validHist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: to, Limit: 100}, []PipelineJobJudgment{baseline, failure, validRecovery}, now)
 	validateHistoryDocument(t, validHist)
@@ -2275,5 +2278,136 @@ func TestExecutionTransitionsFillTimingAndRepeatAcrossWindowBoundary(t *testing.
 	earlyFreshness := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], []PipelineJobJudgment{base, early}, rt("2026-12-26T00:00:00Z"), rt("2026-12-26T12:00:00Z"), rt("2026-12-26T12:00:00Z"))
 	if earlyHistory.SlotSummary.MissingExecutionFilled != 0 || earlyFreshness.Verdict.MissingExecutionFilledSlots != 0 || earlyFreshness.Verdict.Verdict != pipelineVerdictRecoveryLinkMismatch {
 		t.Fatalf("early explicit fill was accepted: history=%+v freshness=%+v", earlyHistory.SlotSummary, earlyFreshness.Verdict)
+	}
+}
+
+func TestBaselineReobservationDoesNotChangeGateOrHistory(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	now := rt("2027-01-04T01:00:00Z")
+	from := now.Add(-pipelineJobStatusLookback)
+	records := make([]PipelineJobJudgment, 0)
+	for cycle := rt("2026-12-26T06:00:00Z"); ; cycle = cycle.Add(6 * time.Hour) {
+		scheduled := cycle.Add(8*time.Hour + 30*time.Minute)
+		observed := scheduled.Add(20 * time.Minute)
+		if observed.After(now) {
+			break
+		}
+		asOf := scheduled.Format("2006-01-02")
+		if scheduled.Equal(rt("2026-12-28T02:30:00Z")) {
+			asOf = "2026-12-27"
+		}
+		id := "baseline-reobserve-weather-" + cycle.Format("20060102T1504Z")
+		rec := parseSynthetic(t, map[string]any{
+			"judgment_id": id, "job": "weather_ecmwf_forecast_collection",
+			"flow_name":       "datapan-job-weather_ecmwf_forecast_collection",
+			"deployment_name": "weather_ecmwf_forecast_collection", "domain": "weather",
+			"slot": cycle.Format("20060102T1504Z"), "observed_at": observed.Format(time.RFC3339),
+			"execution": map[string]any{
+				"flow_run_id": id, "state_name": "Completed", "state_type": "COMPLETED", "outcome": "success",
+				"scheduled_for": scheduled.Format(time.RFC3339), "started_at": scheduled.Format(time.RFC3339),
+				"ended_at": scheduled.Add(5 * time.Minute).Format(time.RFC3339), "auto_scheduled": true,
+			},
+			"storage": map[string]any{
+				"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("a", 64),
+				"stored_at": observed.Add(-time.Minute).Format(time.RFC3339), "rows": int64(900), "location_class": "hf_bucket",
+				"expected_outputs": int64(3), "complete_outputs": int64(3), "zero_row_outputs": int64(0),
+			},
+			"data": map[string]any{"as_of": asOf, "as_of_basis": "synthetic_unit", "row_count": int64(900), "reference_times": []string{cycle.Format(time.RFC3339)}},
+			"schedule": map[string]any{
+				"cron": "30 2,8,14,20 * * *", "timezone": "UTC", "approved_state": "active",
+				"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-23T07:21:00Z",
+			},
+			"validity": map[string]any{
+				"freshness_valid_until": observed.Add(36 * time.Hour).Format(time.RFC3339),
+				"grace_seconds":         int64(7200), "next_scheduled_at": scheduled.Add(6 * time.Hour).Format(time.RFC3339),
+			},
+		})
+		records = append(records, rec)
+	}
+	repeat := records[0]
+	repeat.JudgmentID = "baseline-reobserve-older-execution-later-observation"
+	repeat.ObservedAt = rt("2026-12-27T23:00:00Z")
+	withRepeat := append(append([]PipelineJobJudgment(nil), records...), repeat)
+	statusBase := EvaluatePipelineJobFreshness(records, nil, now)
+	statusRepeat := EvaluatePipelineJobFreshness(withRepeat, nil, now)
+	gateBase := EvaluatePipelineReleaseGate(statusBase, []string{"weather"})
+	gateRepeat := EvaluatePipelineReleaseGate(statusRepeat, []string{"weather"})
+	histBase := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 500}, records, now)
+	histRepeat := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 500}, withRepeat, now)
+	if gateBase.GatePassed != gateRepeat.GatePassed || statusBase.Domains[0].State != statusRepeat.Domains[0].State ||
+		statusBase.Domains[0].Reason != statusRepeat.Domains[0].Reason ||
+		stringMustJSON(t, histBase) != stringMustJSON(t, histRepeat) {
+		t.Fatalf("older execution reobservation changed output: gates=%v/%v states=%s/%s", gateBase.GatePassed, gateRepeat.GatePassed, statusBase.Domains[0].State, statusRepeat.Domains[0].State)
+	}
+}
+
+func TestRepeatedStateTransitionAndEarlierRecoveryMeaningStayStable(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "stable-base", "success", "2026-12-27", 500, nil)
+	pending := researchTestRecord(t, "20261228T0600Z", rt("2026-12-28T06:00:00Z"), rt("2026-12-28T06:15:00Z"), "stable-run", "success", "2026-12-28", 500, map[string]any{
+		"judgment_id": "stable-pending", "storage": map[string]any{"status": "unknown"},
+		"data": map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	verified := researchTestRecord(t, "20261228T0600Z", rt("2026-12-28T06:00:00Z"), rt("2026-12-28T06:40:00Z"), "stable-run", "success", "2026-12-28", 500, map[string]any{
+		"judgment_id": "stable-verified",
+	})
+	again := pending
+	again.JudgmentID = "stable-pending-again"
+	again.ObservedAt = rt("2026-12-28T06:50:00Z")
+	from, to := rt("2026-12-28T00:00:00Z"), rt("2026-12-28T07:00:00Z")
+	ev := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"],
+		[]PipelineJobJudgment{again, base, verified, pending}, from, to, to)
+	hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100},
+		[]PipelineJobJudgment{again, base, verified, pending}, to)
+	validateHistoryDocument(t, hist)
+	slotEvents := []string{}
+	for _, event := range hist.Events {
+		if event.Slot == "20261228T0600Z" {
+			slotEvents = append(slotEvents, event.ObservedAt+" "+event.Verdict)
+		}
+	}
+	if len(slotEvents) != 3 || slotEvents[0] != "2026-12-28T06:15:00Z storage_unknown" ||
+		slotEvents[1] != "2026-12-28T06:40:00Z healthy" || slotEvents[2] != "2026-12-28T06:50:00Z storage_unknown" {
+		t.Fatalf("return-to-prior-state transitions lost: events=%v verdict=%+v", slotEvents, ev.Verdict)
+	}
+	if ev.Verdict.Verdict != pipelineVerdictStorageUnknown {
+		t.Fatalf("latest state must be unknown after return transition: %+v", ev.Verdict)
+	}
+
+	// An earlier transition keeps the meaning it had at its own time even
+	// when a later observation of the same execution is included.
+	recoveryBase := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "stable-rec-base", "success", "2026-12-27", 500, nil)
+	recoveryFailed := researchTestRecord(t, "20261228T0600Z", rt("2026-12-28T06:00:00Z"), rt("2026-12-28T06:40:00Z"), "stable-rec-orig", "failed", "", 0, nil)
+	recoveryDone := researchTestRecord(t, "20261228T0900Z", rt("2026-12-28T09:00:00Z"), rt("2026-12-28T09:10:00Z"), "stable-rec-run", "success", "2026-12-28", 500, map[string]any{
+		"judgment_id": "stable-rec-done",
+		"recovery": map[string]any{
+			"recovery_execution_id": "stable-rec-run", "original_failure_execution_id": "stable-rec-orig",
+			"original_slot": "20261228T0600Z", "stored_original_slot": "20261228T0600Z",
+		},
+	})
+	recoveryLater := researchTestRecord(t, "20261228T0900Z", rt("2026-12-28T09:00:00Z"), rt("2026-12-28T09:20:00Z"), "stable-rec-run", "success", "2026-12-28", 500, map[string]any{
+		"judgment_id": "stable-rec-later", "storage": map[string]any{"status": "unknown"},
+		"data": map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+		"recovery": map[string]any{
+			"recovery_execution_id": "stable-rec-run", "original_failure_execution_id": "stable-rec-orig",
+			"original_slot": "20261228T0600Z", "stored_original_slot": "20261228T0600Z",
+		},
+	})
+	recFrom, recNow := rt("2026-12-28T00:00:00Z"), rt("2026-12-28T10:00:00Z")
+	recRows := []PipelineJobJudgment{recoveryBase, recoveryFailed, recoveryDone, recoveryLater}
+	shortHist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: recFrom, To: recoveryDone.ObservedAt, Limit: 100}, recRows, recNow)
+	longHist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: recFrom, To: recNow, Limit: 100}, recRows, recNow)
+	findEvent := func(doc PipelineJobHistoryDocument) PipelineJobHistoryEvent {
+		for _, event := range doc.Events {
+			if event.ObservedAt == recoveryDone.ObservedAt.Format(time.RFC3339) {
+				return event
+			}
+		}
+		return PipelineJobHistoryEvent{}
+	}
+	shortEvent, longEvent := findEvent(shortHist), findEvent(longHist)
+	if shortEvent.Verdict != pipelineVerdictRecovered || shortEvent.RecoveryLink != "confirmed" || shortEvent.OriginalSlotStorage != "confirmed" ||
+		stringMustJSON(t, shortEvent) != stringMustJSON(t, longEvent) {
+		t.Fatalf("earlier recovery transition changed with later observation: short=%+v long=%+v", shortEvent, longEvent)
 	}
 }
