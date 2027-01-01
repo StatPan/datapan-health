@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.datapan.dev/datapan.job-judgment.v1.schema.json",
   "title": "Datapan per-job append-only execution/storage/data judgment record v1",
-  "description": "Health-owned strict contract for one job slot judgment. Health maps the pinned 27 scheduled jobs to domains and ignores schedule-less observe jobs. No credentials, query URLs, raw rows, or storage URIs are permitted.",
+  "description": "Health-owned strict contract for one job slot judgment. Health maps the pinned 27 scheduled jobs to domains and ignores schedule-less observe jobs. No credentials, query URLs, raw rows, or storage URIs are permitted. Optional failure/recovery linkage records original execution ID, recovery execution ID, original interval, and a fixed cause classification with a short secret-free reason. A healthy later execution without an explicit recovery link is never treated as recovery.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -331,6 +331,67 @@
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
         }
       }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original_execution_id",
+        "classification",
+        "reason"
+      ],
+      "properties": {
+        "original_execution_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "classification": {
+          "enum": [
+            "provider_rate_limited",
+            "provider_unavailable",
+            "provider_timeout",
+            "provider_contract_error",
+            "runner_timeout",
+            "runner_interrupted",
+            "runner_error",
+            "storage_missing",
+            "storage_mismatch",
+            "zero_rows",
+            "incomplete_outputs",
+            "schedule_missing",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._:,/-]{0,159}$"
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recovery_execution_id",
+        "original_failure_execution_id",
+        "original_slot"
+      ],
+      "properties": {
+        "recovery_execution_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "original_failure_execution_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "original_slot": {
+          "type": "string",
+          "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+        }
+      }
     }
   },
   "allOf": [
@@ -358,6 +419,51 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "execution": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "failure"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "recovery"
+        ]
+      },
+      "then": {
+        "properties": {
+          "execution": {
+            "properties": {
+              "outcome": {
+                "const": "success"
+              }
+            }
+          }
+        }
+      }
     }
-  ]
+  ],
+  "not": {
+    "required": [
+      "failure",
+      "recovery"
+    ]
+  }
 }

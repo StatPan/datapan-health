@@ -63,6 +63,22 @@ const (
 	pipelineVerdictInvalid                             = "invalid"
 	pipelineVerdictRecordMissing                       = "record_missing"
 	pipelineVerdictRecovered                           = "recovered"
+	pipelineVerdictScheduleHistoryUnknown              = "schedule_history_unknown"
+	pipelineVerdictRecoveryLinkMissing                 = "recovery_link_missing"
+
+	pipelineFailureProviderRateLimited   = "provider_rate_limited"
+	pipelineFailureProviderUnavailable   = "provider_unavailable"
+	pipelineFailureProviderTimeout       = "provider_timeout"
+	pipelineFailureProviderContractError = "provider_contract_error"
+	pipelineFailureRunnerTimeout         = "runner_timeout"
+	pipelineFailureRunnerInterrupted     = "runner_interrupted"
+	pipelineFailureRunnerError           = "runner_error"
+	pipelineFailureStorageMissing        = "storage_missing"
+	pipelineFailureStorageMismatch       = "storage_mismatch"
+	pipelineFailureZeroRows              = "zero_rows"
+	pipelineFailureIncompleteOutputs     = "incomplete_outputs"
+	pipelineFailureScheduleMissing       = "schedule_missing"
+	pipelineFailureUnknown               = "unknown"
 
 	maxPipelineHistoryWindow     = 31 * 24 * time.Hour
 	maxPipelineHistoryEvents     = 200
@@ -83,15 +99,95 @@ var (
 	pipelineJobSlotPattern       = regexp.MustCompile(`^[0-9]{8}T[0-9]{4}Z$`)
 	pipelineJobSHA256Pattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	pipelineJobDatePattern       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	pipelineFailureReasonPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:,/-]{0,159}$`)
 )
+
+type pipelineJobSchedulePeriod struct {
+	cron          string
+	timezone      string
+	effectiveFrom time.Time
+	effectiveTo   *time.Time // exclusive; nil means open-ended
+}
 
 type pipelineJobDefinition struct {
 	domain             string
 	paused             bool
-	cron               string
-	timezone           string
 	expectedOutputs    int
 	referenceCycleStep int // hours; 0 means the scheduled time is the target reference time
+	schedules          []pipelineJobSchedulePeriod
+}
+
+// pipelineScheduleHistoryStart is the earliest time for which the pinned
+// schedule history is known. Read-only Prefect metadata observed on
+// 2027-01-02 shows all 27 scheduled deployments created on 2026-12-23 around
+// 07:20 UTC; before that point the schedule history is unknown and must be
+// reported as unknown rather than evaluated against the current cron.
+var pipelineScheduleHistoryStart = time.Date(2026, 12, 23, 7, 21, 0, 0, time.UTC)
+
+// Prefect auto-scheduled flow runs show research_paper_collection on
+// 2026-12-24..29 at 06:00 UTC and from 2026-12-30 at 06:23 UTC; the other 26
+// jobs kept one time-of-day throughout the observed 2026-12-23..2027-01-02
+// period. The schedule row was recreated for all deployments on 2026-12-30
+// with the same cron/timezone except for this documented research change.
+var pipelineResearchNewScheduleFrom = time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+
+func pipelineSingleSchedule(cron, timezone string) []pipelineJobSchedulePeriod {
+	return []pipelineJobSchedulePeriod{{
+		cron:          cron,
+		timezone:      timezone,
+		effectiveFrom: pipelineScheduleHistoryStart,
+	}}
+}
+
+func pipelineRecoverySchedule() []pipelineJobSchedulePeriod {
+	oldEnd := pipelineResearchNewScheduleFrom
+	return []pipelineJobSchedulePeriod{
+		{
+			cron:          "0 6 * * *",
+			timezone:      "UTC",
+			effectiveFrom: pipelineScheduleHistoryStart,
+			effectiveTo:   &oldEnd,
+		},
+		{
+			cron:          "23 6 * * *",
+			timezone:      "UTC",
+			effectiveFrom: pipelineResearchNewScheduleFrom,
+		},
+	}
+}
+
+func (d pipelineJobDefinition) currentSchedule() pipelineJobSchedulePeriod {
+	if len(d.schedules) == 0 {
+		return pipelineJobSchedulePeriod{}
+	}
+	return d.schedules[len(d.schedules)-1]
+}
+
+func (d pipelineJobDefinition) scheduleAt(t time.Time) (pipelineJobSchedulePeriod, bool) {
+	t = t.UTC()
+	for _, period := range d.schedules {
+		if t.Before(period.effectiveFrom) {
+			continue
+		}
+		if period.effectiveTo != nil && !t.Before(*period.effectiveTo) {
+			continue
+		}
+		return period, true
+	}
+	return pipelineJobSchedulePeriod{}, false
+}
+
+func (d pipelineJobDefinition) historyKnownFrom() time.Time {
+	if len(d.schedules) == 0 {
+		return time.Time{}
+	}
+	earliest := d.schedules[0].effectiveFrom
+	for _, period := range d.schedules[1:] {
+		if period.effectiveFrom.Before(earliest) {
+			earliest = period.effectiveFrom
+		}
+	}
+	return earliest
 }
 
 // pipelineScheduledJobDefinitions is the pinned 27-job scheduled population.
@@ -100,39 +196,39 @@ type pipelineJobDefinition struct {
 // healthy or failed.
 var pipelineScheduledJobDefinitions = map[string]pipelineJobDefinition{
 	// assembly
-	"peti_disclosure": {domain: "assembly", cron: "0 16 * * 0", timezone: "UTC", expectedOutputs: 1},
+	"peti_disclosure": {domain: "assembly", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 16 * * 0", "UTC")},
 	// legal
-	"legal_lawpy_surface": {domain: "legal", cron: "15 3 * * *", timezone: "Asia/Seoul", expectedOutputs: 1},
+	"legal_lawpy_surface": {domain: "legal", expectedOutputs: 1, schedules: pipelineSingleSchedule("15 3 * * *", "Asia/Seoul")},
 	// camping
-	"camping_api_facade_contract":              {domain: "camping", paused: true, cron: "30 4 * * *", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"camping_gocamping_public_html_collection": {domain: "camping", cron: "30 23 * * 0", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"camping_gocamping_raw_collection":         {domain: "camping", cron: "20 4 * * *", timezone: "Asia/Seoul", expectedOutputs: 1},
+	"camping_api_facade_contract":              {domain: "camping", paused: true, expectedOutputs: 1, schedules: pipelineSingleSchedule("30 4 * * *", "Asia/Seoul")},
+	"camping_gocamping_public_html_collection": {domain: "camping", expectedOutputs: 1, schedules: pipelineSingleSchedule("30 23 * * 0", "Asia/Seoul")},
+	"camping_gocamping_raw_collection":         {domain: "camping", expectedOutputs: 1, schedules: pipelineSingleSchedule("20 4 * * *", "Asia/Seoul")},
 	// fsc
-	"fsc_bs_collection":                 {domain: "fsc", cron: "0 17 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"fsc_corp_outline_collection":       {domain: "fsc", cron: "0 14 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"fsc_inco_stat_collection":          {domain: "fsc", cron: "0 16 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"fsc_stock_market_index_collection": {domain: "fsc", cron: "0 14 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"fsc_stock_price_collection":        {domain: "fsc", cron: "0 14 * * 2-6", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"fsc_summ_fina_stat_collection":     {domain: "fsc", cron: "0 15 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"krx_listed_info_collection":        {domain: "fsc", cron: "0 6 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"yfinance_stock_price_collection":   {domain: "fsc", cron: "0 2 * * *", timezone: "Asia/Seoul", expectedOutputs: 1},
+	"fsc_bs_collection":                 {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 17 * * 1-5", "Asia/Seoul")},
+	"fsc_corp_outline_collection":       {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 14 * * 1-5", "Asia/Seoul")},
+	"fsc_inco_stat_collection":          {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 16 * * 1-5", "Asia/Seoul")},
+	"fsc_stock_market_index_collection": {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 14 * * 1-5", "Asia/Seoul")},
+	"fsc_stock_price_collection":        {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 14 * * 2-6", "Asia/Seoul")},
+	"fsc_summ_fina_stat_collection":     {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 15 * * 1-5", "Asia/Seoul")},
+	"krx_listed_info_collection":        {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 6 * * 1-5", "Asia/Seoul")},
+	"yfinance_stock_price_collection":   {domain: "fsc", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 2 * * *", "Asia/Seoul")},
 	// macro
-	"china_nbs_macro_collection":          {domain: "macro", cron: "30 9 * * *", timezone: "UTC", expectedOutputs: 1},
-	"ecos_macro_collection":               {domain: "macro", cron: "0 10 * * *", timezone: "UTC", expectedOutputs: 1},
-	"fred_macro_collection":               {domain: "macro", cron: "30 8 * * *", timezone: "UTC", expectedOutputs: 1},
-	"kofia_market_flow_collection":        {domain: "macro", cron: "0 19 * * 1-5", timezone: "UTC", expectedOutputs: 1},
-	"kosis_industry_collection":           {domain: "macro", cron: "0 9 28-31 * *", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"macro_daily_pulse":                   {domain: "macro", cron: "0 20 * * 1-5", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"macro_regime_analysis":               {domain: "macro", paused: true, cron: "0 21 * * 0", timezone: "Asia/Seoul", expectedOutputs: 1},
-	"semiconductor_proxy_fred_collection": {domain: "macro", cron: "40 8 * * *", timezone: "UTC", expectedOutputs: 1},
-	"yfinance_macro_collection":           {domain: "macro", cron: "0 8 * * 1-6", timezone: "Asia/Seoul", expectedOutputs: 1},
+	"china_nbs_macro_collection":          {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("30 9 * * *", "UTC")},
+	"ecos_macro_collection":               {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 10 * * *", "UTC")},
+	"fred_macro_collection":               {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("30 8 * * *", "UTC")},
+	"kofia_market_flow_collection":        {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 19 * * 1-5", "UTC")},
+	"kosis_industry_collection":           {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 9 28-31 * *", "Asia/Seoul")},
+	"macro_daily_pulse":                   {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 20 * * 1-5", "Asia/Seoul")},
+	"macro_regime_analysis":               {domain: "macro", paused: true, expectedOutputs: 1, schedules: pipelineSingleSchedule("0 21 * * 0", "Asia/Seoul")},
+	"semiconductor_proxy_fred_collection": {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("40 8 * * *", "UTC")},
+	"yfinance_macro_collection":           {domain: "macro", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 8 * * 1-6", "Asia/Seoul")},
 	// weather
-	"weather_ecmwf_forecast_collection": {domain: "weather", cron: "30 2,8,14,20 * * *", timezone: "UTC", expectedOutputs: 3, referenceCycleStep: 6},
-	"weather_ecmwf_publication_quality": {domain: "weather", paused: true, cron: "0 3,9,15,21 * * *", timezone: "UTC", expectedOutputs: 1},
+	"weather_ecmwf_forecast_collection": {domain: "weather", expectedOutputs: 3, referenceCycleStep: 6, schedules: pipelineSingleSchedule("30 2,8,14,20 * * *", "UTC")},
+	"weather_ecmwf_publication_quality": {domain: "weather", paused: true, expectedOutputs: 1, schedules: pipelineSingleSchedule("0 3,9,15,21 * * *", "UTC")},
 	// other agreed domains (history only; public 5-domain response stays fixed)
-	"realestate_apt_trade_collection": {domain: "realestate", cron: "0 6 10 * *", timezone: "UTC", expectedOutputs: 1},
-	"research_paper_collection":       {domain: "research", cron: "23 6 * * *", timezone: "UTC", expectedOutputs: 1},
-	"support_program_collection":      {domain: "support", cron: "0 1 * * *", timezone: "Asia/Seoul", expectedOutputs: 1},
+	"realestate_apt_trade_collection": {domain: "realestate", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 6 10 * *", "UTC")},
+	"research_paper_collection":       {domain: "research", expectedOutputs: 1, schedules: pipelineRecoverySchedule()},
+	"support_program_collection":      {domain: "support", expectedOutputs: 1, schedules: pipelineSingleSchedule("0 1 * * *", "Asia/Seoul")},
 }
 
 var pipelineKnownJobDomains = map[string]bool{
@@ -187,6 +283,19 @@ type PipelineJobValidity struct {
 	NextScheduledAt     *time.Time
 }
 
+type PipelineJobFailure struct {
+	OriginalExecutionID string
+	Classification      string
+	Reason              string
+}
+
+type PipelineJobRecovery struct {
+	RecoveryExecutionID        string
+	OriginalFailureExecutionID string
+	OriginalSlot               string
+	OriginalSlotTime           time.Time
+}
+
 type PipelineJobJudgment struct {
 	JudgmentID     string
 	Job            string
@@ -201,6 +310,8 @@ type PipelineJobJudgment struct {
 	Data           PipelineJobData
 	Schedule       PipelineJobSchedule
 	Validity       PipelineJobValidity
+	Failure        *PipelineJobFailure
+	Recovery       *PipelineJobRecovery
 	Previous       *PipelineJobJudgment
 }
 
@@ -250,6 +361,18 @@ type pipelineJobValidityWire struct {
 	NextScheduledAt     *string `json:"next_scheduled_at"`
 }
 
+type pipelineJobFailureWire struct {
+	OriginalExecutionID string `json:"original_execution_id"`
+	Classification      string `json:"classification"`
+	Reason              string `json:"reason"`
+}
+
+type pipelineJobRecoveryWire struct {
+	RecoveryExecutionID        string `json:"recovery_execution_id"`
+	OriginalFailureExecutionID string `json:"original_failure_execution_id"`
+	OriginalSlot               string `json:"original_slot"`
+}
+
 type pipelineJobJudgmentWire struct {
 	Schema         string                   `json:"schema"`
 	JudgmentID     string                   `json:"judgment_id"`
@@ -265,6 +388,8 @@ type pipelineJobJudgmentWire struct {
 	Data           pipelineJobDataWire      `json:"data"`
 	Schedule       pipelineJobScheduleWire  `json:"schedule"`
 	Validity       pipelineJobValidityWire  `json:"validity"`
+	Failure        *pipelineJobFailureWire  `json:"failure"`
+	Recovery       *pipelineJobRecoveryWire `json:"recovery"`
 }
 
 func pipelineJudgmentInvalid(reason string) error {
@@ -326,6 +451,24 @@ func normalizeOptionalPipelineString(raw *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*raw)
+}
+
+func pipelineFailureClassifications() map[string]bool {
+	return map[string]bool{
+		pipelineFailureProviderRateLimited:   true,
+		pipelineFailureProviderUnavailable:   true,
+		pipelineFailureProviderTimeout:       true,
+		pipelineFailureProviderContractError: true,
+		pipelineFailureRunnerTimeout:         true,
+		pipelineFailureRunnerInterrupted:     true,
+		pipelineFailureRunnerError:           true,
+		pipelineFailureStorageMissing:        true,
+		pipelineFailureStorageMismatch:       true,
+		pipelineFailureZeroRows:              true,
+		pipelineFailureIncompleteOutputs:     true,
+		pipelineFailureScheduleMissing:       true,
+		pipelineFailureUnknown:               true,
+	}
 }
 
 func validatePipelineJobAllowedStrings() map[string]bool {
@@ -399,10 +542,18 @@ func ParsePipelineJobJudgmentJSON(raw []byte) (*PipelineJobJudgment, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePipelineJobScheduleAgainstRoster(definition, schedule); err != nil {
+	if err := validatePipelineJobScheduleAgainstRoster(definition, slotTime, schedule); err != nil {
 		return nil, err
 	}
 	validity, err := parsePipelineJobValidityWire(wire.Validity)
+	if err != nil {
+		return nil, err
+	}
+	failure, err := parsePipelineJobFailureWire(wire.Failure, execution)
+	if err != nil {
+		return nil, err
+	}
+	recovery, err := parsePipelineJobRecoveryWire(wire.Recovery, execution, failure, slotTime)
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +571,8 @@ func ParsePipelineJobJudgmentJSON(raw []byte) (*PipelineJobJudgment, error) {
 		Data:           data,
 		Schedule:       schedule,
 		Validity:       validity,
+		Failure:        failure,
+		Recovery:       recovery,
 	}, nil
 }
 
@@ -611,9 +764,75 @@ func parsePipelineJobValidityWire(wire pipelineJobValidityWire) (PipelineJobVali
 	}, nil
 }
 
-func validatePipelineJobScheduleAgainstRoster(definition pipelineJobDefinition, schedule PipelineJobSchedule) error {
-	if schedule.Cron != definition.cron || schedule.Timezone != definition.timezone {
-		return pipelineJudgmentInvalid("schedule_roster_mismatch")
+func parsePipelineJobFailureWire(wire *pipelineJobFailureWire, execution PipelineJobExecution) (*PipelineJobFailure, error) {
+	if wire == nil {
+		if execution.Outcome == pipelineJobOutcomeFailed || execution.Outcome == pipelineJobOutcomeCancelled {
+			return nil, pipelineJudgmentInvalid("missing_failure_cause")
+		}
+		return nil, nil
+	}
+	originalID := strings.TrimSpace(wire.OriginalExecutionID)
+	classification := strings.TrimSpace(wire.Classification)
+	reason := strings.TrimSpace(wire.Reason)
+	if !pipelineJobIdentifierPattern.MatchString(originalID) || execution.FlowRunID == "" || originalID != execution.FlowRunID {
+		return nil, pipelineJudgmentInvalid("invalid_failure_original_execution_id")
+	}
+	if !pipelineFailureClassifications()[classification] {
+		return nil, pipelineJudgmentInvalid("invalid_failure_classification")
+	}
+	if !pipelineFailureReasonPattern.MatchString(reason) || strings.Contains(reason, "://") {
+		return nil, pipelineJudgmentInvalid("invalid_failure_reason")
+	}
+	return &PipelineJobFailure{OriginalExecutionID: originalID, Classification: classification, Reason: reason}, nil
+}
+
+func parsePipelineJobRecoveryWire(wire *pipelineJobRecoveryWire, execution PipelineJobExecution, failure *PipelineJobFailure, slotTime time.Time) (*PipelineJobRecovery, error) {
+	if wire == nil {
+		return nil, nil
+	}
+	if failure != nil {
+		return nil, pipelineJudgmentInvalid("conflicting_failure_and_recovery")
+	}
+	if execution.Outcome != pipelineJobOutcomeSuccess {
+		return nil, pipelineJudgmentInvalid("recovery_requires_success")
+	}
+	recoveryID := strings.TrimSpace(wire.RecoveryExecutionID)
+	originalFailureID := strings.TrimSpace(wire.OriginalFailureExecutionID)
+	originalSlot := strings.TrimSpace(wire.OriginalSlot)
+	if !pipelineJobIdentifierPattern.MatchString(recoveryID) || execution.FlowRunID == "" || recoveryID != execution.FlowRunID {
+		return nil, pipelineJudgmentInvalid("invalid_recovery_execution_id")
+	}
+	if !pipelineJobIdentifierPattern.MatchString(originalFailureID) || originalFailureID == recoveryID {
+		return nil, pipelineJudgmentInvalid("invalid_recovery_original_failure_id")
+	}
+	originalSlotTime, err := parsePipelineJobSlot(originalSlot)
+	if err != nil {
+		return nil, pipelineJudgmentInvalid("invalid_recovery_original_slot")
+	}
+	return &PipelineJobRecovery{
+		RecoveryExecutionID:        recoveryID,
+		OriginalFailureExecutionID: originalFailureID,
+		OriginalSlot:               originalSlot,
+		OriginalSlotTime:           originalSlotTime,
+	}, nil
+}
+
+func validatePipelineJobScheduleAgainstRoster(definition pipelineJobDefinition, slotTime time.Time, schedule PipelineJobSchedule) error {
+	if period, ok := definition.scheduleAt(slotTime); ok {
+		if schedule.Cron != period.cron || schedule.Timezone != period.timezone {
+			return pipelineJudgmentInvalid("schedule_roster_mismatch")
+		}
+	} else {
+		matchedAnyPeriod := false
+		for _, period := range definition.schedules {
+			if schedule.Cron == period.cron && schedule.Timezone == period.timezone {
+				matchedAnyPeriod = true
+				break
+			}
+		}
+		if !matchedAnyPeriod {
+			return pipelineJudgmentInvalid("schedule_roster_mismatch")
+		}
 	}
 	if definition.paused {
 		if schedule.ApprovedState != pipelineScheduleApprovedPaused || schedule.Lifecycle != pipelineLifecyclePausedExpected {

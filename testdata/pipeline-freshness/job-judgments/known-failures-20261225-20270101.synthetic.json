@@ -105,23 +105,23 @@
     "flow_name": "datapan-job-research_paper_collection",
     "deployment_name": "research_paper_collection",
     "domain": "research",
-    "slot": "20261225T0623Z",
-    "observed_at": "2026-12-25T07:03:00Z",
+    "slot": "20261225T0600Z",
+    "observed_at": "2026-12-25T06:40:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-research_paper_collection-0",
       "state_name": "Completed",
       "state_type": "COMPLETED",
       "outcome": "success",
-      "scheduled_for": "2026-12-25T06:23:00Z",
-      "started_at": "2026-12-25T06:23:00Z",
-      "ended_at": "2026-12-25T06:28:00Z",
+      "scheduled_for": "2026-12-25T06:00:00Z",
+      "started_at": "2026-12-25T06:00:00Z",
+      "ended_at": "2026-12-25T06:05:00Z",
       "auto_scheduled": true
     },
     "storage": {
       "status": "verified",
       "receipt_kind": "publish",
       "receipt_sha256": "c416c6436b9d685e226b30230b836824f73097cc9844c1b7be792d21352b6fe9",
-      "stored_at": "2026-12-25T06:29:00Z",
+      "stored_at": "2026-12-25T06:06:00Z",
       "rows": 500,
       "location_class": "hf_bucket",
       "expected_outputs": 1,
@@ -134,7 +134,7 @@
       "row_count": 500
     },
     "schedule": {
-      "cron": "23 6 * * *",
+      "cron": "0 6 * * *",
       "timezone": "UTC",
       "approved_state": "active",
       "deployment_paused": false,
@@ -143,9 +143,9 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-26T19:03:00Z",
+      "freshness_valid_until": "2026-12-26T18:40:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-26T06:23:00Z"
+      "next_scheduled_at": "2026-12-26T06:00:00Z"
     },
     "judgment_id": "cf4360a146fbd6513ddbb31a051e35fb"
   },
@@ -297,7 +297,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-26T16:00:00Z"
     },
-    "judgment_id": "830d154e8b34bdfc80a98ac687d56ad6"
+    "judgment_id": "830d154e8b34bdfc80a98ac687d56ad6",
+    "failure": {
+      "original_execution_id": "synthetic-run-support_program_collection-1",
+      "classification": "runner_error",
+      "reason": "domestic:intake_exit_1_transport"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -347,7 +352,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-26T17:00:00Z"
     },
-    "judgment_id": "41e085d465f656e7537df1a66b2dd41e"
+    "judgment_id": "41e085d465f656e7537df1a66b2dd41e",
+    "failure": {
+      "original_execution_id": "synthetic-run-yfinance_stock_price_collection-1",
+      "classification": "runner_error",
+      "reason": "domestic:validation_exit_1"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -355,16 +365,16 @@
     "flow_name": "datapan-job-research_paper_collection",
     "deployment_name": "research_paper_collection",
     "domain": "research",
-    "slot": "20261226T0623Z",
-    "observed_at": "2026-12-26T07:03:00Z",
+    "slot": "20261226T0600Z",
+    "observed_at": "2026-12-26T06:40:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-research_paper_collection-1",
       "state_name": "Failed",
       "state_type": "FAILED",
       "outcome": "failed",
-      "scheduled_for": "2026-12-26T06:23:00Z",
-      "started_at": "2026-12-26T06:23:00Z",
-      "ended_at": "2026-12-26T06:28:00Z",
+      "scheduled_for": "2026-12-26T06:00:00Z",
+      "started_at": "2026-12-26T06:00:00Z",
+      "ended_at": "2026-12-26T06:05:00Z",
       "auto_scheduled": true
     },
     "storage": {
@@ -384,7 +394,7 @@
       "row_count": null
     },
     "schedule": {
-      "cron": "23 6 * * *",
+      "cron": "0 6 * * *",
       "timezone": "UTC",
       "approved_state": "active",
       "deployment_paused": false,
@@ -393,11 +403,16 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-27T19:03:00Z",
+      "freshness_valid_until": "2026-12-27T18:40:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-27T06:23:00Z"
+      "next_scheduled_at": "2026-12-27T06:00:00Z"
     },
-    "judgment_id": "89e9ea1afae45fa83fe313cb444db760"
+    "judgment_id": "89e9ea1afae45fa83fe313cb444db760",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-1",
+      "classification": "provider_contract_error",
+      "reason": "hf_space:http_409"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -447,7 +462,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-27T08:30:00Z"
     },
-    "judgment_id": "b7ea840baf7732e40291197e3a6fd7b2"
+    "judgment_id": "b7ea840baf7732e40291197e3a6fd7b2",
+    "failure": {
+      "original_execution_id": "synthetic-run-fred_macro_collection-1",
+      "classification": "runner_error",
+      "reason": "runner:incomplete_slot_reconcile"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -497,7 +517,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-27T08:40:00Z"
     },
-    "judgment_id": "5f9e7b64e258099a4b8f03a77fac92ab"
+    "judgment_id": "5f9e7b64e258099a4b8f03a77fac92ab",
+    "failure": {
+      "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-1",
+      "classification": "runner_error",
+      "reason": "runner:incomplete_slot_reconcile"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -605,16 +630,16 @@
     "flow_name": "datapan-job-research_paper_collection",
     "deployment_name": "research_paper_collection",
     "domain": "research",
-    "slot": "20261227T0623Z",
-    "observed_at": "2026-12-27T07:03:00Z",
+    "slot": "20261227T0600Z",
+    "observed_at": "2026-12-27T06:40:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-research_paper_collection-2",
       "state_name": "Failed",
       "state_type": "FAILED",
       "outcome": "failed",
-      "scheduled_for": "2026-12-27T06:23:00Z",
-      "started_at": "2026-12-27T06:23:00Z",
-      "ended_at": "2026-12-27T06:28:00Z",
+      "scheduled_for": "2026-12-27T06:00:00Z",
+      "started_at": "2026-12-27T06:00:00Z",
+      "ended_at": "2026-12-27T06:05:00Z",
       "auto_scheduled": true
     },
     "storage": {
@@ -634,7 +659,7 @@
       "row_count": null
     },
     "schedule": {
-      "cron": "23 6 * * *",
+      "cron": "0 6 * * *",
       "timezone": "UTC",
       "approved_state": "active",
       "deployment_paused": false,
@@ -643,11 +668,16 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-28T19:03:00Z",
+      "freshness_valid_until": "2026-12-28T18:40:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-28T06:23:00Z"
+      "next_scheduled_at": "2026-12-28T06:00:00Z"
     },
-    "judgment_id": "e5df0e2761fbcd71312a9389f69b7bb4"
+    "judgment_id": "e5df0e2761fbcd71312a9389f69b7bb4",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-2",
+      "classification": "provider_contract_error",
+      "reason": "hf_space:http_409"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -697,7 +727,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-28T08:30:00Z"
     },
-    "judgment_id": "7ac0cac94bfd44d459ab99e5754984ae"
+    "judgment_id": "7ac0cac94bfd44d459ab99e5754984ae",
+    "failure": {
+      "original_execution_id": "synthetic-run-fred_macro_collection-2",
+      "classification": "runner_error",
+      "reason": "runner:incomplete_slot_reconcile"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -747,7 +782,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-28T08:40:00Z"
     },
-    "judgment_id": "4bcb79446ca501dcc5b7ada48715ba42"
+    "judgment_id": "4bcb79446ca501dcc5b7ada48715ba42",
+    "failure": {
+      "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-2",
+      "classification": "runner_error",
+      "reason": "runner:incomplete_slot_reconcile"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
@@ -855,23 +895,23 @@
     "flow_name": "datapan-job-research_paper_collection",
     "deployment_name": "research_paper_collection",
     "domain": "research",
-    "slot": "20261228T0623Z",
-    "observed_at": "2026-12-28T07:03:00Z",
+    "slot": "20261228T0600Z",
+    "observed_at": "2026-12-28T06:40:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-research_paper_collection-3",
       "state_name": "Completed",
       "state_type": "COMPLETED",
       "outcome": "success",
-      "scheduled_for": "2026-12-28T06:23:00Z",
-      "started_at": "2026-12-28T06:23:00Z",
-      "ended_at": "2026-12-28T06:28:00Z",
+      "scheduled_for": "2026-12-28T06:00:00Z",
+      "started_at": "2026-12-28T06:00:00Z",
+      "ended_at": "2026-12-28T06:05:00Z",
       "auto_scheduled": true
     },
     "storage": {
       "status": "verified",
       "receipt_kind": "publish",
       "receipt_sha256": "ae4cc064510c3b5326f20860f1bc1bed941208e58ba806d0d858dde97058e813",
-      "stored_at": "2026-12-28T06:29:00Z",
+      "stored_at": "2026-12-28T06:06:00Z",
       "rows": 500,
       "location_class": "hf_bucket",
       "expected_outputs": 1,
@@ -884,7 +924,7 @@
       "row_count": 500
     },
     "schedule": {
-      "cron": "23 6 * * *",
+      "cron": "0 6 * * *",
       "timezone": "UTC",
       "approved_state": "active",
       "deployment_paused": false,
@@ -893,9 +933,9 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-29T19:03:00Z",
+      "freshness_valid_until": "2026-12-29T18:40:00Z",
       "grace_seconds": 7200,
-      "next_scheduled_at": "2026-12-29T06:23:00Z"
+      "next_scheduled_at": "2026-12-29T06:00:00Z"
     },
     "judgment_id": "140d37733f9c9a9a5bfa21daf3555738"
   },
@@ -1105,16 +1145,16 @@
     "flow_name": "datapan-job-research_paper_collection",
     "deployment_name": "research_paper_collection",
     "domain": "research",
-    "slot": "20261229T0623Z",
-    "observed_at": "2026-12-29T07:03:00Z",
+    "slot": "20261229T0600Z",
+    "observed_at": "2026-12-29T06:40:00Z",
     "execution": {
       "flow_run_id": "synthetic-run-research_paper_collection-4",
       "state_name": "Failed",
       "state_type": "FAILED",
       "outcome": "failed",
-      "scheduled_for": "2026-12-29T06:23:00Z",
-      "started_at": "2026-12-29T06:23:00Z",
-      "ended_at": "2026-12-29T06:28:00Z",
+      "scheduled_for": "2026-12-29T06:00:00Z",
+      "started_at": "2026-12-29T06:00:00Z",
+      "ended_at": "2026-12-29T06:05:00Z",
       "auto_scheduled": true
     },
     "storage": {
@@ -1134,7 +1174,7 @@
       "row_count": null
     },
     "schedule": {
-      "cron": "23 6 * * *",
+      "cron": "0 6 * * *",
       "timezone": "UTC",
       "approved_state": "active",
       "deployment_paused": false,
@@ -1143,11 +1183,16 @@
       "activated_at": "2026-12-01T00:00:00Z"
     },
     "validity": {
-      "freshness_valid_until": "2026-12-30T19:03:00Z",
+      "freshness_valid_until": "2026-12-30T18:40:00Z",
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-30T06:23:00Z"
     },
-    "judgment_id": "1ebb06547fb73e85800470a53da2a968"
+    "judgment_id": "1ebb06547fb73e85800470a53da2a968",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-4",
+      "classification": "provider_rate_limited",
+      "reason": "arxiv:provider_http_429"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",

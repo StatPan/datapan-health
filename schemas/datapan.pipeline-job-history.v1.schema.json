@@ -221,7 +221,9 @@
               "recovered",
               "no_expected_slot_in_window",
               "judgment_history_unavailable",
-              "judgment_history_invalid"
+              "judgment_history_invalid",
+              "schedule_history_unknown",
+              "recovery_link_missing"
             ]
           },
           "original_verdict": {
@@ -252,7 +254,9 @@
               "recovered",
               "no_expected_slot_in_window",
               "judgment_history_unavailable",
-              "judgment_history_invalid"
+              "judgment_history_invalid",
+              "schedule_history_unknown",
+              "recovery_link_missing"
             ]
           },
           "recovered": {

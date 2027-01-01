@@ -287,17 +287,53 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   The relation must expose `judgment_id`, `job`, `domain`, `slot`, `observed_at`,
   and `judgment` (strict judgment JSON); rows whose columns disagree with the
   embedded judgment fail closed. Judgment production and database account
-  provisioning remain platform-owned.
+  provisioning remain platform-owned. The product `datapan` database does not
+  yet contain `dataops.pipeline_job_judgments`; access is requested separately
+  on infra #2985 (read-only Health account and private connection path only).
 - **Strict job judgment**: one JSON record matches
   `schemas/datapan.job-judgment.v1.schema.json` and includes an execution
   outcome, storage confirmation, data date and `reference_times` when known,
-  schedule lifecycle, validity window, and observed timestamp. Unknown jobs,
-  rows over 32 KiB, unsupported fields, or schedule/timezone changes against
-  the pinned roster fail closed. The pinned scheduled population is 27 jobs
-  (24 active, 3 paused); schedule-less observe jobs are excluded. Weather
-  requires three complete outputs and a target source reference cycle six hours
-  aligned to the scheduled slot; zero rows, missing target reference time, or
-  incomplete outputs are distinguished from healthy execution success.
+  schedule lifecycle, validity window, observed timestamp, and optional
+  `failure` / `recovery` linkage objects. Unknown jobs, rows over 32 KiB,
+  unsupported fields, or schedule/timezone changes against the effective
+  pinned schedule period fail closed. The pinned scheduled population is 27
+  jobs (24 active, 3 paused); schedule-less observe jobs are excluded. Weather
+  requires three complete outputs and a target source reference cycle six
+  hours aligned to the scheduled slot; zero rows, missing target reference
+  time, or incomplete outputs are distinguished from healthy execution
+  success.
+- **Schedule history periods**: effective `[start, end)` periods are pinned per
+  job. Read-only Prefect metadata checked on 2027-01-02 shows all 27 scheduled
+  deployments created on 2026-12-23 around 07:20 UTC; 26 jobs kept one
+  time-of-day throughout 2026-12-23..2027-01-02 (paused and monthly jobs have
+  no periodic auto-scheduled runs in that window). Research used
+  `0 6 * * *` UTC through 2026-12-29 (2026-12-26..29 observed as 06:00 UTC) and
+  `23 6 * * *` UTC from 2026-12-30. The pinned known-history start is
+  2026-12-23T07:21:00Z; earlier periods are unknown. An evaluation window that
+  touches unknown schedule history returns `schedule_history_unknown` (state
+  unknown) in freshness and `slot_unknown` events in history instead of
+  applying the current cron to the past.
+- **Failure and recovery linkage**: a `failure` object carries
+  `original_execution_id` (must match `execution.flow_run_id`),
+  `classification` (fixed enum), and a short safe `reason` with no URLs,
+  query strings, credentials, or raw rows; failed/cancelled outcomes require
+  it. A `recovery` object carries `recovery_execution_id` (must match the
+  succeeding `execution.flow_run_id`), `original_failure_execution_id`, and
+  `original_slot`. The original slot attaches the recovery to the original
+  interval even when the recovery ran later. A later healthy record is counted
+  `recovered` only with a valid explicit recovery link; otherwise the slot is
+  reported unknown with `recovery_link_missing`, never `recovered`. If the
+  referenced original failure judgment is present it must precede the recovery
+  and be non-healthy; explicit linkage naming the original failure execution
+  and slot also supports a missing-to-recovered transition when the original
+  row predates the window or was absent.
+- **Schema version rule**: Health's JSON schema is canonical and v1 is frozen
+  once production writes begin. Because v1 uses `additionalProperties: false`,
+  any later field addition or semantic/enum change requires a new
+  `datapan.job-judgment/v2` version and coordinated reader/writer rollout;
+  readers reject unknown versions. As of this change no production
+  `dataops.pipeline_job_judgments` table/rows exist, so the failure/recovery
+  fields are finalized into v1 before the table is created.
 - **Freshness**: `/datapan/v1/pipelines` evaluates the rolling seven-day lookback.
   A missing expected slot after a two-hour grace is recorded as
   `record_missing` instead of being hidden by healthy neighbors. An expired

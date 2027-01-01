@@ -2,6 +2,7 @@ package health
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -131,34 +132,92 @@ func (spec pipelineCronSpec) matches(local time.Time) bool {
 	return domMatch || dowMatch
 }
 
-func pipelineExpectedSlots(job string, from, to time.Time) ([]time.Time, error) {
+func pipelineUnknownScheduleCoverage(definition pipelineJobDefinition, from, to time.Time) bool {
+	if len(definition.schedules) == 0 {
+		return true
+	}
+	from = from.UTC()
+	to = to.UTC()
+	if to.Before(from) {
+		return true
+	}
+	periods := append([]pipelineJobSchedulePeriod(nil), definition.schedules...)
+	sort.Slice(periods, func(i, j int) bool {
+		return periods[i].effectiveFrom.Before(periods[j].effectiveFrom)
+	})
+	cursor := from
+	for _, period := range periods {
+		periodEnd := to.Add(time.Minute)
+		if period.effectiveTo != nil && period.effectiveTo.UTC().Before(periodEnd) {
+			periodEnd = period.effectiveTo.UTC()
+		}
+		if !periodEnd.After(cursor) {
+			continue
+		}
+		if period.effectiveFrom.UTC().After(cursor) {
+			return true
+		}
+		cursor = periodEnd
+		if cursor.After(to) {
+			return false
+		}
+	}
+	return !cursor.After(to)
+}
+
+func pipelineExpectedSlots(job string, from, to time.Time) ([]time.Time, bool, error) {
 	definition, ok := pipelineScheduledJobDefinitions[job]
 	if !ok {
-		return nil, pipelineJudgmentInvalid("unknown_job")
+		return nil, false, pipelineJudgmentInvalid("unknown_job")
 	}
 	if from.IsZero() || to.IsZero() || to.Before(from) {
-		return nil, pipelineJudgmentInvalid("invalid_slot_window")
+		return nil, false, pipelineJudgmentInvalid("invalid_slot_window")
 	}
-	spec, err := parsePipelineCron(definition.cron)
-	if err != nil {
-		return nil, err
-	}
-	location, err := time.LoadLocation(definition.timezone)
-	if err != nil {
-		return nil, fmt.Errorf("load timezone: %w", err)
-	}
+	unknownCoverage := pipelineUnknownScheduleCoverage(definition, from, to)
 	start := from.UTC()
 	if start.Second() != 0 || start.Nanosecond() != 0 {
 		start = start.Truncate(time.Minute).Add(time.Minute)
 	}
 	end := to.UTC()
 	slots := make([]time.Time, 0, 32)
-	for cursor := start; !cursor.After(end); cursor = cursor.Add(time.Minute) {
-		if spec.matches(cursor.In(location)) {
-			slots = append(slots, cursor)
+	seen := make(map[time.Time]bool)
+	periods := append([]pipelineJobSchedulePeriod(nil), definition.schedules...)
+	sort.Slice(periods, func(i, j int) bool {
+		return periods[i].effectiveFrom.Before(periods[j].effectiveFrom)
+	})
+	for _, period := range periods {
+		spec, err := parsePipelineCron(period.cron)
+		if err != nil {
+			return nil, false, err
+		}
+		location, err := time.LoadLocation(period.timezone)
+		if err != nil {
+			return nil, false, fmt.Errorf("load timezone: %w", err)
+		}
+		periodStart := period.effectiveFrom.UTC()
+		if periodStart.Second() != 0 || periodStart.Nanosecond() != 0 {
+			periodStart = periodStart.Truncate(time.Minute).Add(time.Minute)
+		}
+		cursor := start
+		if periodStart.After(cursor) {
+			cursor = periodStart
+		}
+		var periodEnd time.Time
+		if period.effectiveTo != nil {
+			periodEnd = period.effectiveTo.UTC()
+		}
+		for ; !cursor.After(end); cursor = cursor.Add(time.Minute) {
+			if !periodEnd.IsZero() && !cursor.Before(periodEnd) {
+				break
+			}
+			if spec.matches(cursor.In(location)) && !seen[cursor] {
+				seen[cursor] = true
+				slots = append(slots, cursor)
+			}
 		}
 	}
-	return slots, nil
+	sort.Slice(slots, func(i, j int) bool { return slots[i].Before(slots[j]) })
+	return slots, unknownCoverage, nil
 }
 
 func pipelineSlotKey(t time.Time) string {

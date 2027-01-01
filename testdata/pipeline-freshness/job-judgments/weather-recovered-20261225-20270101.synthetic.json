@@ -220,7 +220,12 @@
       "grace_seconds": 7200,
       "next_scheduled_at": "2026-12-27T02:30:00Z"
     },
-    "judgment_id": "57b15e743b7b36ad0f9382a26270b950"
+    "judgment_id": "57b15e743b7b36ad0f9382a26270b950",
+    "recovery": {
+      "recovery_execution_id": "synthetic-run-weather_ecmwf_forecast_collection-999",
+      "original_failure_execution_id": "synthetic-run-weather_ecmwf_forecast_collection-2",
+      "original_slot": "20261226T0000Z"
+    }
   },
   {
     "schema": "datapan.job-judgment/v1",
