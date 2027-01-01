@@ -245,8 +245,13 @@ func shouldCountMissingSlot(slotTime, now time.Time) bool {
 	return !slotTime.Add(pipelineJobMissingGrace).After(now.UTC())
 }
 
+// pipelineJudgmentContentOrderKey is a deterministic semantic tie-breaker that
+// deliberately excludes judgment_id, observation time, and observation
+// ancestry. Equal-instant records must never derive meaning from judgment_id.
 func pipelineJudgmentContentOrderKey(record PipelineJobJudgment) string {
 	copyRecord := record
+	copyRecord.JudgmentID = ""
+	copyRecord.ObservedAt = time.Time{}
 	copyRecord.Previous = nil
 	raw, err := json.Marshal(copyRecord)
 	if err != nil {
@@ -261,9 +266,6 @@ func sortedJobRecords(records []PipelineJobJudgment) []PipelineJobJudgment {
 		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
 			return out[i].ObservedAt.Before(out[j].ObservedAt)
 		}
-		if out[i].JudgmentID != out[j].JudgmentID {
-			return out[i].JudgmentID < out[j].JudgmentID
-		}
 		if out[i].Slot != out[j].Slot {
 			return out[i].Slot < out[j].Slot
 		}
@@ -272,17 +274,13 @@ func sortedJobRecords(records []PipelineJobJudgment) []PipelineJobJudgment {
 	return out
 }
 
+// recordPrecedes reports strictly earlier observation time. Records at the
+// same instant are one batch and never precede one another by judgment_id.
 func recordPrecedes(a, b *PipelineJobJudgment) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if !a.ObservedAt.Equal(b.ObservedAt) {
-		return a.ObservedAt.Before(b.ObservedAt)
-	}
-	if a.JudgmentID != b.JudgmentID {
-		return a.JudgmentID < b.JudgmentID
-	}
-	return false
+	return a.ObservedAt.Before(b.ObservedAt)
 }
 
 // pipelineRecoveryOriginalSlotExpected reports whether the original slot

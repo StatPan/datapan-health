@@ -28,7 +28,11 @@ import (
 //     chronological order, evaluates state(T) once per instant, and records
 //     only changed slot states (including a return to a prior state). Same-
 //     instant observations are one batch and are never ordered by judgment_id;
-//     judgment_id is used only for list output ordering.
+//     judgment_id is used only for list output ordering. Distinct results at
+//     one instant are conflict-unknown with original_verdict
+//     execution_unknown; identical duplicates are not a conflict. A conflict
+//     stays unknown across later ordinary success and clears only on a valid
+//     recovery observed strictly after the conflict.
 //
 //  4. Input row order is irrelevant. Observations are sorted deterministically
 //     by exact timestamp before grouping and every consumer shares state(T).

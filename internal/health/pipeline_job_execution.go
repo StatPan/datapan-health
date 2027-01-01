@@ -34,36 +34,46 @@ func pipelineObservationLess(a, b *PipelineJobJudgment) bool {
 	if !a.ObservedAt.Equal(b.ObservedAt) {
 		return a.ObservedAt.Before(b.ObservedAt)
 	}
-	if a.JudgmentID != b.JudgmentID {
-		return a.JudgmentID < b.JudgmentID
-	}
-	return a.Slot < b.Slot
+	return pipelineJudgmentContentOrderKey(*a) < pipelineJudgmentContentOrderKey(*b)
 }
 
+// earlierFaultBeforeTarget finds the earliest historical fault strictly before
+// target. Same-instant observations are never ordered by judgment_id; if the
+// earliest fault instant itself holds differing fault results, the original
+// verdict is conflict-unknown rather than an arbitrary pick.
 func earlierFaultBeforeTarget(executions []pipelineJobExecution, target *PipelineJobJudgment, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time) (string, bool) {
-	var earliest *PipelineJobJudgment
-	earliestVerdict := ""
+	var earliestTime time.Time
+	verdicts := map[string]bool{}
+	found := false
 	for i := range executions {
 		for j := range executions[i].Observations {
 			other := &executions[i].Observations[j]
-			if target != nil && other.JudgmentID == target.JudgmentID && other.ObservedAt.Equal(target.ObservedAt) {
-				continue
-			}
-			if target != nil && !recordPrecedes(other, target) {
+			if target != nil && !other.ObservedAt.Before(target.ObservedAt) {
 				continue
 			}
 			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevSlotDate, definition, now)
 			if !isHistoricalFaultVerdict(verdict) {
 				continue
 			}
-			if earliest == nil || pipelineObservationLess(other, earliest) {
-				earliest = other
-				earliestVerdict = verdict
+			if !found || other.ObservedAt.Before(earliestTime) {
+				earliestTime = other.ObservedAt
+				verdicts = map[string]bool{verdict: true}
+				found = true
+				continue
+			}
+			if other.ObservedAt.Equal(earliestTime) {
+				verdicts[verdict] = true
 			}
 		}
 	}
-	if earliest != nil {
-		return earliestVerdict, true
+	if !found {
+		return "", false
+	}
+	if len(verdicts) != 1 {
+		return pipelineVerdictExecutionUnknown, true
+	}
+	for verdict := range verdicts {
+		return verdict, true
 	}
 	return "", false
 }
@@ -93,6 +103,8 @@ type pipelineSlotClassification struct {
 	SlotMismatch        bool
 	Reconfirmation      bool
 	Conflict            bool
+	ConflictAt          time.Time
+	ConflictRecordIDs   []string
 }
 
 // pipelineExecutionIsVerifiedReconfirmation reports whether an execution is a
@@ -383,14 +395,14 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 }
 
 func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict string, assessment pipelineRecoveryAssessment, executions []pipelineJobExecution, rec *PipelineJobJudgment, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time) string {
-	if hadEarlierFault {
-		return earlierFaultVerdict
-	}
 	if assessment.OriginalFailure != nil {
 		verdict, _, _, _ := pipelineVerdictFromExecution(assessment.OriginalFailure, prevAsOf, prevDate, definition, now)
 		if verdict != pipelineVerdictHealthy {
 			return verdict
 		}
+	}
+	if hadEarlierFault {
+		return earlierFaultVerdict
 	}
 	for i := range executions {
 		for j := range executions[i].Observations {

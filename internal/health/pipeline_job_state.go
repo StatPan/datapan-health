@@ -18,6 +18,7 @@ type pipelineJobStateSource struct {
 	LoadedLower  time.Time
 	Executions   []pipelinePreparedExecution
 	events       []pipelinePreparedEvent
+	conflicts    map[string][]pipelineInstantConflict
 	hasState     bool
 	lastCutoff   time.Time
 	eventCursor  int
@@ -43,6 +44,19 @@ type pipelinePreparedExecution struct {
 	Key          string
 	Observations []PipelineJobJudgment
 	Snapshots    []pipelinePreparedSnapshot
+}
+
+// pipelineInstantConflict records a same-instant, same-slot batch whose
+// distinct observed results disagree. JudgmentIDs are retained as evidence
+// only; they never choose a winner or affect classification order.
+type pipelineInstantConflict struct {
+	At          time.Time
+	JudgmentIDs []string
+}
+
+type pipelineConflictObservation struct {
+	executionKey string
+	record       *PipelineJobJudgment
 }
 
 type pipelineJobSlotState struct {
@@ -159,6 +173,7 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 		LoadedLower:  loadedLower,
 		Executions:   executions,
 		events:       events,
+		conflicts:    preparePipelineSlotConflicts(executions),
 	}
 }
 
@@ -384,7 +399,12 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			copyValue := *lastGoodAsOf
 			prevAsOf = &copyValue
 		}
-		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, lastGoodSlotDate, s.Definition, cutoff, coverageLower)
+		var slotConflict pipelineInstantConflict
+		hasSlotConflict := false
+		if s.conflicts != nil {
+			slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(plan.key, cutoff)
+		}
+		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, lastGoodSlotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
 		missingByDeadline := classification.MissingByDeadline && !deadline.After(cutoff) && !plan.slotTime.After(cutoff)
 		if missingByDeadline {
 			state.Summary.MissingRecord++
@@ -447,14 +467,19 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 // classifyPipelineSlotState chooses the state of the slot from the complete
 // batch of observations at the latest observation time. Same-time observations
 // are never ordered by judgment_id. When a recovery and verified
-// reconfirmations share one instant they merge to recovered; when the same
-// instant contains contradictory results the slot stays unknown.
-func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []pipelineJobExecution, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
+// reconfirmations share one instant they merge to recovered. Distinct results
+// at one instant are conflict-unknown (original_verdict execution_unknown)
+// and remain conflict-unknown across later ordinary successes; only a valid
+// recovery observed strictly after the conflict clears it.
+func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []pipelineJobExecution, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, conflict pipelineInstantConflict, hasConflict bool) pipelineSlotClassification {
 	if len(executions) == 0 {
 		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, -1, prevAsOf, prevSlotDate, definition, now, coverageLower)
 	}
-	if pipelineSameTimeSlotConflict(executions) {
-		return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+	if hasConflict && !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower) {
+		classification := pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+		classification.ConflictAt = conflict.At
+		classification.ConflictRecordIDs = append([]string(nil), conflict.JudgmentIDs...)
+		return classification
 	}
 	maxEffective := executions[0].EffectiveAt
 	for i := 1; i < len(executions); i++ {
@@ -559,65 +584,134 @@ func pipelineObservationStateCategory(rec *PipelineJobJudgment) string {
 	return "success_verified"
 }
 
-func pipelineSameTimeSlotConflict(executions []pipelineJobExecution) bool {
-	var latestObservation time.Time
-	for i := range executions {
-		for j := range executions[i].Observations {
-			obs := executions[i].Observations[j].ObservedAt
-			if obs.After(latestObservation) {
-				latestObservation = obs
-			}
+func pipelineInstantConflictAt(observations []pipelineConflictObservation) (bool, []string) {
+	if len(observations) == 0 {
+		return false, nil
+	}
+	idSet := map[string]bool{}
+	byExecution := map[string][]PipelineJobJudgment{}
+	for _, observation := range observations {
+		if observation.record == nil {
+			continue
 		}
+		if observation.record.JudgmentID != "" {
+			idSet[observation.record.JudgmentID] = true
+		}
+		byExecution[observation.executionKey] = append(byExecution[observation.executionKey], *observation.record)
 	}
-	if latestObservation.IsZero() {
-		return false
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
 	}
-	type observedState struct {
-		state PipelineJobJudgment
-	}
-	byExecution := map[string][]observedState{}
+	sort.Strings(ids)
 	categories := map[string]bool{}
-	recoveryClaims := 0
 	recoveryExecutions := map[string]bool{}
-	for i := range executions {
-		for j := range executions[i].Observations {
-			rec := executions[i].Observations[j]
-			if !rec.ObservedAt.Equal(latestObservation) {
-				continue
-			}
-			category := pipelineObservationStateCategory(&rec)
-			categories[category] = true
-			if category == "recovery" && !recoveryExecutions[executions[i].Key] {
-				recoveryExecutions[executions[i].Key] = true
-				recoveryClaims++
-			}
-			seen := byExecution[executions[i].Key]
-			distinct := false
-			for _, prior := range seen {
-				if !pipelineExecutionStateSame(prior.state, rec) {
-					distinct = true
+	for executionKey, records := range byExecution {
+		unique := make([]PipelineJobJudgment, 0, len(records))
+		for _, record := range records {
+			duplicate := false
+			for i := range unique {
+				if pipelineExecutionStateSame(unique[i], record) {
+					duplicate = true
 					break
 				}
 			}
-			if distinct {
-				return true
+			if !duplicate {
+				unique = append(unique, record)
 			}
-			byExecution[executions[i].Key] = append(seen, observedState{state: rec})
+		}
+		if len(unique) > 1 {
+			return true, ids
+		}
+		if len(unique) == 0 {
+			continue
+		}
+		category := pipelineObservationStateCategory(&unique[0])
+		categories[category] = true
+		if category == "recovery" {
+			recoveryExecutions[executionKey] = true
 		}
 	}
 	if len(categories) == 0 {
-		return false
+		return false, nil
 	}
 	if len(categories) == 1 {
-		if recoveryClaims > 1 {
+		if categories["recovery"] && len(recoveryExecutions) > 1 {
+			return true, ids
+		}
+		return false, nil
+	}
+	if len(categories) == 2 && categories["recovery"] && categories["success_verified"] && len(recoveryExecutions) == 1 {
+		return false, nil
+	}
+	return true, ids
+}
+
+func preparePipelineSlotConflicts(executions []pipelinePreparedExecution) map[string][]pipelineInstantConflict {
+	buckets := map[string]map[int64][]pipelineConflictObservation{}
+	for i := range executions {
+		for j := range executions[i].Observations {
+			record := &executions[i].Observations[j]
+			slotKey := record.slotLabelKey()
+			byTime := buckets[slotKey]
+			if byTime == nil {
+				byTime = map[int64][]pipelineConflictObservation{}
+				buckets[slotKey] = byTime
+			}
+			ns := record.ObservedAt.UTC().UnixNano()
+			byTime[ns] = append(byTime[ns], pipelineConflictObservation{executionKey: executions[i].Key, record: record})
+		}
+	}
+	out := map[string][]pipelineInstantConflict{}
+	for slotKey, byTime := range buckets {
+		times := make([]int64, 0, len(byTime))
+		for ns := range byTime {
+			times = append(times, ns)
+		}
+		sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+		for _, ns := range times {
+			if conflict, ids := pipelineInstantConflictAt(byTime[ns]); conflict {
+				out[slotKey] = append(out[slotKey], pipelineInstantConflict{At: time.Unix(0, ns).UTC(), JudgmentIDs: ids})
+			}
+		}
+	}
+	return out
+}
+
+func (s *pipelineJobStateSource) latestConflictAtOrBefore(slotKey string, cutoff time.Time) (pipelineInstantConflict, bool) {
+	conflicts := s.conflicts[slotKey]
+	if len(conflicts) == 0 {
+		return pipelineInstantConflict{}, false
+	}
+	index := sort.Search(len(conflicts), func(i int) bool {
+		return conflicts[i].At.After(cutoff)
+	})
+	if index == 0 {
+		return pipelineInstantConflict{}, false
+	}
+	return conflicts[index-1], true
+}
+
+// pipelineConflictResolvedByLaterRecovery reports whether an explicit recovery
+// observed strictly after the conflict instant carries a confirmed original
+// failure link and confirmed original-slot storage. A same-instant recovery or
+// a later ordinary success never resolves a conflict.
+func pipelineConflictResolvedByLaterRecovery(executions []pipelineJobExecution, conflictAt time.Time, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) bool {
+	for i := range executions {
+		exec := &executions[i]
+		if exec.Current == nil || exec.Current.Recovery == nil || exec.EffectiveObservation == nil {
+			continue
+		}
+		if !exec.EffectiveObservation.ObservedAt.After(conflictAt) {
+			continue
+		}
+		rawVerdict, _, _, _ := pipelineVerdictFromExecution(exec.Current, prevAsOf, prevSlotDate, definition, now)
+		assessment := assessRecoveryExecution(exec, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, rawVerdict)
+		if assessment.Outcome == pipelineVerdictRecovered && assessment.LinkState == "confirmed" && assessment.StorageState == "confirmed" {
 			return true
 		}
-		return false
 	}
-	if len(categories) == 2 && categories["recovery"] && categories["success_verified"] && recoveryClaims == 1 {
-		return false
-	}
-	return true
+	return false
 }
 
 func pipelineConflictSlotClassification(slotKey string, slotTime time.Time, executions []pipelineJobExecution, definition pipelineJobDefinition, now time.Time) pipelineSlotClassification {

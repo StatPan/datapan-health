@@ -313,9 +313,17 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   output. Observations sharing one instant are evaluated as one batch, never
   ordered by `judgment_id` (which is used only for list output ordering); a
   recovery and its verified re-confirmations at the same instant merge to a
-  single recovered transition, while contradictory results at the same instant
-  (for example success and failure) remain unknown instead of becoming
-  recovered. A `recovery_link_missing` history event means recovery linkage
+  single recovered transition, while distinct results at the same instant and
+  slot are conflict-unknown: no result is selected, `original_verdict` is
+  `execution_unknown`, all involved record numbers are retained as conflict
+  evidence, and swapping `judgment_id` values never changes verdicts,
+  `original_verdict`, recovery counts, or event order. Identical duplicate
+  results (same content) are not a conflict. A later ordinary success is not a
+  re-confirmation and does not resolve a conflict; the slot stays
+  conflict-unknown with recovered count zero until a recovery observed
+  strictly after the conflict has a matching original failure execution,
+  original slot, and storage receipt. An invalid recovery leaves the conflict
+  unresolved. A `recovery_link_missing` history event means recovery linkage
   was not established at that historical observation time; it is not the
   current state or summary count and is retained when a genuinely earlier
   unlinked success precedes a later confirmed recovery.
