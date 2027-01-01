@@ -340,7 +340,13 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
     and original-slot storage must be confirmed; it is reported separately as
     `missing_execution_filled` (summary counter `missing_execution_filled`,
     event `slot_missing_execution_filled`, `recovered: false`), never as
-    failure `recovered`. If the original slot predates the loaded coverage
+    failure `recovered`. The same separate classification is used without a
+    `recovery` object when a later record carries the expected original slot
+    label, its execution was scheduled for a different (later) time than the
+    original expected run, the slot has no other execution record by the
+    missing deadline, and original-slot storage is confirmed; a late record
+    scheduled for the original run time itself remains
+    `recovery_link_missing` unknown. If the original slot predates the loaded coverage
     (history/source loads include 48 hours before the query window and all
     rows for slots from that lower bound), the absence of a failure record is
     not read as "no execution": the result is unknown

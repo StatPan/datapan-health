@@ -1600,6 +1600,39 @@ func TestRecoveryMissingFillMismatchAndScopeAreDistinct(t *testing.T) {
 		t.Fatalf("missing fill freshness=%+v", fillFresh.Verdict)
 	}
 
+	// Implicit missing-execution fill without any recovery object: a later
+	// scheduled execution assigned to the original slot label, no execution
+	// record at all in the slot, original-slot storage confirmed.
+	implicitFill := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "run-implicit-fill", "success", "2026-12-26", 500, nil)
+	implicitHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: fillTo, Limit: 100}, []PipelineJobJudgment{baseline, implicitFill}, fillNow)
+	validateHistoryDocument(t, implicitHistory)
+	if implicitHistory.SlotSummary.MissingExecutionFilled != 1 || implicitHistory.SlotSummary.Recovered != 0 || implicitHistory.SlotSummary.Unknown != 0 {
+		t.Fatalf("implicit fill history summary=%+v", implicitHistory.SlotSummary)
+	}
+	sawImplicit := false
+	for _, event := range implicitHistory.Events {
+		if event.EventType == "slot_missing_execution_filled" && event.Slot == "20261226T0600Z" {
+			sawImplicit = true
+			if event.Verdict != pipelineVerdictMissingExecutionFilled || event.Recovered || event.RecoveryLink != "none" || event.OriginalSlotStorage != "confirmed" || event.ServiceReflection != "unknown" {
+				t.Fatalf("implicit fill event mismatch: %+v", event)
+			}
+		}
+	}
+	if !sawImplicit {
+		t.Fatalf("implicit fill event missing: %+v", implicitHistory.Events)
+	}
+	implicitFresh := evaluateActiveJob("research_paper_collection", def, []PipelineJobJudgment{baseline, implicitFill}, from, fillTo, fillNow)
+	if implicitFresh.Verdict.MissingExecutionFilledSlots != 1 || implicitFresh.Verdict.RecoveredSlots != 0 || implicitFresh.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
+		t.Fatalf("implicit fill freshness=%+v", implicitFresh.Verdict)
+	}
+	// A late completion scheduled for the original run time stays unknown.
+	lateOriginal := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T09:10:00Z"), "run-late-original", "success", "2026-12-26", 500, nil)
+	lateHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: fillTo, Limit: 100}, []PipelineJobJudgment{baseline, lateOriginal}, fillNow)
+	validateHistoryDocument(t, lateHistory)
+	if lateHistory.SlotSummary.MissingExecutionFilled != 0 || lateHistory.SlotSummary.Unknown != 1 {
+		t.Fatalf("late original execution must stay unknown: %+v", lateHistory.SlotSummary)
+	}
+
 	// Outside loaded coverage: absence of a failure row cannot be read as "no execution".
 	outsideFrom := rt("2027-01-05T09:00:00Z")
 	outsideTo := rt("2027-01-05T11:00:00Z")

@@ -337,11 +337,8 @@ func pipelineLoadedCoverageLower(from time.Time) time.Time {
 // consistency signal: a valid stored result cannot be stamped before the
 // recovery execution itself ended, and a copied original-failure end time is
 // treated as unconfirmed while producer corrections are pending.
-func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
-	if rec == nil || rec.Recovery == nil {
-		return false
-	}
-	if rec.Storage.Status != pipelineStorageVerified {
+func storageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
+	if rec == nil || rec.Storage.Status != pipelineStorageVerified {
 		return false
 	}
 	storedAt := rec.Storage.StoredAt
@@ -361,6 +358,35 @@ func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailur
 		}
 	}
 	return true
+}
+
+func recoveryStorageTimestampConsistent(rec *PipelineJobJudgment, originalFailure *PipelineJobJudgment) bool {
+	if rec == nil || rec.Recovery == nil {
+		return false
+	}
+	return storageTimestampConsistent(rec, originalFailure)
+}
+
+// isImplicitMissingExecutionFill recognizes a later run assigned to an
+// expected original slot without any execution record by its missing deadline:
+// the record carries the original slot label, its execution was scheduled for
+// a different (later) time than the original expected run, no execution record
+// exists in the slot, it is inside loaded coverage, and original-slot storage
+// is confirmed by the healthy unique-target verdict.
+func isImplicitMissingExecutionFill(rec *PipelineJobJudgment, slotRecords []PipelineJobJudgment, slotKey string, expectedSlotTime time.Time, coverageLower time.Time, rawVerdict string, lateMissing bool) bool {
+	if rec == nil || rec.Recovery != nil || rawVerdict != pipelineVerdictHealthy || !lateMissing {
+		return false
+	}
+	if rec.Slot != slotKey || len(slotRecords) != 1 {
+		return false
+	}
+	if rec.scheduledTime().Equal(expectedSlotTime.UTC()) {
+		return false
+	}
+	if expectedSlotTime.Before(coverageLower) {
+		return false
+	}
+	return storageTimestampConsistent(rec, nil)
 }
 
 type pipelineRecoveryAssessment struct {
@@ -715,7 +741,16 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 				}
 			}
 		} else if curVerdict == pipelineVerdictHealthy {
-			if hadEarlierFault || lateMissing {
+			if !hadEarlierFault && isImplicitMissingExecutionFill(latestSlot, slotRecords, key, slotTime, coverageLower, curVerdict, lateMissing) {
+				res.Verdict = pipelineVerdictMissingExecutionFilled
+				res.State = PipelineStateProjectionStalled
+				res.Severity = PipelineSeverityWarn
+				res.Reason = "missing_execution_filled"
+				res.OriginalVerdict = pipelineVerdictRecordMissing
+				res.Recovered = false
+				totalCounts["filled"]++
+				totalCounts["missing"]++
+			} else if hadEarlierFault || lateMissing {
 				res.Verdict = pipelineVerdictRecoveryLinkMissing
 				res.State = PipelineStateUnknown
 				res.Severity = PipelineSeverityUnknown
@@ -751,6 +786,8 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 		updateBaseline := res.Verdict != pipelineVerdictRecoveryLinkMissing
 		if assessment.Claim {
 			updateBaseline = assessment.Outcome == pipelineVerdictRecovered || assessment.Outcome == pipelineVerdictMissingExecutionFilled
+		} else if res.Verdict == pipelineVerdictMissingExecutionFilled {
+			updateBaseline = true
 		}
 		if updateBaseline && recordHasCompleteVerifiedStorage(latestSlot, definition) && latestSlot.Data.AsOf != nil {
 			asOf := latestSlot.Data.AsOf.UTC()
