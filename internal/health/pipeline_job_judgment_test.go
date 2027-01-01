@@ -1600,30 +1600,29 @@ func TestRecoveryMissingFillMismatchAndScopeAreDistinct(t *testing.T) {
 		t.Fatalf("missing fill freshness=%+v", fillFresh.Verdict)
 	}
 
-	// Implicit missing-execution fill without any recovery object: a later
-	// scheduled execution assigned to the original slot label, no execution
-	// record at all in the slot, original-slot storage confirmed.
-	implicitFill := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "run-implicit-fill", "success", "2026-12-26", 500, nil)
-	implicitHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: fillTo, Limit: 100}, []PipelineJobJudgment{baseline, implicitFill}, fillNow)
+	// A success with no recovery object and a later scheduled time assigned
+	// to the original slot label is not inferred as a fill: it stays unknown.
+	unlinkedLater := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "run-unlinked-later", "success", "2026-12-26", 500, nil)
+	implicitHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: fillTo, Limit: 100}, []PipelineJobJudgment{baseline, unlinkedLater}, fillNow)
 	validateHistoryDocument(t, implicitHistory)
-	if implicitHistory.SlotSummary.MissingExecutionFilled != 1 || implicitHistory.SlotSummary.Recovered != 0 || implicitHistory.SlotSummary.Unknown != 0 {
-		t.Fatalf("implicit fill history summary=%+v", implicitHistory.SlotSummary)
+	if implicitHistory.SlotSummary.MissingExecutionFilled != 0 || implicitHistory.SlotSummary.Recovered != 0 || implicitHistory.SlotSummary.Unknown != 1 {
+		t.Fatalf("unlinked later success must stay unknown: %+v", implicitHistory.SlotSummary)
 	}
-	sawImplicit := false
+	sawUnlinked := false
 	for _, event := range implicitHistory.Events {
-		if event.EventType == "slot_missing_execution_filled" && event.Slot == "20261226T0600Z" {
-			sawImplicit = true
-			if event.Verdict != pipelineVerdictMissingExecutionFilled || event.Recovered || event.RecoveryLink != "none" || event.OriginalSlotStorage != "confirmed" || event.ServiceReflection != "unknown" {
-				t.Fatalf("implicit fill event mismatch: %+v", event)
+		if event.Verdict == pipelineVerdictRecoveryLinkMissing && event.Slot == "20261226T0600Z" {
+			sawUnlinked = true
+			if event.Recovered || event.RecoveryLink != "missing" || event.OriginalSlotStorage != "unverified" || event.ServiceReflection != "unknown" || event.OriginalVerdict != pipelineVerdictRecordMissing {
+				t.Fatalf("unlinked later event mismatch: %+v", event)
 			}
 		}
 	}
-	if !sawImplicit {
-		t.Fatalf("implicit fill event missing: %+v", implicitHistory.Events)
+	if !sawUnlinked {
+		t.Fatalf("unlinked later unknown event missing: %+v", implicitHistory.Events)
 	}
-	implicitFresh := evaluateActiveJob("research_paper_collection", def, []PipelineJobJudgment{baseline, implicitFill}, from, fillTo, fillNow)
-	if implicitFresh.Verdict.MissingExecutionFilledSlots != 1 || implicitFresh.Verdict.RecoveredSlots != 0 || implicitFresh.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
-		t.Fatalf("implicit fill freshness=%+v", implicitFresh.Verdict)
+	implicitFresh := evaluateActiveJob("research_paper_collection", def, []PipelineJobJudgment{baseline, unlinkedLater}, from, fillTo, fillNow)
+	if implicitFresh.Verdict.MissingExecutionFilledSlots != 0 || implicitFresh.Verdict.RecoveredSlots != 0 || implicitFresh.Verdict.Verdict != pipelineVerdictRecoveryLinkMissing {
+		t.Fatalf("unlinked later freshness=%+v", implicitFresh.Verdict)
 	}
 	// A late completion scheduled for the original run time stays unknown.
 	lateOriginal := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T09:10:00Z"), "run-late-original", "success", "2026-12-26", 500, nil)
@@ -1938,7 +1937,7 @@ func TestRepeatedFillObservationAndScheduledSuccessEvent(t *testing.T) {
 	}
 }
 
-func TestRepeatedImplicitFillObservationIsPreserved(t *testing.T) {
+func TestUnlinkedMismatchedSuccessIsUnknownAndObservationOrderIndependent(t *testing.T) {
 	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
 	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "implicit-base", "success", "2026-12-25", 500, nil)
 	from, to := rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z")
@@ -1951,23 +1950,27 @@ func TestRepeatedImplicitFillObservationIsPreserved(t *testing.T) {
 		{"after_grace", "2026-12-26T09:00:00Z", "2026-12-26T09:10:00Z", "2026-12-26T09:20:00Z"},
 		{"before_grace", "2026-12-26T07:00:00Z", "2026-12-26T07:10:00Z", "2026-12-26T07:20:00Z"},
 	} {
-		fill := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.observed), "implicit-fill", "success", "2026-12-26", 500, nil)
-		repeat := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.repeatAt), "implicit-fill", "success", "2026-12-26", 500, map[string]any{"judgment_id": "implicit-repeat-" + timing.name})
-		for _, tc := range []struct {
-			name    string
-			records []PipelineJobJudgment
-		}{{"single", []PipelineJobJudgment{base, fill}}, {"repeat", []PipelineJobJudgment{base, fill, repeat}}} {
-			h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, tc.records, to)
-			validateHistoryDocument(t, h)
-			f := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], tc.records, from, to, to)
-			if h.SlotSummary.MissingExecutionFilled != 1 || f.Verdict.MissingExecutionFilledSlots != 1 || f.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
-				t.Fatalf("%s/%s implicit fill not preserved: history=%+v freshness=%+v", timing.name, tc.name, h.SlotSummary, f.Verdict)
+		unlinked := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.observed), "unlinked-run", "success", "2026-12-26", 500, nil)
+		repeat := researchTestRecord(t, "20261226T0600Z", rt(timing.runAt), rt(timing.repeatAt), "unlinked-run", "success", "2026-12-26", 500, map[string]any{"judgment_id": "unlinked-repeat-" + timing.name})
+		baselineDoc := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, []PipelineJobJudgment{base, unlinked}, to)
+		repeatDoc := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, []PipelineJobJudgment{repeat, base, unlinked}, to)
+		validateHistoryDocument(t, baselineDoc)
+		validateHistoryDocument(t, repeatDoc)
+		for _, doc := range []PipelineJobHistoryDocument{baselineDoc, repeatDoc} {
+			if doc.SlotSummary.MissingExecutionFilled != 0 || doc.SlotSummary.Recovered != 0 || doc.SlotSummary.Unknown != 1 {
+				t.Fatalf("%s unlinked later success must stay unknown: %+v", timing.name, doc.SlotSummary)
+			}
+		}
+		for _, records := range [][]PipelineJobJudgment{{base, unlinked}, {repeat, base, unlinked}} {
+			f := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], records, from, to, to)
+			if f.Verdict.MissingExecutionFilledSlots != 0 || f.Verdict.Verdict != pipelineVerdictRecoveryLinkMissing {
+				t.Fatalf("%s unlinked later success freshness not unknown: %+v", timing.name, f.Verdict)
 			}
 		}
 	}
 }
 
-func TestImplicitFillRequiresLaterRunAndIgnoresFutureObservations(t *testing.T) {
+func TestUnlinkedLaterSuccessIsUnknownAndFutureObservationExcluded(t *testing.T) {
 	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
 	ts := func(v string) time.Time { return rt("2026-12-26T" + v + ":00Z") }
 	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:30:00Z"), "fill-edge-base", "success", "2026-12-25", 321, nil)
@@ -2003,12 +2006,216 @@ func TestImplicitFillRequiresLaterRunAndIgnoresFutureObservations(t *testing.T) 
 		t.Fatalf("future observation counted in history: summary=%+v events=%+v", futureHistory.SlotSummary, futureHistory.Events)
 	}
 
-	// Scheduled observation followed by completion of the same later execution is one valid fill.
+	// A scheduled observation followed by completion of the same later
+	// execution, without a recovery object, is also not an inferred fill.
 	records := []PipelineJobJudgment{base, scheduled("09:00", "09:00", "later-fill"), record("09:00", "09:15", "later-fill", "success", nil)}
 	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200}, records, to)
 	validateHistoryDocument(t, h)
 	freshness := evaluateActiveJob("research_paper_collection", def, records, from, to, to)
-	if h.SlotSummary.MissingExecutionFilled != 1 || freshness.Verdict.MissingExecutionFilledSlots != 1 || freshness.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
-		t.Fatalf("scheduled observation of same later execution suppressed fill: history=%+v freshness=%+v", h.SlotSummary, freshness.Verdict)
+	if h.SlotSummary.MissingExecutionFilled != 0 || freshness.Verdict.MissingExecutionFilledSlots != 0 || freshness.Verdict.Verdict != pipelineVerdictRecoveryLinkMissing {
+		t.Fatalf("unlinked later success must stay unknown: history=%+v freshness=%+v", h.SlotSummary, freshness.Verdict)
 	}
+}
+
+func TestGeneratedExecutionNormalizationAndOutputConsistency(t *testing.T) {
+	rt := func(v string) time.Time {
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed.UTC()
+	}
+	now := rt("2027-01-06T12:00:00Z")
+	from := now.Add(-pipelineJobStatusLookback)
+	weatherRecords := make([]PipelineJobJudgment, 0)
+	for cycle := now.Add(-pipelineJobStatusLookback - 72*time.Hour).Truncate(6 * time.Hour); !cycle.After(now); cycle = cycle.Add(6 * time.Hour) {
+		target := cycle.UTC()
+		scheduled := target.Add(8*time.Hour + 30*time.Minute)
+		observed := scheduled.Add(20 * time.Minute)
+		if observed.After(now) {
+			continue
+		}
+		runID := "generated-weather-" + target.Format("20060102T1504Z")
+		record := parseSynthetic(t, map[string]any{
+			"judgment_id":     "generated-weather-" + target.Format("20060102T1504Z"),
+			"job":             "weather_ecmwf_forecast_collection",
+			"flow_name":       "datapan-job-weather_ecmwf_forecast_collection",
+			"deployment_name": "weather_ecmwf_forecast_collection", "domain": "weather",
+			"slot": target.Format("20060102T1504Z"), "observed_at": observed.Format(time.RFC3339),
+			"execution": map[string]any{
+				"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED", "outcome": "success",
+				"scheduled_for": scheduled.Format(time.RFC3339), "started_at": scheduled.Format(time.RFC3339),
+				"ended_at": scheduled.Add(5 * time.Minute).Format(time.RFC3339), "auto_scheduled": true,
+			},
+			"storage": map[string]any{
+				"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("f", 64),
+				"stored_at": observed.Add(-time.Minute).Format(time.RFC3339), "rows": int64(900), "location_class": "hf_bucket",
+				"expected_outputs": int64(3), "complete_outputs": int64(3), "zero_row_outputs": int64(0),
+			},
+			"data": map[string]any{"as_of": scheduled.Format("2006-01-02"), "as_of_basis": "synthetic_unit", "row_count": int64(900), "reference_times": []string{target.Format(time.RFC3339)}},
+			"schedule": map[string]any{
+				"cron": "30 2,8,14,20 * * *", "timezone": "UTC", "approved_state": "active",
+				"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-23T07:21:00Z",
+			},
+			"validity": map[string]any{
+				"freshness_valid_until": observed.Add(36 * time.Hour).Format(time.RFC3339),
+				"grace_seconds":         int64(7200), "next_scheduled_at": scheduled.Add(6 * time.Hour).Format(time.RFC3339),
+			},
+		})
+		weatherRecords = append(weatherRecords, record)
+	}
+	if len(weatherRecords) < 28 {
+		t.Fatalf("generated weather records too few: %d", len(weatherRecords))
+	}
+	cloneRecord := func(base PipelineJobJudgment, id string, observed time.Time) PipelineJobJudgment {
+		copyRecord := base
+		copyRecord.JudgmentID = id
+		copyRecord.ObservedAt = observed
+		return copyRecord
+	}
+	statusOf := func(records []PipelineJobJudgment) PipelineFreshnessStatusDocument {
+		doc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, doc)
+		return doc
+	}
+	historyOf := func(records []PipelineJobJudgment) PipelineJobHistoryDocument {
+		doc := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: from, To: now, Limit: 2000}, records, now)
+		validateHistoryDocument(t, doc)
+		return doc
+	}
+	baseStatus := statusOf(weatherRecords)
+	baseGate := EvaluatePipelineReleaseGate(baseStatus, []string{"weather"})
+	baseHistory := historyOf(weatherRecords)
+	if baseStatus.ReceiptState != PipelineReceiptStateFresh || !baseGate.GatePassed {
+		t.Fatalf("generated healthy baseline must be fresh and pass weather gate: status=%+v gate=%+v", baseStatus, baseGate)
+	}
+	if baseHistory.SlotSummary.Expected == 0 || baseHistory.SlotSummary.Healthy != baseHistory.SlotSummary.Expected {
+		t.Fatalf("generated healthy history must count all slots healthy: %+v", baseHistory.SlotSummary)
+	}
+
+	duplicatesSameTime := append([]PipelineJobJudgment(nil), weatherRecords...)
+	for _, rec := range weatherRecords[len(weatherRecords)-6:] {
+		duplicatesSameTime = append(duplicatesSameTime, cloneRecord(rec, rec.JudgmentID+"-dup-same", rec.ObservedAt))
+	}
+	duplicatesLater := append([]PipelineJobJudgment(nil), weatherRecords...)
+	for _, rec := range weatherRecords[len(weatherRecords)-6:] {
+		duplicatesLater = append(duplicatesLater, cloneRecord(rec, rec.JudgmentID+"-dup-later", rec.ObservedAt.Add(time.Minute)))
+	}
+	futureRecords := append([]PipelineJobJudgment(nil), weatherRecords...)
+	future := cloneRecord(weatherRecords[len(weatherRecords)-1], "generated-future", now.Add(time.Minute))
+	futureRecords = append(futureRecords, future)
+	reversed := make([]PipelineJobJudgment, len(weatherRecords))
+	for i := range weatherRecords {
+		reversed[len(weatherRecords)-1-i] = weatherRecords[i]
+	}
+	shuffled := append([]PipelineJobJudgment(nil), weatherRecords...)
+	for i := range shuffled {
+		j := (i*7 + 3) % len(shuffled)
+		shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+	}
+	variants := map[string][]PipelineJobJudgment{
+		"duplicates_same_time": duplicatesSameTime,
+		"duplicates_later":     duplicatesLater,
+		"future":               futureRecords,
+		"reversed":             reversed,
+		"shuffled":             shuffled,
+	}
+	for name, records := range variants {
+		status := statusOf(records)
+		gate := EvaluatePipelineReleaseGate(status, []string{"weather"})
+		history := historyOf(records)
+		statusVariants := status
+		statusVariants.ReceiptReportedAt = baseStatus.ReceiptReportedAt
+		if stringMustJSON(t, statusVariants) != stringMustJSON(t, baseStatus) {
+			t.Fatalf("%s changed freshness status domains/counts/receipt state", name)
+		}
+		if stringMustJSON(t, gate) != stringMustJSON(t, baseGate) {
+			t.Fatalf("%s changed release gate", name)
+		}
+		if stringMustJSON(t, history) != stringMustJSON(t, baseHistory) {
+			t.Fatalf("%s changed history events/summary", name)
+		}
+		weatherEvaluation := evaluateActiveJob("weather_ecmwf_forecast_collection", pipelineScheduledJobDefinitions["weather_ecmwf_forecast_collection"], records, from, now, now)
+		if weatherEvaluation.Verdict.ExpectedSlots != baseHistory.SlotSummary.Expected || weatherEvaluation.Verdict.HealthySlots != baseHistory.SlotSummary.Healthy || weatherEvaluation.Verdict.Verdict != pipelineVerdictHealthy {
+			t.Fatalf("%s history summary contradicts latest evaluation: history=%+v latest=%+v", name, history.SlotSummary, weatherEvaluation.Verdict)
+		}
+	}
+	weatherHealthy := false
+	for _, domain := range baseStatus.Domains {
+		if domain.Domain == "weather" && domain.State == PipelineStateHealthy {
+			weatherHealthy = true
+		}
+	}
+	if baseStatus.ReceiptState != PipelineReceiptStateFresh || !weatherHealthy || !baseGate.GatePassed {
+		t.Fatalf("fresh healthy weather status contradiction: %+v gate=%+v", baseStatus, baseGate)
+	}
+
+	// Query boundary checks: the observation is included exactly when it is
+	// inside [from, to], while latest evaluation is independent of query bounds.
+	baseResearch := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "generated-base", "success", "2026-12-25", 500, nil)
+	fill := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T09:10:00Z"), "generated-fill", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "generated-fill", "original_slot": "20261226T0600Z", "stored_original_slot": "20261226T0600Z"},
+	})
+	fillRecords := []PipelineJobJudgment{baseResearch, fill}
+	fillNow := rt("2026-12-26T23:00:00Z")
+	beforeHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: rt("2026-12-26T09:09:00Z"), Limit: 200}, fillRecords, fillNow)
+	validateHistoryDocument(t, beforeHistory)
+	if beforeHistory.SlotSummary.MissingExecutionFilled != 0 || beforeHistory.SlotSummary.MissingRecord != 1 {
+		t.Fatalf("observation after query.To leaked into history: %+v", beforeHistory.SlotSummary)
+	}
+	atHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: rt("2026-12-26T09:10:00Z"), Limit: 200}, fillRecords, fillNow)
+	validateHistoryDocument(t, atHistory)
+	if atHistory.SlotSummary.MissingExecutionFilled != 1 || atHistory.SlotSummary.MissingRecord != 1 {
+		t.Fatalf("observation exactly at query.To omitted: %+v", atHistory.SlotSummary)
+	}
+	afterHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T09:11:00Z"), To: rt("2026-12-26T09:30:00Z"), Limit: 200}, fillRecords, fillNow)
+	validateHistoryDocument(t, afterHistory)
+	if afterHistory.SlotSummary.Expected != 0 || len(afterHistory.Events) != 0 {
+		t.Fatalf("observation before query.From leaked into history: %+v events=%+v", afterHistory.SlotSummary, afterHistory.Events)
+	}
+	latestFill := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], fillRecords, rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z"), fillNow)
+	if latestFill.Verdict.MissingExecutionFilledSlots != 1 || latestFill.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
+		t.Fatalf("query boundaries changed latest evaluation: %+v", latestFill.Verdict)
+	}
+
+	// Re-observing a failure or recovery execution with later timestamps (and
+	// shuffled order) must not change slot ordering, events, counts, or verdict.
+	failed := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "generated-failed", "failed", "", 0, nil)
+	recovered := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "generated-recovered", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "generated-recovered", "original_failure_execution_id": "generated-failed", "original_slot": "20261226T0600Z", "stored_original_slot": "20261226T0600Z"},
+	})
+	recoveryRecords := []PipelineJobJudgment{baseResearch, failed, recovered}
+	dupFailed := cloneRecord(failed, failed.JudgmentID+"-later", failed.ObservedAt.Add(90*time.Minute))
+	dupRecovered := cloneRecord(recovered, recovered.JudgmentID+"-later", recovered.ObservedAt.Add(90*time.Minute))
+	repeatedRecoveryRecords := []PipelineJobJudgment{dupRecovered, recovered, dupFailed, failed, baseResearch}
+	recoveryHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: fillNow, Limit: 200}, recoveryRecords, fillNow)
+	repeatedRecoveryHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-26T00:00:00Z"), To: fillNow, Limit: 200}, repeatedRecoveryRecords, fillNow)
+	validateHistoryDocument(t, recoveryHistory)
+	validateHistoryDocument(t, repeatedRecoveryHistory)
+	if recoveryHistory.SlotSummary.Recovered != 1 || stringMustJSON(t, recoveryHistory) != stringMustJSON(t, repeatedRecoveryHistory) {
+		t.Fatalf("repeated failure/recovery observation changed history: base=%+v repeated=%+v", recoveryHistory.SlotSummary, repeatedRecoveryHistory.SlotSummary)
+	}
+	recoveryLatest := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], recoveryRecords, rt("2026-12-26T00:00:00Z"), fillNow, fillNow)
+	repeatedRecoveryLatest := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], repeatedRecoveryRecords, rt("2026-12-26T00:00:00Z"), fillNow, fillNow)
+	verdictProjection := func(v pipelineJobVerdict) string {
+		return stringMustJSON(t, map[string]any{
+			"verdict": v.Verdict, "state": v.State, "severity": v.Severity, "reason": v.Reason,
+			"expected": v.ExpectedSlots, "healthy": v.HealthySlots, "failed": v.FailedSlots,
+			"missing": v.MissingRecordSlots, "unknown": v.UnknownSlots, "recovered": v.RecoveredSlots,
+			"filled": v.MissingExecutionFilledSlots,
+		})
+	}
+	if recoveryLatest.Verdict.RecoveredSlots != 1 || recoveryLatest.Verdict.Verdict != pipelineVerdictRecovered ||
+		verdictProjection(recoveryLatest.Verdict) != verdictProjection(repeatedRecoveryLatest.Verdict) {
+		t.Fatalf("repeated failure/recovery observation changed latest verdict: base=%+v repeated=%+v", recoveryLatest.Verdict, repeatedRecoveryLatest.Verdict)
+	}
+}
+
+func stringMustJSON(t *testing.T, value any) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }

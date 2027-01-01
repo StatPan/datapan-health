@@ -290,6 +290,14 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   provisioning remain platform-owned. The product `datapan` database does not
   yet contain `dataops.pipeline_job_judgments`; access is requested separately
   on infra #2985 (read-only Health account and private connection path only).
+- **Normalized executions**: before judging, observations are grouped once
+  by execution ID (`execution.flow_run_id`; records without one are treated as
+  individual judgments), filtered once to the loaded coverage and upper bound
+  (never later than `now` or the requested window), ordered chronologically,
+  and exposed as one execution with its current state plus observation
+  history. Freshness, history events, summary counts, and the release gate
+  consume only this normalized execution list; duplicate observations and
+  shuffled row order do not change any of those outputs.
 - **Strict job judgment**: one JSON record matches
   `schemas/datapan.job-judgment.v1.schema.json` and includes an execution
   outcome, storage confirmation, data date and `reference_times` when known,
@@ -330,26 +338,24 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   original interval). Linkage, original-slot storage confirmation, and
   service reflection are separate evidence:
   - Requested link: when `original_failure_execution_id` is present, the
-    matching original failure record must exist in the loaded slot records,
-    precede the recovery, and be non-healthy. A different known failure ID,
-    an unrecorded ID, a healthy-only slot, or a missing failure record returns
-    unknown `recovery_link_mismatch`, never `recovered`. When
-    `original_failure_execution_id` is absent/null the claim is accepted only
-    as a missing-execution fill: the original slot must be an expected
-    interval, no execution record may exist for it inside loaded coverage,
-    and original-slot storage must be confirmed; it is reported separately as
-    `missing_execution_filled` (summary counter `missing_execution_filled`,
-    event `slot_missing_execution_filled`, `recovered: false`), never as
-    failure `recovered`. The same separate classification is used without a
-    `recovery` object when a later record carries the expected original slot
-    label, its execution was scheduled for a different (later) time than the
-    original expected run, the slot has no other execution record by the
-    missing deadline, and original-slot storage is confirmed; a late record
-    scheduled for the original run time itself remains
-    `recovery_link_missing` unknown. If the original slot predates the loaded coverage
-    (history/source loads include 48 hours before the query window and all
-    rows for slots from that lower bound), the absence of a failure record is
-    not read as "no execution": the result is unknown
+    matching original failure execution must exist in the loaded slot, precede
+    the recovery, and be non-healthy. A different known failure ID, an
+    unrecorded ID, a healthy-only slot, a scheduled-only record, or a missing
+    failure execution returns unknown `recovery_link_mismatch`, never
+    `recovered`. When `original_failure_execution_id` is absent/null the claim
+    is accepted only as an explicit missing-execution fill: the original slot
+    must be an expected interval, no other execution may exist in the slot
+    inside loaded coverage, and original-slot storage must be confirmed; it is
+    reported separately as `missing_execution_filled` (summary counter
+    `missing_execution_filled`, event `slot_missing_execution_filled`,
+    `recovered: false`), never as failure `recovered`. A healthy success
+    without a `recovery` object is never inferred as a fill: if an earlier
+    failure exists in the slot, the slot was missing by its deadline, or the
+    slot label does not match the execution's own scheduled slot, it stays
+    unknown `recovery_link_missing`. If the original slot predates the loaded
+    coverage (history/source loads include 48 hours before the query window
+    and all rows for slots from that lower bound), the absence of a failure
+    execution is not read as "no execution": the result is unknown
     `recovery_scope_unknown`.
   - Original-slot storage confirmation: the record must have a healthy
     original-slot execution/storage/data verdict (including weather target
