@@ -1966,3 +1966,49 @@ func TestRepeatedImplicitFillObservationIsPreserved(t *testing.T) {
 		}
 	}
 }
+
+func TestImplicitFillRequiresLaterRunAndIgnoresFutureObservations(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	ts := func(v string) time.Time { return rt("2026-12-26T" + v + ":00Z") }
+	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:30:00Z"), "fill-edge-base", "success", "2026-12-25", 321, nil)
+	def := pipelineScheduledJobDefinitions["research_paper_collection"]
+	record := func(run, observed, id, outcome string, extra map[string]any) PipelineJobJudgment {
+		return researchTestRecord(t, "20261226T0600Z", ts(run), ts(observed), id, outcome, "2026-12-26", 321, extra)
+	}
+	scheduled := func(run, observed, id string) PipelineJobJudgment {
+		return record(run, observed, id, "success", map[string]any{
+			"judgment_id": "scheduled-fill-" + id,
+			"execution":   map[string]any{"flow_run_id": id, "outcome": "scheduled", "scheduled_for": ts(run).Format(time.RFC3339)},
+			"storage":     map[string]any{"status": "unknown"},
+			"data":        map[string]any{"as_of": nil, "row_count": nil, "as_of_basis": nil},
+		})
+	}
+	from, to := ts("00:00"), ts("23:00")
+
+	// A run scheduled before the expected 06:00 slot is not a later fill.
+	early := record("05:00", "05:15", "early-run", "success", nil)
+	earlyHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200}, []PipelineJobJudgment{base, early}, to)
+	validateHistoryDocument(t, earlyHistory)
+	earlyFreshness := evaluateActiveJob("research_paper_collection", def, []PipelineJobJudgment{base, early}, from, to, to)
+	if earlyHistory.SlotSummary.MissingExecutionFilled != 0 || earlyFreshness.Verdict.MissingExecutionFilledSlots != 0 {
+		t.Fatalf("run before expected slot counted as later fill: history=%+v freshness=%+v", earlyHistory.SlotSummary, earlyFreshness.Verdict)
+	}
+
+	// Observations after now are excluded from history summary and events.
+	now := ts("06:30")
+	future := record("06:00", "06:34", "future-run", "success", nil)
+	futureHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: ts("06:35"), Limit: 200}, []PipelineJobJudgment{base, future}, now)
+	validateHistoryDocument(t, futureHistory)
+	if futureHistory.SlotSummary.Healthy != 0 || len(futureHistory.Events) != 0 {
+		t.Fatalf("future observation counted in history: summary=%+v events=%+v", futureHistory.SlotSummary, futureHistory.Events)
+	}
+
+	// Scheduled observation followed by completion of the same later execution is one valid fill.
+	records := []PipelineJobJudgment{base, scheduled("09:00", "09:00", "later-fill"), record("09:00", "09:15", "later-fill", "success", nil)}
+	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200}, records, to)
+	validateHistoryDocument(t, h)
+	freshness := evaluateActiveJob("research_paper_collection", def, records, from, to, to)
+	if h.SlotSummary.MissingExecutionFilled != 1 || freshness.Verdict.MissingExecutionFilledSlots != 1 || freshness.Verdict.Verdict != pipelineVerdictMissingExecutionFilled {
+		t.Fatalf("scheduled observation of same later execution suppressed fill: history=%+v freshness=%+v", h.SlotSummary, freshness.Verdict)
+	}
+}

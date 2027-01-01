@@ -387,12 +387,14 @@ func isImplicitMissingExecutionFill(rec *PipelineJobJudgment, slotRecords []Pipe
 			continue
 		}
 		if other.Execution.FlowRunID == "" || other.Execution.FlowRunID != rec.Execution.FlowRunID ||
-			other.Execution.Outcome != pipelineJobOutcomeSuccess ||
 			!other.scheduledTime().Equal(rec.scheduledTime()) {
 			return false
 		}
+		if other.Execution.Outcome != pipelineJobOutcomeSuccess && other.Execution.Outcome != pipelineJobOutcomeScheduled {
+			return false
+		}
 	}
-	if rec.scheduledTime().Equal(expectedSlotTime.UTC()) {
+	if !rec.scheduledTime().After(expectedSlotTime.UTC()) {
 		return false
 	}
 	if expectedSlotTime.Before(coverageLower) {

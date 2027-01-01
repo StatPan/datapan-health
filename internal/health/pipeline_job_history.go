@@ -201,7 +201,7 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 		activeJobs++
 		var jobRecords []PipelineJobJudgment
 		for _, rec := range records {
-			if rec.Job == job && !rec.ObservedAt.After(query.To) {
+			if rec.Job == job && !rec.ObservedAt.After(query.To) && !rec.ObservedAt.After(now) {
 				jobRecords = append(jobRecords, rec)
 			}
 		}
