@@ -276,37 +276,63 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 	return classification
 }
 
+func recoveryAssessmentRank(assessment pipelineRecoveryAssessment) int {
+	switch assessment.Outcome {
+	case pipelineVerdictRecovered:
+		return 0
+	case pipelineVerdictMissingExecutionFilled:
+		return 1
+	default:
+		return 2
+	}
+}
+
 func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string) pipelineRecoveryAssessment {
-	assessment := pipelineRecoveryAssessment{LinkState: "none", StorageState: "not_applicable"}
-	if exec == nil {
-		return assessment
+	none := pipelineRecoveryAssessment{LinkState: "none", StorageState: "not_applicable"}
+	if exec == nil || exec.Current == nil {
+		return none
 	}
 	rec := exec.Current
-	if rec.Recovery == nil {
-		return assessment
+	links := pipelineRecoveryLinksFor(rec)
+	if len(links) == 0 {
+		return none
 	}
-	assessment.Claim = true
+	best := none
+	hasBest := false
+	for i := range links {
+		candidate := assessSingleRecoveryClaim(exec, rec, links[i], executions, slotKey, prevAsOf, prevDate, definition, now, coverageLower, rawVerdict)
+		if !hasBest || recoveryAssessmentRank(candidate) < recoveryAssessmentRank(best) {
+			best = candidate
+			hasBest = true
+		}
+	}
+	return best
+}
+
+func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgment, link pipelineMergedRecoveryLink, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string) pipelineRecoveryAssessment {
+	assessment := pipelineRecoveryAssessment{Claim: true, LinkState: "none", StorageState: "not_applicable"}
+	recovery := link.Recovery
 	if rec.Execution.Outcome != pipelineJobOutcomeSuccess ||
-		rec.Recovery.RecoveryExecutionID == "" || rec.Recovery.RecoveryExecutionID != rec.Execution.FlowRunID ||
-		rec.Recovery.OriginalSlot != slotKey || !pipelineRecoveryOriginalSlotExpected(rec.Job, definition, rec.Recovery.OriginalSlotTime) {
+		recovery.RecoveryExecutionID == "" || recovery.RecoveryExecutionID != link.ExecutionID ||
+		recovery.OriginalSlot != slotKey || !pipelineRecoveryOriginalSlotExpected(rec.Job, definition, recovery.OriginalSlotTime) {
 		assessment.LinkState = "mismatch"
 		assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 		return assessment
 	}
-	expectedScheduled := pipelineRecoveryExpectedScheduledTime(definition, rec.Recovery.OriginalSlotTime)
+	expectedScheduled := pipelineRecoveryExpectedScheduledTime(definition, recovery.OriginalSlotTime)
 	if rec.scheduledTime().Before(expectedScheduled) || exec.EffectiveObservation.ObservedAt.Before(expectedScheduled) {
 		assessment.LinkState = "mismatch"
 		assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 		return assessment
 	}
-	claimedFailureID := rec.Recovery.OriginalFailureExecutionID
+	claimedFailureID := recovery.OriginalFailureExecutionID
 	if claimedFailureID == "" {
-		if len(executions) != 1 {
+		if pipelineExecutionSourceCount(executions) != 1 {
 			assessment.LinkState = "mismatch"
 			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 			return assessment
 		}
-		if rec.Recovery.OriginalSlotTime.Before(coverageLower) {
+		if recovery.OriginalSlotTime.Before(coverageLower) {
 			assessment.LinkState = "scope_unknown"
 			assessment.Outcome = pipelineVerdictRecoveryScopeUnknown
 			return assessment
@@ -314,7 +340,7 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 		assessment.Fill = true
 		assessment.LinkState = "confirmed"
 	} else {
-		if claimedFailureID == rec.Recovery.RecoveryExecutionID {
+		if claimedFailureID == recovery.RecoveryExecutionID {
 			assessment.LinkState = "mismatch"
 			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 			return assessment
@@ -326,12 +352,21 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 			if otherExec.Key == exec.Key {
 				continue
 			}
-			if otherExec.ExecutionID != claimedFailureID && otherExec.Current.Execution.FlowRunID != claimedFailureID {
+			if link.ExecutionID != "" &&
+				(otherExec.ExecutionID == link.ExecutionID ||
+					(otherExec.Current != nil && otherExec.Current.Execution.FlowRunID == link.ExecutionID)) {
+				continue
+			}
+			if otherExec.ExecutionID != claimedFailureID &&
+				(otherExec.Current == nil || otherExec.Current.Execution.FlowRunID != claimedFailureID) {
 				continue
 			}
 			matchedFound = true
 			selfConflicted := pipelineExecutionSelfConflictedBefore(otherExec, exec.EffectiveObservation.ObservedAt)
 			other := otherExec.Current
+			if other == nil {
+				continue
+			}
 			currentVerdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
 			if !isHistoricalFaultVerdict(currentVerdict) && !selfConflicted {
 				continue
@@ -359,7 +394,7 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 			break
 		}
 		if !matchedFound {
-			if rec.Recovery.OriginalSlotTime.Before(coverageLower) {
+			if recovery.OriginalSlotTime.Before(coverageLower) {
 				assessment.LinkState = "scope_unknown"
 				assessment.Outcome = pipelineVerdictRecoveryScopeUnknown
 				return assessment
@@ -380,12 +415,15 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
 		return assessment
 	}
-	if rec.Recovery.StoredOriginalSlot != "" && rec.Recovery.StoredOriginalSlot != rec.Recovery.OriginalSlot {
+	if recovery.StoredOriginalSlot != "" && recovery.StoredOriginalSlot != recovery.OriginalSlot {
 		assessment.StorageState = "unverified"
 		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
 		return assessment
 	}
-	if !recoveryStorageConfirmed(rec, definition, now) {
+	claimRec := *rec
+	claimRec.Recovery = &recovery
+	claimRec.merged = nil
+	if !recoveryStorageConfirmed(&claimRec, definition, now) {
 		assessment.StorageState = "unverified"
 		assessment.Outcome = pipelineVerdictRecoveryStorageUnverified
 		return assessment

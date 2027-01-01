@@ -1616,7 +1616,7 @@ func TestObservationComparisonContractReflectsAllSourceFields(t *testing.T) {
 		"PipelineJobJudgment": {
 			"JudgmentID", "Job", "FlowName", "DeploymentName", "Domain", "Slot", "SlotTime",
 			"ObservedAt", "DeclaredVerdict", "Execution", "Storage", "Data", "Schedule",
-			"Validity", "Failure", "Recovery", "Previous",
+			"Validity", "Failure", "Recovery", "Previous", "merged",
 		},
 		"PipelineJobExecution": {
 			"FlowRunID", "StateName", "StateType", "Outcome", "ScheduledFor", "StartedAt",
@@ -1913,5 +1913,326 @@ func TestSameExecutionConflictLinkedRecoveryKeepsOriginalVerdictUnknown(t *testi
 				t.Fatalf("missing recovered event: %+v", hist.Events)
 			}
 		})
+	}
+}
+
+func mergedBatchEvidenceAt(t *testing.T, rows []PipelineJobJudgment, from, to, now time.Time, slotKey string) ([]string, []string, []pipelineMergedRecoveryLink) {
+	t.Helper()
+	def := pipelineScheduledJobDefinitions["research_paper_collection"]
+	source := preparePipelineJobStateSource(rows, "research_paper_collection", def, from, from, now)
+	state := source.stateAt(now)
+	entry, ok := state.SlotByKey[slotKey]
+	if !ok || entry.Result.Current == nil {
+		t.Fatalf("slot %s missing result current: %+v", slotKey, state.SlotByKey)
+	}
+	return pipelineRecordJudgmentIDs(entry.Result.Current), pipelineRecordExecutionIDs(entry.Result.Current), pipelineRecoveryLinksFor(entry.Result.Current)
+}
+
+func TestIndependent16SameExecutionReplayMetadataKeepsMergedRecoveryEvidence(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	from := rt("2026-12-28T00:00:00Z")
+	slot := rt("2026-12-28T06:00:00Z")
+	obs := rt("2026-12-28T09:00:00Z")
+	end := rt("2026-12-28T12:00:00Z")
+	slotKey := "20261228T0600Z"
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "ind16-base", "success", "2026-12-27", 500, nil)
+	fail := researchTestRecord(t, "20261228T0600Z", slot, rt("2026-12-28T06:40:00Z"), "ind16-fail", "failed", "", 0, nil)
+	recovery := sameInstantRecoveryRecord(t, slotKey, slot, obs, "ind16-recovery", "ind16-fail", false)
+	recovery.JudgmentID = "ind16-recovery"
+	replay := researchTestRecord(t, slotKey, slot, obs, "ind16-recovery", "success", "2026-12-28", 500, map[string]any{
+		"judgment_id": "ind16-replay",
+		"execution": map[string]any{
+			"flow_run_id": "ind16-recovery", "state_name": "Verified", "state_type": "COMPLETED",
+			"outcome": "success", "scheduled_for": slot.Format(time.RFC3339),
+			"started_at": slot.Add(time.Second).Format(time.RFC3339),
+			"ended_at":   slot.Add(6 * time.Minute).Format(time.RFC3339), "auto_scheduled": true,
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2027-01-16T00:00:00Z", "grace_seconds": int64(7200),
+			"next_scheduled_at": slot.Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		},
+	})
+	if !pipelineObservationContentsEqual(&recovery, &replay) {
+		t.Fatal("test fixture must exclude state name, timing metadata, and validity from content comparison")
+	}
+	orders := [][]PipelineJobJudgment{
+		{base, fail, recovery, replay},
+		{replay, base, fail, recovery},
+		{fail, replay, recovery, base},
+		{base, fail, recovery, replay, replay, recovery},
+	}
+	for i, rows := range orders {
+		hist, snap := sameInstantEvaluate(t, rows, from, end, end, slotKey, true)
+		if snap.Conflict || !snap.Recovered || snap.Verdict != pipelineVerdictRecovered || snap.Original != pipelineVerdictExecutionFailed ||
+			snap.CurrentCount != 1 || snap.HistoryCount != 1 || snap.HistoryLast != pipelineVerdictRecovered || len(hist.Events) == 0 {
+			t.Fatalf("order %d equal-content replay must keep recovery: %+v history=%+v", i, snap, hist.Events)
+		}
+		ids, execIDs, links := mergedBatchEvidenceAt(t, rows, from, end, end, slotKey)
+		if !reflect.DeepEqual(ids, []string{"ind16-recovery", "ind16-replay"}) || !reflect.DeepEqual(execIDs, []string{"ind16-recovery"}) || len(links) != 1 {
+			t.Fatalf("order %d merged lists lost evidence: ids=%v exec=%v links=%+v", i, ids, execIDs, links)
+		}
+	}
+}
+
+func TestIndependent16DistinctRecoveryClaimsSameContentMergeAndValidateEachLink(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	from := rt("2026-12-28T00:00:00Z")
+	slot := rt("2026-12-28T06:00:00Z")
+	obs := rt("2026-12-28T09:00:00Z")
+	end := rt("2026-12-28T12:00:00Z")
+	slotKey := "20261228T0600Z"
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "ind16-base", "success", "2026-12-27", 500, nil)
+	fail := researchTestRecord(t, "20261228T0600Z", slot, rt("2026-12-28T06:40:00Z"), "ind16-fail", "failed", "", 0, nil)
+	recoveryA := sameInstantRecoveryRecord(t, slotKey, slot, obs, "ind16-recovery-a", "ind16-fail", false)
+	recoveryB := sameInstantRecoveryRecord(t, slotKey, slot, obs, "ind16-recovery-b", "ind16-fail", false)
+	recoveryA.JudgmentID = "ind16-judgment-a"
+	recoveryB.JudgmentID = "ind16-judgment-b"
+	if !pipelineObservationContentsEqual(&recoveryA, &recoveryB) {
+		t.Fatal("two recovery claims with same content must compare equal")
+	}
+	for i, rows := range [][]PipelineJobJudgment{
+		{base, fail, recoveryA, recoveryB},
+		{recoveryB, base, fail, recoveryA},
+		{recoveryA, recoveryB, fail, recoveryA, base},
+	} {
+		hist, snap := sameInstantEvaluate(t, rows, from, end, end, slotKey, true)
+		if snap.Conflict || !snap.Recovered || snap.Verdict != pipelineVerdictRecovered || snap.Original != pipelineVerdictExecutionFailed ||
+			snap.CurrentCount != 1 || snap.HistoryCount != 1 || snap.HistoryLast != pipelineVerdictRecovered || len(hist.Events) == 0 {
+			t.Fatalf("order %d equal-content recoveries must merge to recovered 1: %+v history=%+v", i, snap, hist.Events)
+		}
+		ids, execIDs, links := mergedBatchEvidenceAt(t, rows, from, end, end, slotKey)
+		wantExec := []string{"ind16-recovery-a", "ind16-recovery-b"}
+		wantIDs := []string{"ind16-judgment-a", "ind16-judgment-b"}
+		if !reflect.DeepEqual(ids, wantIDs) || !reflect.DeepEqual(execIDs, wantExec) || len(links) != 2 {
+			t.Fatalf("order %d merged lists lost evidence: ids=%v exec=%v links=%+v", i, ids, execIDs, links)
+		}
+	}
+	// One matching link and one wrong link with equal comparison content:
+	// valid link recovers once, invalid link stays as evidence and never changes state.
+	wrong := sameInstantRecoveryRecord(t, slotKey, slot, obs, "ind16-recovery-wrong", "ind16-missing-failure", false)
+	wrong.JudgmentID = "ind16-judgment-wrong"
+	if !pipelineObservationContentsEqual(&recoveryA, &wrong) {
+		t.Fatal("wrong link differs only in recovery linkage excluded from content comparison")
+	}
+	rows := []PipelineJobJudgment{base, fail, wrong, recoveryA}
+	_, snap := sameInstantEvaluate(t, rows, from, end, end, slotKey, true)
+	if snap.Conflict || !snap.Recovered || snap.Verdict != pipelineVerdictRecovered || snap.CurrentCount != 1 || snap.HistoryCount != 1 {
+		t.Fatalf("valid link among equal-content claims must recover once: %+v", snap)
+	}
+	ids, execIDs, links := mergedBatchEvidenceAt(t, rows, from, end, end, slotKey)
+	if !reflect.DeepEqual(ids, []string{"ind16-judgment-a", "ind16-judgment-wrong"}) ||
+		!reflect.DeepEqual(execIDs, []string{"ind16-recovery-a", "ind16-recovery-wrong"}) || len(links) != 2 {
+		t.Fatalf("valid+invalid merge evidence lists incomplete: ids=%v exec=%v links=%+v", ids, execIDs, links)
+	}
+	// All links invalid: not recovered, existing unknown/rejection behavior, evidence retained.
+	onlyWrong := []PipelineJobJudgment{base, fail, wrong}
+	_, wrongSnap := sameInstantEvaluate(t, onlyWrong, from, end, end, slotKey, true)
+	if wrongSnap.Recovered || wrongSnap.Verdict == pipelineVerdictRecovered || wrongSnap.Verdict != pipelineVerdictRecoveryLinkMismatch {
+		t.Fatalf("all-invalid equal-content recovery claims must keep rejection: %+v", wrongSnap)
+	}
+	ids, _, links = mergedBatchEvidenceAt(t, onlyWrong, from, end, end, slotKey)
+	if !reflect.DeepEqual(ids, []string{"ind16-judgment-wrong"}) || len(links) != 1 {
+		t.Fatalf("rejected claim must retain evidence: ids=%v links=%+v", ids, links)
+	}
+}
+
+func TestMergeSameInstantObservationsInputOrderIdempotentAndDuplicateInvariant(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	slot := rt("2026-12-28T06:00:00Z")
+	obs := rt("2026-12-28T09:00:00Z")
+	slotKey := "20261228T0600Z"
+	baseRecovery := sameInstantRecoveryRecord(t, slotKey, slot, obs, "merge-run-0", "merge-fail-0", false)
+	baseRecovery.JudgmentID = "merge-id-0"
+	var templates []PipelineJobJudgment
+	for i := 0; i < 4; i++ {
+		rec := baseRecovery
+		rec.JudgmentID = fmt.Sprintf("merge-id-%d", i)
+		rec.Execution.FlowRunID = fmt.Sprintf("merge-run-%d", i)
+		rec.Recovery = &PipelineJobRecovery{
+			RecoveryExecutionID:        rec.Execution.FlowRunID,
+			OriginalFailureExecutionID: fmt.Sprintf("merge-fail-%d", i),
+			OriginalSlot:               slotKey,
+			OriginalSlotTime:           slot,
+			StoredOriginalSlot:         slotKey,
+		}
+		rec.Execution.StateName = []string{"Completed", "Verified", "Success", "Completed"}[i]
+		rec.Execution.StartedAt = &[]time.Time{slot, slot.Add(time.Second), slot.Add(2 * time.Second), slot}[i]
+		if i == 3 {
+			rec.Execution.StateName = "Verified"
+			rec.Execution.StartedAt = &slot
+		}
+		validity := rec.Validity.FreshnessValidUntil
+		if i%2 == 1 && validity != nil {
+			v := validity.Add(time.Hour)
+			rec.Validity.FreshnessValidUntil = &v
+		}
+		templates = append(templates, rec)
+	}
+	if merged := mergeSameInstantObservations(templates); merged.Conflict {
+		t.Fatalf("same content with excluded metadata and different links must not conflict: %+v", merged)
+	}
+	var reference string
+	rng := rand.New(rand.NewSource(22016))
+	for iter := 0; iter < 80; iter++ {
+		input := make([]PipelineJobJudgment, 0, len(templates)+3)
+		perm := rng.Perm(len(templates))
+		for _, idx := range perm {
+			input = append(input, templates[idx])
+		}
+		// Repeated duplicate observations must not change the merged result.
+		input = append(input, templates[rng.Intn(len(templates))], templates[rng.Intn(len(templates))])
+		merged := mergeSameInstantObservations(input)
+		if merged.Conflict {
+			t.Fatalf("iter %d unexpected conflict", iter)
+		}
+		if len(merged.JudgmentIDs) != 4 || len(merged.ExecutionIDs) != 4 || len(merged.RecoveryLinks) != 4 {
+			t.Fatalf("iter %d merged lists lost or duplicated evidence: ids=%v exec=%v links=%+v", iter, merged.JudgmentIDs, merged.ExecutionIDs, merged.RecoveryLinks)
+		}
+		signature := stringMustJSON(t, merged.Content) + "|" + strings.Join(merged.JudgmentIDs, ",") + "|" +
+			strings.Join(merged.ExecutionIDs, ",") + "|" + fmt.Sprintf("%+v", merged.RecoveryLinks)
+		if iter == 0 {
+			reference = signature
+		} else if signature != reference {
+			t.Fatalf("iter %d merge changed with input order/duplicates", iter)
+		}
+		// Applying the merge to its own result is idempotent.
+		again := mergeSameInstantObservations([]PipelineJobJudgment{merged.Content})
+		againSig := stringMustJSON(t, again.Content) + "|" + strings.Join(again.JudgmentIDs, ",") + "|" +
+			strings.Join(again.ExecutionIDs, ",") + "|" + fmt.Sprintf("%+v", again.RecoveryLinks)
+		if againSig != signature {
+			t.Fatalf("iter %d merge is not idempotent: once=%s twice=%s", iter, signature, againSig)
+		}
+	}
+	// Any compared content difference is a conflict and retains all evidence IDs.
+	conflicting := append([]PipelineJobJudgment(nil), templates...)
+	rows := int64(501)
+	conflicting[2].Storage.Rows = &rows
+	conflict := mergeSameInstantObservations(conflicting)
+	if !conflict.Conflict || len(conflict.JudgmentIDs) != 4 || len(conflict.ExecutionIDs) != 4 || len(conflict.RecoveryLinks) != 4 {
+		t.Fatalf("content difference must conflict with all evidence: %+v", conflict)
+	}
+}
+
+func TestConflictingRecoveryFailureRetrySequenceAndSameInstant(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	from := rt("2026-12-28T00:00:00Z")
+	slot := rt("2026-12-28T06:00:00Z")
+	slotKey := "20261228T0600Z"
+	end := rt("2026-12-28T12:00:00Z")
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "hist-base", "success", "2026-12-27", 500, nil)
+	failA := researchTestRecord(t, slotKey, slot, rt("2026-12-28T06:40:00Z"), "hist-run-a", "failed", "", 0, nil)
+	failA.JudgmentID = "hist-judgment-a"
+	makeB := func(successAt, failureAt time.Time) (PipelineJobJudgment, PipelineJobJudgment) {
+		successB := sameInstantRecoveryRecord(t, slotKey, slot, successAt, "hist-run-b", "hist-run-a", false)
+		successB.JudgmentID = "hist-judgment-b-success"
+		failureB := researchTestRecord(t, slotKey, slot, failureAt, "hist-run-b", "failed", "", 0, nil)
+		failureB.JudgmentID = "hist-judgment-b-failure"
+		return successB, failureB
+	}
+	makeC := func(at time.Time) PipelineJobJudgment {
+		recoveryC := sameInstantRecoveryRecord(t, slotKey, slot, at, "hist-run-c", "hist-run-a", false)
+		recoveryC.JudgmentID = "hist-judgment-c-success"
+		return recoveryC
+	}
+	// Stored conflicting sequence: A failure -> B recovery success -> B failure
+	// -> C retry recovery success, total failed 2, success 2, linkages 2.
+	bSuccess, bFailure := makeB(rt("2026-12-28T09:00:00Z"), rt("2026-12-28T09:05:00Z"))
+	cSuccess := makeC(rt("2026-12-28T10:00:00Z"))
+	rows := []PipelineJobJudgment{base, failA, bSuccess, bFailure, cSuccess}
+	full := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: end, Limit: 500}, rows, end)
+	validateHistoryDocument(t, full)
+	var transitions []string
+	for _, ev := range full.Events {
+		if ev.Slot == slotKey {
+			transitions = append(transitions, ev.ObservedAt+" "+ev.Verdict)
+		}
+	}
+	wantTransitions := []string{
+		"2026-12-28T06:40:00Z execution_failed",
+		"2026-12-28T09:00:00Z recovered",
+		"2026-12-28T09:05:00Z execution_failed",
+		"2026-12-28T10:00:00Z recovered",
+	}
+	if !reflect.DeepEqual(transitions, wantTransitions) {
+		t.Fatalf("recovery/failure/retry transitions=%v want %v", transitions, wantTransitions)
+	}
+	if full.SlotSummary.Recovered != 1 {
+		t.Fatalf("two linkages must count one recovered slot after C: %+v", full.SlotSummary)
+	}
+	// Prefix states: B success is recovered at its own cutoff; B failure later
+	// downgrades to failed; C recovery returns recovered once.
+	_, snapAtB := sameInstantEvaluate(t, rows, from, rt("2026-12-28T09:00:00Z"), rt("2026-12-28T09:00:00Z"), slotKey, true)
+	if snapAtB.Verdict != pipelineVerdictRecovered || !snapAtB.Recovered || snapAtB.CurrentCount != 1 || snapAtB.HistoryLast != pipelineVerdictRecovered {
+		t.Fatalf("B success cutoff must be recovered: %+v", snapAtB)
+	}
+	bFailureObserved := bFailure.ObservedAt
+	_, snapAfterB := sameInstantEvaluate(t, rows, from, bFailureObserved, bFailureObserved, slotKey, true)
+	if snapAfterB.Verdict != pipelineVerdictExecutionFailed || snapAfterB.Recovered || snapAfterB.CurrentCount != 0 || snapAfterB.HistoryLast != pipelineVerdictExecutionFailed {
+		t.Fatalf("later B failure must downgrade and not stay recovered: %+v", snapAfterB)
+	}
+	_, snapAfterC := sameInstantEvaluate(t, rows, from, end, end, slotKey, true)
+	if snapAfterC.Verdict != pipelineVerdictRecovered || !snapAfterC.Recovered || snapAfterC.Original != pipelineVerdictExecutionFailed ||
+		snapAfterC.CurrentCount != 1 || snapAfterC.HistoryCount != 1 || snapAfterC.HistoryLast != pipelineVerdictRecovered {
+		t.Fatalf("C valid retry must recover the slot once: %+v", snapAfterC)
+	}
+	// Extending To never changes earlier transitions.
+	for _, cutoffText := range []string{"2026-12-28T06:40:00Z", "2026-12-28T09:00:00Z", "2026-12-28T09:05:00Z", "2026-12-28T10:00:00Z"} {
+		cutoff := rt(cutoffText)
+		short := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: cutoff, Limit: 500}, rows, cutoff)
+		validateHistoryDocument(t, short)
+		if len(short.Events) > len(full.Events) || !reflect.DeepEqual(short.Events, full.Events[:len(short.Events)]) {
+			t.Fatalf("cutoff %s changed earlier transitions: short=%+v full=%+v", cutoffText, short.Events, full.Events)
+		}
+	}
+	// Same timestamp for B success, B failure, and C retry: differing content is
+	// conflict-unknown, never recovered, with all evidence IDs retained.
+	sameAt := rt("2026-12-28T09:00:00Z")
+	bSuccessSame, bFailureSame := makeB(sameAt, sameAt)
+	cSuccessSame := makeC(sameAt)
+	sameRows := []PipelineJobJudgment{base, failA, bSuccessSame, bFailureSame, cSuccessSame}
+	for _, cutoff := range []time.Time{sameAt, end} {
+		_, snap := sameInstantEvaluate(t, sameRows, from, cutoff, cutoff, slotKey, true)
+		if !snap.Conflict || snap.Verdict != pipelineVerdictExecutionUnknown || snap.Original != pipelineVerdictExecutionUnknown ||
+			snap.Recovered || snap.CurrentCount != 0 || snap.HistoryCount != 0 || snap.HistoryLast != pipelineVerdictExecutionUnknown ||
+			!reflect.DeepEqual(snap.ConflictIDs, []string{"hist-judgment-b-failure", "hist-judgment-b-success", "hist-judgment-c-success"}) {
+			t.Fatalf("same-instant B success/failure/C retry must stay conflict unknown: %+v", snap)
+		}
+	}
+	// B success and B failure at the same timestamp conflict-unknown; C's valid
+	// recovery strictly after the conflict resolves that conflict and counts one.
+	sameBAt := rt("2026-12-28T09:00:00Z")
+	bSuccessConflict, bFailureConflict := makeB(sameBAt, sameBAt)
+	cAfterConflict := makeC(rt("2026-12-28T10:00:00Z"))
+	conflictThenRetryRows := []PipelineJobJudgment{base, failA, bSuccessConflict, bFailureConflict, cAfterConflict}
+	conflictHist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: end, Limit: 500}, conflictThenRetryRows, end)
+	validateHistoryDocument(t, conflictHist)
+	var conflictTransitions []string
+	for _, ev := range conflictHist.Events {
+		if ev.Slot == slotKey {
+			conflictTransitions = append(conflictTransitions, ev.ObservedAt+" "+ev.Verdict)
+		}
+	}
+	wantConflictTransitions := []string{
+		"2026-12-28T06:40:00Z execution_failed",
+		"2026-12-28T09:00:00Z execution_unknown",
+		"2026-12-28T10:00:00Z recovered",
+	}
+	if !reflect.DeepEqual(conflictTransitions, wantConflictTransitions) || conflictHist.SlotSummary.Recovered != 1 {
+		t.Fatalf("B same-instant conflict then C recovery transitions=%v summary=%+v want=%v", conflictTransitions, conflictHist.SlotSummary, wantConflictTransitions)
+	}
+	_, snapAtConflict := sameInstantEvaluate(t, conflictThenRetryRows, from, sameBAt, sameBAt, slotKey, true)
+	if !snapAtConflict.Conflict || snapAtConflict.Verdict != pipelineVerdictExecutionUnknown || snapAtConflict.Original != pipelineVerdictExecutionUnknown || snapAtConflict.Recovered || snapAtConflict.CurrentCount != 0 {
+		t.Fatalf("B success and failure at one instant must be conflict unknown before C: %+v", snapAtConflict)
+	}
+	// If A failure and both retry recoveries share the same timestamp, they
+	// also conflict rather than choosing a success.
+	aSame := failA
+	aSame.ObservedAt = sameAt
+	aSame.JudgmentID = "hist-judgment-a-same"
+	aSameRows := []PipelineJobJudgment{base, aSame, makeC(sameAt)}
+	_, snapASame := sameInstantEvaluate(t, aSameRows, from, end, end, slotKey, true)
+	if !snapASame.Conflict || snapASame.Verdict != pipelineVerdictExecutionUnknown || snapASame.Recovered || snapASame.CurrentCount != 0 ||
+		!reflect.DeepEqual(snapASame.ConflictIDs, []string{"hist-judgment-a-same", "hist-judgment-c-success"}) {
+		t.Fatalf("same-instant A failure and C recovery must conflict: %+v", snapASame)
 	}
 }

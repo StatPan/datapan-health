@@ -329,8 +329,18 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   retransmission compare equal. Semantic invalid observations (for example
   incomplete storage, output-count mismatch, or unknown data basis) differ
   from a normal observation at the same instant and therefore form a conflict.
-  Identical duplicate results (same content) are not a conflict. A later
-  ordinary success is not a re-confirmation and does not resolve a conflict;
+  Equal-content observations at one job, slot, and instant are merged into one
+  state rather than choosing a representative: execution IDs, judgment IDs,
+  and recovery linkages are all retained as evidence lists, and excluded
+  metadata such as `state_name` does not change the state. The merge is
+  input-order independent and idempotent under repeated copies of the same
+  observation. Every recovery linkage in a merged list is validated
+  separately: if at least one matches the original failure, original slot, and
+  receipt, the slot is recovered with recovered count one; non-matching links
+  remain evidence without changing the state; if none match, the recovery is
+  rejected as before. This rule applies equally within one execution and
+  across multiple executions. A later ordinary success is not a
+  re-confirmation and does not resolve a conflict;
   the slot stays conflict-unknown with recovered count zero until a recovery
   observed strictly after the conflict has a matching original failure
   execution, original slot, and storage receipt. An invalid recovery leaves

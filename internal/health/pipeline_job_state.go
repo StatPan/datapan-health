@@ -132,7 +132,7 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 	sort.Strings(order)
 	executions := make([]pipelinePreparedExecution, 0, len(order))
 	for _, key := range order {
-		observations := grouped[key]
+		observations := normalizeExecutionObservations(grouped[key])
 		// sortedJobRecords above already ordered these observations globally.
 		snapshots := make([]pipelinePreparedSnapshot, len(observations))
 		transitions := make([]PipelineJobJudgment, 0, len(observations))
@@ -497,6 +497,31 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 	if len(batch) == 1 {
 		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, batch[0], prevAsOf, prevSlotDate, definition, now, coverageLower)
 	}
+	sameObservationTime := true
+	for _, idx := range batch[1:] {
+		if !executions[idx].Current.ObservedAt.Equal(executions[batch[0]].Current.ObservedAt) {
+			sameObservationTime = false
+			break
+		}
+	}
+	if sameObservationTime {
+		synthetic, ok := mergePipelineBatchExecutions(executions, batch)
+		if !ok {
+			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+		}
+		batchSet := map[int]bool{}
+		for _, idx := range batch {
+			batchSet[idx] = true
+		}
+		reduced := make([]pipelineJobExecution, 0, len(executions)-len(batch)+1)
+		for i := range executions {
+			if !batchSet[i] {
+				reduced = append(reduced, executions[i])
+			}
+		}
+		reduced = append(reduced, synthetic)
+		return classifyPipelineSlotExecutions(slotKey, slotTime, reduced, len(reduced)-1, prevAsOf, prevSlotDate, definition, now, coverageLower)
+	}
 	claimIndexes := make([]int, 0)
 	for _, idx := range batch {
 		if executions[idx].Current.Recovery != nil {
@@ -627,62 +652,33 @@ func pipelineExecutionSelfConflictedBefore(execution *pipelineJobExecution, befo
 }
 
 func pipelineInstantConflictAt(observations []pipelineConflictObservation) (bool, []string) {
-	if len(observations) == 0 {
-		return false, nil
-	}
+	records := make([]PipelineJobJudgment, 0, len(observations))
 	idSet := map[string]bool{}
-	byExecution := map[string][]PipelineJobJudgment{}
-	for _, observation := range observations {
-		if observation.record == nil {
+	for i := range observations {
+		rec := observations[i].record
+		if rec == nil || rec.isCheckOnlyObservation() {
 			continue
 		}
-		if observation.record.JudgmentID != "" {
-			idSet[observation.record.JudgmentID] = true
+		records = append(records, *rec)
+		for _, id := range pipelineRecordJudgmentIDs(rec) {
+			if id != "" {
+				idSet[id] = true
+			}
 		}
-		byExecution[observation.executionKey] = append(byExecution[observation.executionKey], *observation.record)
+	}
+	if len(records) == 0 {
+		return false, nil
+	}
+	merged := mergeSameInstantObservations(records)
+	if !merged.Conflict {
+		return false, nil
 	}
 	ids := make([]string, 0, len(idSet))
 	for id := range idSet {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	var reference pipelineObservationComparison
-	hasReference := false
-	recoveryExecutions := map[string]bool{}
-	for executionKey, records := range byExecution {
-		for i := range records {
-			comparison := pipelineObservationComparisonOf(&records[i])
-			if !hasReference {
-				reference = comparison
-				hasReference = true
-			} else if !reflect.DeepEqual(reference, comparison) {
-				return true, ids
-			}
-		}
-		unique := make([]PipelineJobJudgment, 0, len(records))
-		for _, record := range records {
-			duplicate := false
-			for i := range unique {
-				if pipelineObservationContentsEqual(&unique[i], &record) {
-					duplicate = true
-					break
-				}
-			}
-			if !duplicate {
-				unique = append(unique, record)
-			}
-		}
-		if len(unique) > 1 {
-			return true, ids
-		}
-		if len(unique) == 1 && unique[0].Recovery != nil {
-			recoveryExecutions[executionKey] = true
-		}
-	}
-	if len(recoveryExecutions) > 1 {
-		return true, ids
-	}
-	return false, nil
+	return true, ids
 }
 
 func preparePipelineSlotConflicts(executions []pipelinePreparedExecution) map[string][]pipelineInstantConflict {

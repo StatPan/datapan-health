@@ -320,6 +320,7 @@ type PipelineJobJudgment struct {
 	Failure         *PipelineJobFailure
 	Recovery        *PipelineJobRecovery
 	Previous        *PipelineJobJudgment
+	merged          *pipelineMergedMetadata
 }
 
 type pipelineJobExecutionWire struct {

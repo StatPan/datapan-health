@@ -1,7 +1,6 @@
 package health
 
 import (
-	"reflect"
 	"sort"
 	"time"
 )
@@ -47,6 +46,7 @@ type pipelineJobExecution struct {
 	EffectiveAt          time.Time
 	Observations         []PipelineJobJudgment
 	Transitions          []PipelineJobJudgment
+	sourceExecutionCount int
 }
 
 // isCheckOnlyObservation identifies a producer check-only run
@@ -57,16 +57,6 @@ func (r *PipelineJobJudgment) isCheckOnlyObservation() bool {
 	return r != nil && r.DeclaredVerdict == "not_applied" &&
 		r.Execution.Outcome == pipelineJobOutcomeUnknown &&
 		r.Failure == nil && r.Recovery == nil
-}
-
-func pipelineExecutionStateSame(a, b PipelineJobJudgment) bool {
-	a.JudgmentID = ""
-	b.JudgmentID = ""
-	a.ObservedAt = time.Time{}
-	b.ObservedAt = time.Time{}
-	a.Previous = nil
-	b.Previous = nil
-	return reflect.DeepEqual(a, b)
 }
 
 type pipelineJobObservationKey struct {
