@@ -1895,3 +1895,45 @@ func TestScheduledObservationThenHealthySuccessIsHealthy(t *testing.T) {
 		t.Fatalf("scheduled-to-success transition disagreed: history=%+v freshness=%+v", h.SlotSummary, freshness.Verdict)
 	}
 }
+
+func TestRepeatedFillObservationAndScheduledSuccessEvent(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	base := researchTestRecord(t, "20261225T0600Z", rt("2026-12-25T06:00:00Z"), rt("2026-12-25T06:40:00Z"), "repeat-base", "success", "2026-12-25", 500, nil)
+
+	// A healthy transition after a scheduled observation appears in history events.
+	scheduled := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:00:00Z"), "scheduled-run", "success", "2026-12-26", 500, map[string]any{
+		"judgment_id": "scheduled-event",
+		"execution":   map[string]any{"flow_run_id": "scheduled-run", "outcome": "scheduled", "scheduled_for": "2026-12-26T06:00:00Z"},
+		"storage":     map[string]any{"status": "unknown"},
+		"data":        map[string]any{"as_of": nil, "as_of_basis": nil, "row_count": nil},
+	})
+	success := researchTestRecord(t, "20261226T0600Z", rt("2026-12-26T06:00:00Z"), rt("2026-12-26T06:40:00Z"), "scheduled-run", "success", "2026-12-26", 500, nil)
+	from, to := rt("2026-12-26T00:00:00Z"), rt("2026-12-26T23:00:00Z")
+	h := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, []PipelineJobJudgment{base, scheduled, success}, to)
+	validateHistoryDocument(t, h)
+	sawHealthy := false
+	for _, event := range h.Events {
+		if event.EventType == "slot_healthy" && event.Verdict == pipelineVerdictHealthy && event.ObservedAt == "2026-12-26T06:40:00Z" {
+			sawHealthy = true
+		}
+	}
+	if !sawHealthy {
+		t.Fatalf("healthy transition event missing: %+v", h.Events)
+	}
+
+	// Append-only repeat of the same fill execution keeps the proven fill.
+	fill := researchTestRecord(t, "20261226T0900Z", rt("2026-12-26T09:00:00Z"), rt("2026-12-26T09:10:00Z"), "fill-run", "success", "2026-12-26", 500, map[string]any{
+		"recovery": map[string]any{"recovery_execution_id": "fill-run", "original_slot": "20261226T0600Z", "stored_original_slot": "20261226T0600Z"},
+	})
+	repeat := fill
+	repeat.JudgmentID = "repeat-fill-observation"
+	repeat.ObservedAt = rt("2026-12-26T09:20:00Z")
+	records := []PipelineJobJudgment{base, fill, repeat}
+	repeatHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 100}, records, to)
+	validateHistoryDocument(t, repeatHistory)
+	freshness := evaluateActiveJob("research_paper_collection", pipelineScheduledJobDefinitions["research_paper_collection"], records, from, to, to)
+	if repeatHistory.SlotSummary.MissingExecutionFilled != 1 || repeatHistory.SlotSummary.Unknown != 0 ||
+		freshness.Verdict.Verdict != pipelineVerdictMissingExecutionFilled || freshness.Verdict.MissingExecutionFilledSlots != 1 {
+		t.Fatalf("repeated fill observation was not preserved: history=%+v freshness=%+v", repeatHistory.SlotSummary, freshness.Verdict)
+	}
+}

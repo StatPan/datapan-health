@@ -399,9 +399,6 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 						recoveryLink = "missing"
 						storageState = "unverified"
 						serviceState = "unknown"
-					} else {
-						lastEmittedKey = eventType + "|" + emittedVerdict
-						continue
 					}
 				} else if isHistoricalFaultVerdict(verdict) && originalFaultVerdict == "" {
 					originalFaultVerdict = verdict

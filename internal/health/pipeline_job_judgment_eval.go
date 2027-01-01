@@ -424,6 +424,11 @@ func assessRecoveryRecord(rec *PipelineJobJudgment, slotRecords []PipelineJobJud
 			if other.JudgmentID == rec.JudgmentID && other.ObservedAt.Equal(rec.ObservedAt) {
 				continue
 			}
+			// Append-only repeated observations of the same fill execution are
+			// the same claim, not another execution in the slot.
+			if other.Recovery != nil && other.Recovery.RecoveryExecutionID == rec.Recovery.RecoveryExecutionID {
+				continue
+			}
 			assessment.LinkState = "mismatch"
 			assessment.Outcome = pipelineVerdictRecoveryLinkMismatch
 			return assessment
