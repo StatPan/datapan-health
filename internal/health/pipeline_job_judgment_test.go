@@ -140,7 +140,6 @@ func TestParsePipelineJobJudgmentStrictValidation(t *testing.T) {
 		{"unknown domain", func(m map[string]any) { m["domain"] = "unknown" }},
 		{"wrong domain mapping", func(m map[string]any) { m["domain"] = "fsc" }},
 		{"extra secret field", func(m map[string]any) { m["db_dsn"] = "postgres://secret" }},
-		{"offset timestamp", func(m map[string]any) { m["observed_at"] = "2026-12-26T03:10:00+09:00" }},
 		{"bad slot", func(m map[string]any) { m["slot"] = "2026-12-26" }},
 		{"incomplete verified storage", func(m map[string]any) {
 			storage := m["storage"].(map[string]any)
@@ -160,9 +159,6 @@ func TestParsePipelineJobJudgmentStrictValidation(t *testing.T) {
 		}},
 		{"duplicate reference times", func(m map[string]any) {
 			m["data"].(map[string]any)["reference_times"] = []string{"2026-12-26T00:00:00Z", "2026-12-26T00:00:00Z"}
-		}},
-		{"offset reference time", func(m map[string]any) {
-			m["data"].(map[string]any)["reference_times"] = []string{"2026-12-26T09:00:00+09:00"}
 		}},
 	}
 	for _, tc := range cases {

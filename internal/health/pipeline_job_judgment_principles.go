@@ -6,42 +6,40 @@ import (
 	"time"
 )
 
-// Pipeline judgment principles (enforced centrally by this file):
+// Pipeline judgment principles (enforced centrally by this file and the state
+// calculation in pipeline_job_state.go):
 //
-//  1. Re-observation is not new data. After grouping by execution ID, repeated
-//     observations of an unchanged state collapse into one state transition
-//     (Transitions), the current state uses the first observation of that
-//     state as its effective time, and the pre-window data-date baseline is
-//     chosen by latest slot time rather than latest observation time. Adding
-//     the same observation again therefore cannot change verdicts, data-date
-//     stall judgment, history counts/events, or the release gate.
+//  1. Re-observation is not new data. Observations are grouped by execution ID;
+//     records without an execution ID are grouped by job, slot, and scheduled
+//     time and identical content is one execution (never split by judgment ID).
+//     Repeated unchanged observations collapse into one state transition and
+//     do not change verdicts, counts, history, data-date stall judgment, or the
+//     release gate.
 //
 //  2. A historical judgment uses only observations at or before its own time.
-//     pipelineExecutionSnapshotAt truncates every execution to a transition's
-//     cutoff state before classification, so extending a query's end time
-//     cannot change an already emitted transition, recovery link, or
-//     original-slot storage confirmation.
+//     state(T) receives only the observation prefix up to T and computes every
+//     slot verdict, baseline, recovery link, count, and freshness result from
+//     that prefix alone; extending a query's end time cannot rewrite an earlier
+//     state. A later observation that changes an earlier interval's meaning
+//     produces a new transition at the later observation time.
 //
 //  3. Transition history's final state always equals the current state.
-//     Transitions are derived strictly in chronological order and keep every
-//     distinct adjacent state, including a return to a prior state such as
-//     storage_unknown -> healthy -> storage_unknown.
+//     History walks actual observation timestamps and missing deadlines in
+//     chronological order, evaluates state(T) once per instant, and records
+//     only changed slot states (including a return to a prior state). Same-
+//     instant observations are one batch and are never ordered by judgment_id;
+//     judgment_id is used only for list output ordering.
 //
-//  4. Input row order is irrelevant. Observations and executions are sorted
-//     deterministically before normalization, transition construction, slot
-//     grouping, and classification; shuffled inputs yield identical output.
+//  4. Input row order is irrelevant. Observations are sorted deterministically
+//     by exact timestamp before grouping and every consumer shares state(T).
 //
-// Freshness, history events, summary counts, and the release gate consume
-// these normalized executions and snapshots rather than raw observation rows.
-// pipelineJobExecution is one execution identity (Prefect flow run) with its
-// current state and chronological observations. All judgment consumers
-// (freshness, history, summary counts, and the release gate) operate on this
-// normalized list rather than raw append-only observation rows.
+// Freshness, history events, summary counts, and the release gate consume the
+// state calculation rather than raw observation rows.
 type pipelineJobExecution struct {
 	Key                  string
 	ExecutionID          string
-	Current              PipelineJobJudgment
-	EffectiveObservation PipelineJobJudgment
+	Current              *PipelineJobJudgment
+	EffectiveObservation *PipelineJobJudgment
 	EffectiveAt          time.Time
 	Observations         []PipelineJobJudgment
 	Transitions          []PipelineJobJudgment
@@ -73,116 +71,42 @@ type pipelineJobObservationKey struct {
 	Slot       string
 }
 
-// normalizePipelineJobExecutions filters observations once to the loaded
-// coverage range and upper bound (never later than now or the requested
-// window), groups them by execution identity, sorts each execution's
-// observations chronologically, and returns executions sorted deterministically
-// by current observation.
+// pipelineExecutionGroupKey identifies one execution. Records with an
+// execution ID group by it. Observations without an execution ID are not split
+// by judgment ID into separate executions; they group by job, slot, and
+// scheduled time so identical content at the same interval is one execution.
+func pipelineExecutionGroupKey(rec *PipelineJobJudgment) string {
+	if rec == nil {
+		return ""
+	}
+	if id := rec.Execution.FlowRunID; id != "" {
+		return "run:" + id
+	}
+	return "noid:" + rec.Job + "|" + rec.slotLabelKey() + "|" + rec.scheduledTime().UTC().Format(time.RFC3339Nano)
+}
+
+// normalizePipelineJobExecutions exposes the execution list at the query
+// cutoff through the same state source used by freshness and history.
 func normalizePipelineJobExecutions(records []PipelineJobJudgment, job string, from, to, now time.Time) []pipelineJobExecution {
-	lower := pipelineLoadedCoverageLower(from)
 	upper := to.UTC()
 	if now.UTC().Before(upper) {
 		upper = now.UTC()
 	}
-	seen := map[pipelineJobObservationKey]bool{}
-	grouped := map[string][]PipelineJobJudgment{}
-	for _, rec := range records {
-		if rec.Job != job || rec.isCheckOnlyObservation() {
-			continue
-		}
-		observed := rec.ObservedAt.UTC()
-		if observed.Before(lower) || observed.After(upper) {
-			continue
-		}
-		key := pipelineJobObservationKey{JudgmentID: rec.JudgmentID, ObservedAt: observed.UnixNano(), Slot: rec.Slot}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		execKey := "judgment:" + rec.JudgmentID + "@" + observed.Format(time.RFC3339Nano)
-		if id := rec.Execution.FlowRunID; id != "" {
-			execKey = "run:" + id
-		}
-		grouped[execKey] = append(grouped[execKey], rec)
+	definition, ok := pipelineScheduledJobDefinitions[job]
+	if !ok {
+		return nil
 	}
-	out := make([]pipelineJobExecution, 0, len(grouped))
-	for key, observations := range grouped {
-		if execution, ok := newPipelineJobExecution(key, observations); ok {
-			out = append(out, execution)
-		}
-	}
-	sortPipelineJobExecutions(out)
+	source := preparePipelineJobStateSource(records, job, definition, from, from, upper)
+	state := source.stateAt(upper)
+	out := make([]pipelineJobExecution, len(state.Executions))
+	copy(out, state.Executions)
 	return out
-}
-
-func newPipelineJobExecution(key string, observations []PipelineJobJudgment) (pipelineJobExecution, bool) {
-	sorted := sortedJobRecords(observations)
-	if len(sorted) == 0 {
-		return pipelineJobExecution{}, false
-	}
-	current := sorted[len(sorted)-1]
-	transitions := make([]PipelineJobJudgment, 0, len(sorted))
-	for i := range sorted {
-		if i == 0 || !pipelineExecutionStateSame(sorted[i-1], sorted[i]) {
-			transitions = append(transitions, sorted[i])
-		}
-	}
-	effective := transitions[len(transitions)-1]
-	return pipelineJobExecution{
-		Key:                  key,
-		ExecutionID:          current.Execution.FlowRunID,
-		Current:              current,
-		EffectiveObservation: effective,
-		EffectiveAt:          effective.ObservedAt.UTC(),
-		Observations:         sorted,
-		Transitions:          transitions,
-	}, true
 }
 
 func sortPipelineJobExecutions(executions []pipelineJobExecution) {
 	sort.SliceStable(executions, func(i, j int) bool {
-		if !executions[i].EffectiveAt.Equal(executions[j].EffectiveAt) {
-			return executions[i].EffectiveAt.Before(executions[j].EffectiveAt)
-		}
-		a, b := executions[i].EffectiveObservation, executions[j].EffectiveObservation
-		if a.JudgmentID != b.JudgmentID {
-			return a.JudgmentID < b.JudgmentID
-		}
-		return executions[i].Key < executions[j].Key
+		return pipelineExecutionOrderLess(executions[i], executions[j])
 	})
-}
-
-// pipelineObservationAtOrBefore orders observations the same way as
-// sortedJobRecords so snapshots are independent of input row order.
-func pipelineObservationAtOrBefore(obs, cutoff PipelineJobJudgment) bool {
-	if !obs.ObservedAt.Equal(cutoff.ObservedAt) {
-		return obs.ObservedAt.Before(cutoff.ObservedAt)
-	}
-	if obs.JudgmentID != cutoff.JudgmentID {
-		return obs.JudgmentID < cutoff.JudgmentID
-	}
-	return obs.Slot <= cutoff.Slot
-}
-
-// pipelineExecutionSnapshotAt reconstructs each execution using only
-// observations at or before the cutoff state. Classifying a historical
-// transition against this snapshot keeps the meaning of that transition
-// independent of later observations in the same execution.
-func pipelineExecutionSnapshotAt(executions []pipelineJobExecution, cutoff PipelineJobJudgment) []pipelineJobExecution {
-	out := make([]pipelineJobExecution, 0, len(executions))
-	for i := range executions {
-		observations := make([]PipelineJobJudgment, 0, len(executions[i].Observations))
-		for _, obs := range executions[i].Observations {
-			if pipelineObservationAtOrBefore(obs, cutoff) {
-				observations = append(observations, obs)
-			}
-		}
-		if execution, ok := newPipelineJobExecution(executions[i].Key, observations); ok {
-			out = append(out, execution)
-		}
-	}
-	sortPipelineJobExecutions(out)
-	return out
 }
 
 // latestCompleteBaselineExecution selects the latest complete stored slot
@@ -195,7 +119,7 @@ func latestCompleteBaselineExecution(executions []pipelineJobExecution, definiti
 	var baselineKey string
 	for i := range executions {
 		execution := &executions[i]
-		rec := &execution.Current
+		rec := execution.Current
 		slotTime := rec.evaluationSlotTime(definition).UTC()
 		if !slotTime.Before(before) || !recordHasCompleteVerifiedStorage(rec, definition) || rec.Data.AsOf == nil {
 			continue

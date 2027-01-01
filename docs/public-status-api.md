@@ -290,22 +290,35 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   provisioning remain platform-owned. The product `datapan` database does not
   yet contain `dataops.pipeline_job_judgments`; access is requested separately
   on infra #2985 (read-only Health account and private connection path only).
-- **Normalized executions**: before judging, observations are grouped once
-  by execution ID (`execution.flow_run_id`; records without one are treated as
-  individual judgments), filtered once to the loaded coverage and upper bound
-  (never later than `now` or the requested window), ordered chronologically,
-  and exposed as one execution with its current state plus observation
-  history. State transitions are tracked per execution (one event per distinct
-  state transition, including a return to a prior state), and each transition
-  is classified using only observations at or before its own time. Freshness,
-  history events, summary counts, and the release gate consume only this
-  normalized execution list; duplicate observations and shuffled row order do
-  not change any of those outputs. Check-only observations (`verdict:
-  not_applied` with `execution.outcome: unknown` and no failure/recovery
-  object) are neutral: they are not counted as healthy, recovered, or failed
-  and never replace a prior failure or recovery state. The data-date baseline
-  before a window is chosen by latest slot time, not latest observation time,
-  so re-observing an older execution cannot replace a newer slot's baseline.
+- **As-of state and history sweep**: all judging is derived from one as-of
+  calculation. `state(T)` receives only observations at or before time `T`
+  and computes interval verdicts, the previous healthy data-date baseline,
+  recovery linkage and storage confirmation, and summary counts in one place.
+  Current freshness and the release gate use `state(now)`; history walks the
+  observed timestamps and missing deadlines in actual chronological order and
+  records only points where a slot's state changes, so the final history
+  state equals the current state and extending a query's end time never
+  changes an earlier transition. If a later observation changes the meaning
+  of an earlier interval (for example an older slot's baseline becomes
+  defective), the earlier event is kept and a new transition is emitted at the
+  later observation time. Observations are grouped by execution ID
+  (`execution.flow_run_id`); records without an execution ID are not split by
+  judgment ID and are grouped by job, slot, and scheduled time so identical
+  content is one execution. Check-only observations (`verdict: not_applied`
+  with `execution.outcome: unknown` and no failure/recovery object) are
+  neutral: they are not counted as healthy, recovered, or failed and never
+  replace a prior failure or recovery state. Timestamps accept RFC3339 UTC
+  offsets (`Z`, `+00:00`, `+09:00`) as the same instant and retain full
+  subsecond precision in comparison, chronological sorting, and RFC3339Nano
+  output. Observations sharing one instant are evaluated as one batch, never
+  ordered by `judgment_id` (which is used only for list output ordering); a
+  recovery and its verified re-confirmations at the same instant merge to a
+  single recovered transition, while contradictory results at the same instant
+  (for example success and failure) remain unknown instead of becoming
+  recovered. A `recovery_link_missing` history event means recovery linkage
+  was not established at that historical observation time; it is not the
+  current state or summary count and is retained when a genuinely earlier
+  unlinked success precedes a later confirmed recovery.
 - **Strict job judgment**: one JSON record matches
   `schemas/datapan.job-judgment.v1.schema.json` and includes an execution
   outcome, storage confirmation, data date and `reference_times` when known,
@@ -395,7 +408,9 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   A later healthy record observed after the two-hour missing deadline without
   any recovery object remains unknown `recovery_link_missing` with
   `original_verdict: record_missing`, unless it is a verified re-confirmation
-  success after an already confirmed recovery in the same slot.
+  success after an already confirmed recovery in the same slot. In history, a
+  `recovery_link_missing` event records that linkage was not established at
+  that event time; it is not a claim about the current state or counts.
 - **Schema version rule**: Health's JSON schema is canonical and v1 is frozen
   once production writes begin. Because v1 uses `additionalProperties: false`,
   any later field addition or semantic/enum change requires a new

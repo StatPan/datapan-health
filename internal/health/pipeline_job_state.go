@@ -1,0 +1,692 @@
+package health
+
+import (
+	"encoding/json"
+	"sort"
+	"time"
+)
+
+// pipelineJobState is the single as-of state calculation for one job. Every
+// judgment consumer (freshness/gate, history events, interval verdicts,
+// recovery links, data-date baseline, and summary counts) is derived from a
+// state computed by stateAt with only observations at or before its cutoff.
+type pipelineJobStateSource struct {
+	Job          string
+	Definition   pipelineJobDefinition
+	WindowFrom   time.Time
+	ExpectedFrom time.Time
+	LoadedLower  time.Time
+	Executions   []pipelinePreparedExecution
+	events       []pipelinePreparedEvent
+	hasState     bool
+	lastCutoff   time.Time
+	eventCursor  int
+	counts       []int
+	active       []pipelineJobExecution
+	activeByKey  map[string]pipelineJobExecution
+}
+
+type pipelinePreparedEvent struct {
+	at               time.Time
+	executionIndex   int
+	observationIndex int
+}
+
+type pipelinePreparedSnapshot struct {
+	Current              *PipelineJobJudgment
+	EffectiveObservation *PipelineJobJudgment
+	EffectiveAt          time.Time
+	Transitions          []PipelineJobJudgment
+}
+
+type pipelinePreparedExecution struct {
+	Key          string
+	Observations []PipelineJobJudgment
+	Snapshots    []pipelinePreparedSnapshot
+}
+
+type pipelineJobSlotState struct {
+	Key               string
+	SlotTime          time.Time
+	Result            pipelineSlotResult
+	Classification    pipelineSlotClassification
+	ExpectedMissing   bool
+	MissingByDeadline bool
+	InFreshness       bool
+}
+
+type pipelineJobState struct {
+	Job             string
+	Domain          string
+	WindowFrom      time.Time
+	ExpectedFrom    time.Time
+	Cutoff          time.Time
+	Mode            string
+	Latest          *PipelineJobJudgment
+	PendingRecord   *PipelineJobJudgment
+	Executions      []pipelineJobExecution
+	Slots           []pipelineJobSlotState
+	SlotByKey       map[string]pipelineJobSlotState
+	Summary         PipelineJobSlotSummary
+	FreshnessCounts map[string]int
+	ScheduleInvalid bool
+	ScheduleUnknown bool
+}
+
+const (
+	pipelineJobStateModePending = "pending_activation"
+)
+
+// preparePipelineJobStateSource filters and groups observations once, in a
+// deterministic chronological order. stateAt still receives only the prefix at
+// or before its own cutoff.
+func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, definition pipelineJobDefinition, windowFrom, expectedFrom, maxCutoff time.Time) pipelineJobStateSource {
+	windowFrom = windowFrom.UTC()
+	expectedFrom = expectedFrom.UTC()
+	loadedLower := pipelineLoadedCoverageLower(windowFrom)
+	maxCutoff = maxCutoff.UTC()
+	relevant := make([]PipelineJobJudgment, 0)
+	for _, rec := range records {
+		if rec.Job != job || rec.isCheckOnlyObservation() {
+			continue
+		}
+		observed := rec.ObservedAt.UTC()
+		if observed.Before(loadedLower) || observed.After(maxCutoff) {
+			continue
+		}
+		relevant = append(relevant, rec)
+	}
+	relevant = sortedJobRecords(relevant)
+	seen := map[pipelineJobObservationKey]bool{}
+	grouped := map[string][]PipelineJobJudgment{}
+	order := make([]string, 0)
+	for i := range relevant {
+		rec := relevant[i]
+		observed := rec.ObservedAt.UTC()
+		key := pipelineJobObservationKey{JudgmentID: rec.JudgmentID, ObservedAt: observed.UnixNano(), Slot: rec.Slot}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		execKey := pipelineExecutionGroupKey(&rec)
+		if _, ok := grouped[execKey]; !ok {
+			order = append(order, execKey)
+		}
+		grouped[execKey] = append(grouped[execKey], rec)
+	}
+	sort.Strings(order)
+	executions := make([]pipelinePreparedExecution, 0, len(order))
+	for _, key := range order {
+		observations := grouped[key]
+		// sortedJobRecords above already ordered these observations globally.
+		snapshots := make([]pipelinePreparedSnapshot, len(observations))
+		transitions := make([]PipelineJobJudgment, 0, len(observations))
+		effectiveIndex := 0
+		for i := range observations {
+			if i == 0 || !pipelineExecutionStateSame(observations[effectiveIndex], observations[i]) {
+				transitions = append(transitions, observations[i])
+				effectiveIndex = i
+			}
+			snapshots[i] = pipelinePreparedSnapshot{
+				Current:              &observations[i],
+				EffectiveObservation: &observations[effectiveIndex],
+				EffectiveAt:          observations[effectiveIndex].ObservedAt.UTC(),
+				Transitions:          transitions,
+			}
+		}
+		executions = append(executions, pipelinePreparedExecution{Key: key, Observations: observations, Snapshots: snapshots})
+	}
+	events := make([]pipelinePreparedEvent, 0)
+	for i := range executions {
+		for j := range executions[i].Observations {
+			events = append(events, pipelinePreparedEvent{at: executions[i].Observations[j].ObservedAt.UTC(), executionIndex: i, observationIndex: j})
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].at.Equal(events[j].at) {
+			return events[i].at.Before(events[j].at)
+		}
+		if events[i].executionIndex != events[j].executionIndex {
+			return events[i].executionIndex < events[j].executionIndex
+		}
+		return events[i].observationIndex < events[j].observationIndex
+	})
+	return pipelineJobStateSource{
+		Job:          job,
+		Definition:   definition,
+		WindowFrom:   windowFrom,
+		ExpectedFrom: expectedFrom,
+		LoadedLower:  loadedLower,
+		Executions:   executions,
+		events:       events,
+	}
+}
+
+func pipelineExecutionOrderLess(a, b pipelineJobExecution) bool {
+	if !a.EffectiveAt.Equal(b.EffectiveAt) {
+		return a.EffectiveAt.Before(b.EffectiveAt)
+	}
+	return a.Key < b.Key
+}
+
+func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
+	cutoff = cutoff.UTC()
+	if !s.hasState || cutoff.Before(s.lastCutoff) {
+		s.hasState = true
+		s.lastCutoff = time.Time{}
+		s.eventCursor = 0
+		s.counts = make([]int, len(s.Executions))
+		s.active = make([]pipelineJobExecution, 0)
+		s.activeByKey = make(map[string]pipelineJobExecution)
+	} else if cutoff.Equal(s.lastCutoff) {
+		return
+	}
+	affected := map[int]int{}
+	for s.eventCursor < len(s.events) && !s.events[s.eventCursor].at.After(cutoff) {
+		event := s.events[s.eventCursor]
+		s.eventCursor++
+		count := event.observationIndex + 1
+		if count > s.counts[event.executionIndex] {
+			s.counts[event.executionIndex] = count
+			affected[event.executionIndex] = count
+		}
+	}
+	for executionIndex, count := range affected {
+		prepared := &s.Executions[executionIndex]
+		snapshot := prepared.Snapshots[count-1]
+		next := pipelineJobExecution{
+			Key:                  prepared.Key,
+			ExecutionID:          snapshot.Current.Execution.FlowRunID,
+			Current:              snapshot.Current,
+			EffectiveObservation: snapshot.EffectiveObservation,
+			EffectiveAt:          snapshot.EffectiveAt,
+			Observations:         prepared.Observations[:count],
+			Transitions:          snapshot.Transitions,
+		}
+		if old, exists := s.activeByKey[next.Key]; exists {
+			position := sort.Search(len(s.active), func(i int) bool {
+				return !pipelineExecutionOrderLess(s.active[i], old)
+			})
+			if position < len(s.active) && s.active[position].Key == old.Key {
+				copy(s.active[position:], s.active[position+1:])
+				s.active = s.active[:len(s.active)-1]
+			} else {
+				for i := range s.active {
+					if s.active[i].Key == old.Key {
+						copy(s.active[i:], s.active[i+1:])
+						s.active = s.active[:len(s.active)-1]
+						break
+					}
+				}
+			}
+		}
+		position := sort.Search(len(s.active), func(i int) bool {
+			return !pipelineExecutionOrderLess(s.active[i], next)
+		})
+		s.active = append(s.active, pipelineJobExecution{})
+		copy(s.active[position+1:], s.active[position:])
+		s.active[position] = next
+		s.activeByKey[next.Key] = next
+	}
+	s.lastCutoff = cutoff
+}
+
+func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
+	cutoff = cutoff.UTC()
+	state := pipelineJobState{
+		Job:             s.Job,
+		Domain:          s.Definition.domain,
+		WindowFrom:      s.WindowFrom,
+		ExpectedFrom:    s.ExpectedFrom,
+		Cutoff:          cutoff,
+		SlotByKey:       map[string]pipelineJobSlotState{},
+		FreshnessCounts: map[string]int{},
+	}
+	s.advanceTo(cutoff)
+	executions := s.active
+	state.Executions = executions
+	if latestExec := latestPipelineJobExecution(executions); latestExec != nil {
+		state.Latest = latestExec.Current
+	}
+
+	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
+		state.Mode = pipelineJobStateModePending
+		state.PendingRecord = state.Latest
+		return state
+	}
+	if !cutoff.Before(s.WindowFrom) {
+		if _, unknown, err := pipelineExpectedSlots(s.Job, s.WindowFrom, cutoff); err != nil {
+			state.ScheduleInvalid = true
+			return state
+		} else if unknown {
+			state.ScheduleUnknown = true
+			state.Summary.Unknown++
+		}
+	}
+
+	var activationStart *time.Time
+	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleActivated && state.Latest.Schedule.ActivatedAt != nil {
+		copyTime := state.Latest.Schedule.ActivatedAt.UTC()
+		activationStart = &copyTime
+	}
+
+	grouped := groupPipelineJobExecutionsBySlot(executions)
+	type slotPlan struct {
+		key      string
+		slotTime time.Time
+	}
+	plansByKey := map[string]slotPlan{}
+	order := make([]slotPlan, 0)
+	addPlan := func(key string, slotTime time.Time) {
+		if _, exists := plansByKey[key]; exists {
+			return
+		}
+		plan := slotPlan{key: key, slotTime: slotTime.UTC()}
+		plansByKey[key] = plan
+		order = append(order, plan)
+	}
+
+	if !cutoff.Before(s.ExpectedFrom) {
+		expectedSlots, _, err := pipelineExpectedSlots(s.Job, s.ExpectedFrom, cutoff)
+		if err != nil {
+			state.ScheduleInvalid = true
+			return state
+		}
+		for _, slotTime := range expectedSlots {
+			if activationStart != nil && slotTime.Before(*activationStart) {
+				continue
+			}
+			addPlan(pipelineExpectedSlotKey(s.Definition, slotTime), slotTime)
+		}
+	}
+	for _, key := range sortedPipelineSlotKeys(grouped) {
+		if _, exists := plansByKey[key]; exists {
+			continue
+		}
+		slotExecutions := grouped[key]
+		if len(slotExecutions) == 0 {
+			continue
+		}
+		slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+		if _, known := s.Definition.scheduleAt(slotTime); !known {
+			continue
+		}
+		if activationStart != nil && slotTime.Before(*activationStart) {
+			continue
+		}
+		observedInWindow := false
+		if !cutoff.Before(s.WindowFrom) {
+			for i := range slotExecutions {
+				for j := range slotExecutions[i].Transitions {
+					obs := slotExecutions[i].Transitions[j]
+					if !obs.ObservedAt.Before(s.WindowFrom) && !obs.ObservedAt.After(cutoff) {
+						observedInWindow = true
+						break
+					}
+				}
+				if observedInWindow {
+					break
+				}
+			}
+		}
+		slotInWindow := !slotTime.Before(s.WindowFrom) && !slotTime.After(cutoff)
+		if !observedInWindow && !slotInWindow {
+			continue
+		}
+		addPlan(key, slotTime)
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		if !order[i].slotTime.Equal(order[j].slotTime) {
+			return order[i].slotTime.Before(order[j].slotTime)
+		}
+		return order[i].key < order[j].key
+	})
+
+	var lastGoodAsOf *time.Time
+	var lastGoodSlotDate time.Time
+	if baseline := latestCompleteBaselineExecution(executions, s.Definition, s.WindowFrom); baseline != nil {
+		asOf := baseline.Data.AsOf.UTC()
+		lastGoodAsOf = &asOf
+		lastGoodSlotDate = baseline.evaluationSlotTime(s.Definition).UTC()
+	}
+	coverageLower := s.LoadedLower
+
+	for _, plan := range order {
+		slotExecutions := grouped[plan.key]
+		deadline := plan.slotTime.Add(pipelineJobMissingGrace)
+		if len(slotExecutions) == 0 {
+			if deadline.After(cutoff) || plan.slotTime.After(cutoff) {
+				continue
+			}
+			res := pipelineSlotResult{
+				Job: s.Job, Domain: s.Definition.domain, Slot: plan.key, SlotTime: plan.slotTime,
+				ObservedAt: deadline, Verdict: pipelineVerdictRecordMissing, State: PipelineStateUnknown,
+				Severity: PipelineSeverityUnknown, Reason: "expected_slot_record_missing",
+				OriginalVerdict: pipelineVerdictRecordMissing,
+				RecoveryLink:    "none", OriginalSlotStorage: "not_applicable", ServiceReflection: "not_applicable",
+			}
+			entry := pipelineJobSlotState{
+				Key: plan.key, SlotTime: plan.slotTime, Result: res,
+				Classification:    pipelineSlotClassification{DeadlinePassed: true, MissingByDeadline: true, Result: res},
+				ExpectedMissing:   true,
+				MissingByDeadline: true,
+				InFreshness:       true,
+			}
+			state.Slots = append(state.Slots, entry)
+			state.SlotByKey[plan.key] = entry
+			state.Summary.Expected++
+			state.Summary.MissingRecord++
+			state.FreshnessCounts["missing"]++
+			continue
+		}
+		var prevAsOf *time.Time
+		if lastGoodAsOf != nil {
+			copyValue := *lastGoodAsOf
+			prevAsOf = &copyValue
+		}
+		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, lastGoodSlotDate, s.Definition, cutoff, coverageLower)
+		missingByDeadline := classification.MissingByDeadline && !deadline.After(cutoff) && !plan.slotTime.After(cutoff)
+		if missingByDeadline {
+			state.Summary.MissingRecord++
+		}
+		state.Summary.Expected++
+		updateBaseline := true
+		if classification.Claim {
+			switch classification.Assessment.Outcome {
+			case pipelineVerdictRecovered:
+				if !missingByDeadline && classification.Result.OriginalVerdict != "" && classification.Result.OriginalVerdict != pipelineVerdictRecordMissing {
+					countSlotSummaryCurrent(&state.Summary, classification.Result.OriginalVerdict)
+				}
+				state.Summary.Recovered++
+			case pipelineVerdictMissingExecutionFilled:
+				if !missingByDeadline && classification.Result.OriginalVerdict != "" && classification.Result.OriginalVerdict != pipelineVerdictRecordMissing {
+					countSlotSummaryCurrent(&state.Summary, classification.Result.OriginalVerdict)
+				}
+				state.Summary.MissingExecutionFilled++
+			default:
+				state.Summary.Unknown++
+				updateBaseline = false
+			}
+		} else if classification.Result.Verdict == pipelineVerdictHealthy {
+			state.Summary.Healthy++
+		} else {
+			countSlotSummaryCurrent(&state.Summary, classification.Result.Verdict)
+		}
+		recordFreshnessSlotCount(state.FreshnessCounts, classification)
+
+		latestRecord := slotExecutions[len(slotExecutions)-1].Current
+		updateBaseline = updateBaseline && recordHasCompleteVerifiedStorage(latestRecord, s.Definition) && latestRecord.Data.AsOf != nil
+		if classification.Result.Verdict == pipelineVerdictRecoveryLinkMissing || classification.Conflict {
+			updateBaseline = false
+		}
+		if classification.Claim {
+			updateBaseline = updateBaseline && (classification.Assessment.Outcome == pipelineVerdictRecovered || classification.Assessment.Outcome == pipelineVerdictMissingExecutionFilled)
+		}
+		if updateBaseline {
+			asOf := latestRecord.Data.AsOf.UTC()
+			if lastGoodAsOf == nil || asOf.After(*lastGoodAsOf) {
+				copyAsOf := asOf
+				lastGoodAsOf = &copyAsOf
+			}
+			lastGoodSlotDate = latestRecord.evaluationSlotTime(s.Definition).UTC()
+		}
+		entry := pipelineJobSlotState{
+			Key:               plan.key,
+			SlotTime:          plan.slotTime,
+			Result:            classification.Result,
+			Classification:    classification,
+			MissingByDeadline: missingByDeadline,
+			InFreshness:       true,
+		}
+		state.Slots = append(state.Slots, entry)
+		state.SlotByKey[plan.key] = entry
+	}
+	return state
+}
+
+// classifyPipelineSlotState chooses the state of the slot from the complete
+// batch of observations at the latest observation time. Same-time observations
+// are never ordered by judgment_id. When a recovery and verified
+// reconfirmations share one instant they merge to recovered; when the same
+// instant contains contradictory results the slot stays unknown.
+func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []pipelineJobExecution, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
+	if len(executions) == 0 {
+		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, -1, prevAsOf, prevSlotDate, definition, now, coverageLower)
+	}
+	if pipelineSameTimeSlotConflict(executions) {
+		return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+	}
+	maxEffective := executions[0].EffectiveAt
+	for i := 1; i < len(executions); i++ {
+		if executions[i].EffectiveAt.After(maxEffective) {
+			maxEffective = executions[i].EffectiveAt
+		}
+	}
+	batch := make([]int, 0, len(executions))
+	for i := range executions {
+		if executions[i].EffectiveAt.Equal(maxEffective) {
+			batch = append(batch, i)
+		}
+	}
+	if len(batch) == 1 {
+		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, batch[0], prevAsOf, prevSlotDate, definition, now, coverageLower)
+	}
+	claimIndexes := make([]int, 0)
+	for _, idx := range batch {
+		if executions[idx].Current.Recovery != nil {
+			claimIndexes = append(claimIndexes, idx)
+		}
+	}
+	if len(claimIndexes) > 1 {
+		return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+	}
+	if len(claimIndexes) == 1 {
+		target := claimIndexes[0]
+		classification := classifyPipelineSlotExecutions(slotKey, slotTime, executions, target, prevAsOf, prevSlotDate, definition, now, coverageLower)
+		if !classification.Claim || (classification.Assessment.Outcome != pipelineVerdictRecovered && classification.Assessment.Outcome != pipelineVerdictMissingExecutionFilled) {
+			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+		}
+		for _, idx := range batch {
+			if idx == target {
+				continue
+			}
+			if !pipelineExecutionIsVerifiedReconfirmation(&executions[idx], slotKey, prevAsOf, prevSlotDate, definition, now) {
+				return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+			}
+		}
+		return classification
+	}
+	firstVerdict, firstState, firstSeverity, firstReason := pipelineVerdictFromExecution(executions[batch[0]].Current, prevAsOf, prevSlotDate, definition, now)
+	for _, idx := range batch[1:] {
+		verdict, stateValue, severity, reason := pipelineVerdictFromExecution(executions[idx].Current, prevAsOf, prevSlotDate, definition, now)
+		if verdict != firstVerdict || stateValue != firstState || severity != firstSeverity || reason != firstReason {
+			return pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
+		}
+	}
+	target := batch[0]
+	for _, idx := range batch[1:] {
+		if executions[idx].Key < executions[target].Key {
+			target = idx
+		}
+	}
+	return classifyPipelineSlotExecutions(slotKey, slotTime, executions, target, prevAsOf, prevSlotDate, definition, now, coverageLower)
+}
+
+func pipelineObservationStateCategory(rec *PipelineJobJudgment) string {
+	if rec == nil {
+		return "unknown"
+	}
+	if rec.Execution.Outcome != pipelineJobOutcomeSuccess {
+		return "outcome:" + rec.Execution.Outcome
+	}
+	if rec.Recovery != nil {
+		return "recovery"
+	}
+	switch rec.Storage.Status {
+	case pipelineStorageMissing, pipelineStorageMismatch:
+		return "storage:" + rec.Storage.Status
+	case pipelineStorageNotApplicable:
+		return "storage:not_applicable"
+	case pipelineStorageUnknown:
+		return "storage:unknown"
+	case pipelineStorageVerified:
+	default:
+		return "storage:unknown"
+	}
+	if rec.Storage.Rows != nil && *rec.Storage.Rows == 0 {
+		return "zero_rows"
+	}
+	if rec.Storage.ZeroRowOutputs != nil && *rec.Storage.ZeroRowOutputs > 0 {
+		if rec.Storage.CompleteOutputs == nil || *rec.Storage.CompleteOutputs == 0 {
+			return "zero_rows"
+		}
+		return "incomplete_outputs"
+	}
+	expected := int64(1)
+	if rec.Storage.ExpectedOutputs != nil && *rec.Storage.ExpectedOutputs > 0 {
+		expected = *rec.Storage.ExpectedOutputs
+	}
+	if rec.Storage.CompleteOutputs != nil {
+		if *rec.Storage.CompleteOutputs < expected {
+			return "incomplete_outputs"
+		}
+	} else if rec.Storage.Rows == nil || expected > 1 {
+		return "completeness_unknown"
+	}
+	if rec.Data.AsOf == nil {
+		return "data_as_of_missing"
+	}
+	return "success_verified"
+}
+
+func pipelineSameTimeSlotConflict(executions []pipelineJobExecution) bool {
+	var latestObservation time.Time
+	for i := range executions {
+		for j := range executions[i].Observations {
+			obs := executions[i].Observations[j].ObservedAt
+			if obs.After(latestObservation) {
+				latestObservation = obs
+			}
+		}
+	}
+	if latestObservation.IsZero() {
+		return false
+	}
+	type observedState struct {
+		state PipelineJobJudgment
+	}
+	byExecution := map[string][]observedState{}
+	categories := map[string]bool{}
+	recoveryClaims := 0
+	recoveryExecutions := map[string]bool{}
+	for i := range executions {
+		for j := range executions[i].Observations {
+			rec := executions[i].Observations[j]
+			if !rec.ObservedAt.Equal(latestObservation) {
+				continue
+			}
+			category := pipelineObservationStateCategory(&rec)
+			categories[category] = true
+			if category == "recovery" && !recoveryExecutions[executions[i].Key] {
+				recoveryExecutions[executions[i].Key] = true
+				recoveryClaims++
+			}
+			seen := byExecution[executions[i].Key]
+			distinct := false
+			for _, prior := range seen {
+				if !pipelineExecutionStateSame(prior.state, rec) {
+					distinct = true
+					break
+				}
+			}
+			if distinct {
+				return true
+			}
+			byExecution[executions[i].Key] = append(seen, observedState{state: rec})
+		}
+	}
+	if len(categories) == 0 {
+		return false
+	}
+	if len(categories) == 1 {
+		if recoveryClaims > 1 {
+			return true
+		}
+		return false
+	}
+	if len(categories) == 2 && categories["recovery"] && categories["success_verified"] && recoveryClaims == 1 {
+		return false
+	}
+	return true
+}
+
+func pipelineConflictSlotClassification(slotKey string, slotTime time.Time, executions []pipelineJobExecution, definition pipelineJobDefinition, now time.Time) pipelineSlotClassification {
+	deadline := slotTime.Add(pipelineJobMissingGrace)
+	hadRecordByDeadline := false
+	var observedAt time.Time
+	for i := range executions {
+		for j := range executions[i].Observations {
+			obs := executions[i].Observations[j].ObservedAt
+			if !obs.After(deadline) {
+				hadRecordByDeadline = true
+			}
+			if obs.After(observedAt) {
+				observedAt = obs
+			}
+		}
+	}
+	classification := pipelineSlotClassification{
+		DeadlinePassed:    !deadline.After(now.UTC()),
+		MissingByDeadline: !deadline.After(now.UTC()) && !hadRecordByDeadline,
+		Conflict:          true,
+	}
+	job := ""
+	if len(executions) > 0 {
+		job = executions[0].Current.Job
+	}
+	res := pipelineSlotResult{
+		Job: job, Domain: definition.domain, Slot: slotKey, SlotTime: slotTime.UTC(),
+		ObservedAt: observedAt.UTC(), Verdict: pipelineVerdictExecutionUnknown,
+		State: PipelineStateUnknown, Severity: PipelineSeverityUnknown,
+		Reason: "conflicting_simultaneous_observations", OriginalVerdict: pipelineVerdictExecutionUnknown,
+		RecoveryLink: "none", OriginalSlotStorage: "not_applicable", ServiceReflection: "not_applicable",
+	}
+	classification.Result = res
+	return classification
+}
+
+func pipelineSlotResultSignature(result pipelineSlotResult) string {
+	value := struct {
+		Verdict             string
+		State               string
+		Severity            string
+		Reason              string
+		OriginalVerdict     string
+		Recovered           bool
+		ExecutionOutcome    string
+		StorageStatus       string
+		StorageRows         *int64
+		ExpectedOutputs     *int64
+		CompleteOutputs     *int64
+		DataAsOf            *string
+		RecoveryLink        string
+		OriginalSlotStorage string
+		ServiceReflection   string
+	}{
+		Verdict: result.Verdict, State: result.State, Severity: result.Severity, Reason: result.Reason,
+		OriginalVerdict: result.OriginalVerdict, Recovered: result.Recovered,
+		ExecutionOutcome: result.ExecutionOutcome, StorageStatus: result.StorageStatus,
+		StorageRows: result.StorageRows, ExpectedOutputs: result.ExpectedOutputs, CompleteOutputs: result.CompleteOutputs,
+		DataAsOf: result.DataAsOf, RecoveryLink: result.RecoveryLink,
+		OriginalSlotStorage: result.OriginalSlotStorage, ServiceReflection: result.ServiceReflection,
+	}
+	return stringMustJSONNoTest(value)
+}
+
+func stringMustJSONNoTest(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}

@@ -108,7 +108,7 @@ func isHistoricalFaultVerdict(verdict string) bool {
 
 func slotEventFromRecord(eventTime time.Time, slot, job, domain string, record *PipelineJobJudgment, verdict, originalVerdict, eventType string, recovered bool) PipelineJobHistoryEvent {
 	ev := PipelineJobHistoryEvent{
-		ObservedAt:          eventTime.UTC().Format(time.RFC3339),
+		ObservedAt:          eventTime.UTC().Format(time.RFC3339Nano),
 		Slot:                slot,
 		Job:                 job,
 		Domain:              domain,
@@ -167,40 +167,69 @@ func slotEventWithRecoveryDisplay(ev PipelineJobHistoryEvent, recoveryLink, stor
 	return ev
 }
 
-type historySlotPlan struct {
-	slotTime time.Time
-	key      string
-	records  []PipelineJobJudgment
-}
-
-type pipelineHistoryPlan struct {
-	slotTime   time.Time
-	key        string
-	executions []pipelineJobExecution
-}
-
 type pipelineTimedHistoryEvent struct {
 	at    time.Time
 	event PipelineJobHistoryEvent
 }
 
+func historyStateSpecial(state pipelineJobState) string {
+	if state.Mode == pipelineJobStateModePending {
+		return pipelineJobStateModePending
+	}
+	if state.ScheduleUnknown {
+		return "schedule_history_unknown"
+	}
+	return ""
+}
+
+func pipelineHistorySpecialEvent(at time.Time, state pipelineJobState, special string) (PipelineJobHistoryEvent, bool) {
+	switch special {
+	case pipelineJobStateModePending:
+		record := state.PendingRecord
+		if record == nil {
+			record = state.Latest
+		}
+		if record == nil {
+			return PipelineJobHistoryEvent{}, false
+		}
+		return slotEventFromRecord(at, record.Slot, state.Job, state.Domain, record, pipelineVerdictPendingActivation, pipelineVerdictPendingActivation, "pending_activation", false), true
+	case "schedule_history_unknown":
+		return slotEventFromRecord(at, pipelineJobSlotTimeKey(state.WindowFrom), state.Job, state.Domain, nil, pipelineVerdictScheduleHistoryUnknown, pipelineVerdictScheduleHistoryUnknown, "slot_unknown", false), true
+	default:
+		return PipelineJobHistoryEvent{}, false
+	}
+}
+
+func pipelineHistorySlotEvent(at time.Time, state pipelineJobState, entry pipelineJobSlotState) PipelineJobHistoryEvent {
+	result := entry.Result
+	record := result.Current
+	emittedVerdict := result.Verdict
+	eventType := pipelineHistoryEventType(emittedVerdict)
+	ev := slotEventFromRecord(at, entry.Key, state.Job, state.Domain, record, emittedVerdict, result.OriginalVerdict, eventType, result.Recovered)
+	ev = slotEventWithRecoveryDisplay(ev, result.RecoveryLink, result.OriginalSlotStorage, result.ServiceReflection)
+	return ev
+}
+
 func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []PipelineJobJudgment, now time.Time) PipelineJobHistoryDocument {
 	now = now.UTC()
-	coverageLower := pipelineLoadedCoverageLower(query.From)
 	doc := PipelineJobHistoryDocument{
 		SchemaVersion: PipelineJobHistorySchemaVersion,
-		GeneratedAt:   now.Format(time.RFC3339),
+		GeneratedAt:   now.Format(time.RFC3339Nano),
 		Domain:        query.Domain,
-		From:          query.From.UTC().Format(time.RFC3339),
-		To:            query.To.UTC().Format(time.RFC3339),
+		From:          query.From.UTC().Format(time.RFC3339Nano),
+		To:            query.To.UTC().Format(time.RFC3339Nano),
 		ScheduleState: "active",
 		Population:    pipelinePopulation(),
 		Events:        []PipelineJobHistoryEvent{},
 	}
+	maxCutoff := query.To.UTC()
+	if now.Before(maxCutoff) {
+		maxCutoff = now
+	}
 	jobs := jobDefinitionsForDomain(query.Domain)
 	activeJobs := 0
 	pausedJobs := 0
-	events := make([]PipelineJobHistoryEvent, 0)
+	timedEvents := make([]pipelineTimedHistoryEvent, 0)
 	summary := PipelineJobSlotSummary{}
 
 	for _, job := range jobs {
@@ -210,240 +239,103 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 			continue
 		}
 		activeJobs++
-		executions := normalizePipelineJobExecutions(records, job, query.From, query.To, now)
-		latestExec := latestPipelineJobExecution(executions)
-		var latest *PipelineJobJudgment
-		if latestExec != nil {
-			copyCurrent := latestExec.Current
-			latest = &copyCurrent
-		}
-		if latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
-			if !latest.ObservedAt.Before(query.From) && !latest.ObservedAt.After(query.To) {
-				events = append(events, slotEventFromRecord(latest.ObservedAt, latest.Slot, job, definition.domain, latest, pipelineVerdictPendingActivation, pipelineVerdictPendingActivation, "pending_activation", false))
+		windowFrom := query.From.UTC()
+		expectedFrom := windowFrom.Add(-pipelineJobMissingGrace)
+		source := preparePipelineJobStateSource(records, job, definition, windowFrom, expectedFrom, maxCutoff)
+		if maxCutoff.Before(windowFrom) {
+			finalState := source.stateAt(maxCutoff)
+			if !finalState.ScheduleInvalid {
+				addSummaryCounts(&summary, finalState.Summary)
 			}
 			continue
 		}
-		var activationStart *time.Time
-		if latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleActivated && latest.Schedule.ActivatedAt != nil {
-			copyTime := latest.Schedule.ActivatedAt.UTC()
-			activationStart = &copyTime
+		candidates := map[int64]time.Time{}
+		addCandidate := func(t time.Time) {
+			t = t.UTC()
+			if t.Before(windowFrom) || t.After(maxCutoff) {
+				return
+			}
+			candidates[t.UnixNano()] = t
 		}
-		_, unknownCoverage, err := pipelineExpectedSlots(job, query.From, query.To)
-		if err != nil {
-			continue
+		addCandidate(windowFrom)
+		addCandidate(maxCutoff)
+		for i := range source.Executions {
+			for j := range source.Executions[i].Observations {
+				addCandidate(source.Executions[i].Observations[j].ObservedAt)
+			}
 		}
-		expectedFrom := query.From.Add(-pipelineJobMissingGrace)
-		if expectedFrom.Before(query.From) && expectedFrom.After(query.To) {
-			expectedFrom = query.From
+		if expectedSlots, _, err := pipelineExpectedSlots(job, expectedFrom, maxCutoff); err == nil {
+			for _, slotTime := range expectedSlots {
+				addCandidate(slotTime.Add(pipelineJobMissingGrace))
+			}
 		}
-		expectedSlots, _, err := pipelineExpectedSlots(job, expectedFrom, query.To)
-		if err != nil {
-			continue
+		candidateTimes := make([]time.Time, 0, len(candidates))
+		for _, t := range candidates {
+			candidateTimes = append(candidateTimes, t)
 		}
-		if unknownCoverage {
-			unknownAt := query.From.UTC()
-			summary.Unknown++
-			events = append(events, slotEventFromRecord(unknownAt, pipelineJobSlotTimeKey(unknownAt), job, definition.domain, nil, pipelineVerdictScheduleHistoryUnknown, pipelineVerdictScheduleHistoryUnknown, "slot_unknown", false))
-		}
-		grouped := groupPipelineJobExecutionsBySlot(executions)
-		seen := map[string]bool{}
+		sort.Slice(candidateTimes, func(i, j int) bool { return candidateTimes[i].Before(candidateTimes[j]) })
 
-		var lastGoodAsOf *time.Time
-		var lastGoodSlotDate time.Time
-		baseline := latestCompleteBaselineExecution(executions, definition, query.From)
-		if baseline != nil {
-			asOf := baseline.Data.AsOf.UTC()
-			lastGoodAsOf = &asOf
-			lastGoodSlotDate = baseline.evaluationSlotTime(definition).UTC()
-		}
-
-		plans := make([]pipelineHistoryPlan, 0, len(expectedSlots))
-		for _, slotTime := range expectedSlots {
-			if slotTime.Before(query.From) && slotTime.Add(pipelineJobMissingGrace).Before(query.From) {
-				continue
-			}
-			if activationStart != nil && slotTime.Before(*activationStart) {
-				continue
-			}
-			key := pipelineExpectedSlotKey(definition, slotTime)
-			seen[key] = true
-			plans = append(plans, pipelineHistoryPlan{slotTime: slotTime, key: key, executions: grouped[key]})
-		}
-		for _, key := range sortedPipelineSlotKeys(grouped) {
-			if seen[key] {
-				continue
-			}
-			slotExecutions := grouped[key]
-			if len(slotExecutions) == 0 {
-				continue
-			}
-			slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(definition).UTC()
-			if _, known := definition.scheduleAt(slotTime); !known {
-				continue
-			}
-			observedInWindow := false
-			for i := range slotExecutions {
-				for j := range slotExecutions[i].Transitions {
-					obs := slotExecutions[i].Transitions[j]
-					if !obs.ObservedAt.Before(query.From) && !obs.ObservedAt.After(query.To) && !obs.ObservedAt.After(now) {
-						observedInWindow = true
-						break
-					}
-				}
-				if observedInWindow {
-					break
+		prevState := source.stateAt(windowFrom.Add(-time.Nanosecond))
+		prevSpecial := historyStateSpecial(prevState)
+		for _, at := range candidateTimes {
+			newState := source.stateAt(at)
+			newSpecial := historyStateSpecial(newState)
+			if newSpecial != prevSpecial {
+				if event, ok := pipelineHistorySpecialEvent(at, newState, newSpecial); ok {
+					timedEvents = append(timedEvents, pipelineTimedHistoryEvent{at: at, event: event})
 				}
 			}
-			if !observedInWindow && (slotTime.Before(query.From) || slotTime.After(query.To)) {
-				continue
+			keys := make([]string, 0, len(newState.SlotByKey))
+			for key := range newState.SlotByKey {
+				keys = append(keys, key)
 			}
-			if activationStart != nil && slotTime.Before(*activationStart) {
-				continue
-			}
-			plans = append(plans, pipelineHistoryPlan{slotTime: slotTime, key: key, executions: slotExecutions})
-		}
-		sort.SliceStable(plans, func(i, j int) bool {
-			if !plans[i].slotTime.Equal(plans[j].slotTime) {
-				return plans[i].slotTime.Before(plans[j].slotTime)
-			}
-			return plans[i].key < plans[j].key
-		})
-
-		for _, plan := range plans {
-			deadline := plan.slotTime.Add(pipelineJobMissingGrace)
-			slotExecutions := plan.executions
-			if len(slotExecutions) == 0 {
-				if deadline.After(query.To) || deadline.After(now) || plan.slotTime.After(query.To) {
+			sort.Strings(keys)
+			for _, key := range keys {
+				entry := newState.SlotByKey[key]
+				if entry.Classification.Reconfirmation {
 					continue
 				}
-				summary.Expected++
-				summary.MissingRecord++
-				if !deadline.Before(query.From) && !deadline.After(query.To) {
-					events = append(events, slotEventFromRecord(deadline, plan.key, job, definition.domain, nil, pipelineVerdictRecordMissing, pipelineVerdictRecordMissing, "slot_missing_record", false))
+				oldEntry, existed := prevState.SlotByKey[key]
+				if existed && pipelineSlotResultSignature(oldEntry.Result) == pipelineSlotResultSignature(entry.Result) {
+					continue
 				}
-				continue
+				event := pipelineHistorySlotEvent(at, newState, entry)
+				timedEvents = append(timedEvents, pipelineTimedHistoryEvent{at: at, event: event})
 			}
-
-			var prevAsOf *time.Time
-			if lastGoodAsOf != nil {
-				copyValue := *lastGoodAsOf
-				prevAsOf = &copyValue
-			}
-			latestIdx := len(slotExecutions) - 1
-			classification := classifyPipelineSlotExecutions(plan.key, plan.slotTime, slotExecutions, latestIdx, prevAsOf, lastGoodSlotDate, definition, now, coverageLower)
-
-			missingByDeadline := classification.MissingByDeadline && !deadline.After(query.To) && !plan.slotTime.After(query.To)
-			countedMissing := false
-			slotEvents := make([]pipelineTimedHistoryEvent, 0)
-			if missingByDeadline {
-				summary.MissingRecord++
-				countedMissing = true
-				if !deadline.Before(query.From) && !deadline.After(query.To) {
-					// As of the missing deadline no observation existed yet, so the
-					// historical event keeps original_verdict=record_missing even when
-					// a later failure/recovery is observed inside the same query.
-					ev := slotEventFromRecord(deadline, plan.key, job, definition.domain, nil, pipelineVerdictRecordMissing, pipelineVerdictRecordMissing, "slot_missing_record", false)
-					slotEvents = append(slotEvents, pipelineTimedHistoryEvent{at: deadline, event: ev})
-				}
-			}
-
-			for idx := range slotExecutions {
-				execution := &slotExecutions[idx]
-				for j := range execution.Transitions {
-					obs := execution.Transitions[j]
-					if obs.ObservedAt.Before(query.From) || obs.ObservedAt.After(query.To) || obs.ObservedAt.After(now) {
-						continue
-					}
-					snapshot := pipelineExecutionSnapshotAt(slotExecutions, obs)
-					targetIndex := -1
-					for i := range snapshot {
-						if snapshot[i].Key == execution.Key {
-							targetIndex = i
-							break
-						}
-					}
-					transitionClassification := classifyPipelineSlotExecutions(plan.key, plan.slotTime, snapshot, targetIndex, prevAsOf, lastGoodSlotDate, definition, now, coverageLower)
-					if transitionClassification.Reconfirmation {
-						continue
-					}
-					emittedVerdict := transitionClassification.Result.Verdict
-					originalVerdict := transitionClassification.Result.OriginalVerdict
-					eventType := pipelineHistoryEventType(emittedVerdict)
-					recovered := transitionClassification.Result.Recovered
-					ev := slotEventFromRecord(obs.ObservedAt, plan.key, job, definition.domain, &obs, emittedVerdict, originalVerdict, eventType, recovered)
-					ev = slotEventWithRecoveryDisplay(ev, transitionClassification.Result.RecoveryLink, transitionClassification.Result.OriginalSlotStorage, transitionClassification.Result.ServiceReflection)
-					slotEvents = append(slotEvents, pipelineTimedHistoryEvent{at: obs.ObservedAt, event: ev})
-				}
-			}
-			sort.SliceStable(slotEvents, func(i, j int) bool {
-				if !slotEvents[i].at.Equal(slotEvents[j].at) {
-					return slotEvents[i].at.Before(slotEvents[j].at)
-				}
-				if slotEvents[i].event.EventType != slotEvents[j].event.EventType {
-					return slotEvents[i].event.EventType < slotEvents[j].event.EventType
-				}
-				return slotEvents[i].event.Verdict < slotEvents[j].event.Verdict
-			})
-			for _, timed := range slotEvents {
-				events = append(events, timed.event)
-			}
-
-			summary.Expected++
-			updateBaseline := true
-			if classification.Claim {
-				switch classification.Assessment.Outcome {
-				case pipelineVerdictRecovered:
-					if !countedMissing && classification.Result.OriginalVerdict != "" && classification.Result.OriginalVerdict != pipelineVerdictRecordMissing {
-						countSlotSummaryCurrent(&summary, classification.Result.OriginalVerdict)
-					}
-					summary.Recovered++
-				case pipelineVerdictMissingExecutionFilled:
-					if !countedMissing && classification.Result.OriginalVerdict != "" && classification.Result.OriginalVerdict != pipelineVerdictRecordMissing {
-						countSlotSummaryCurrent(&summary, classification.Result.OriginalVerdict)
-					}
-					summary.MissingExecutionFilled++
-				default:
-					summary.Unknown++
-					updateBaseline = false
-				}
-			} else if classification.Result.Verdict == pipelineVerdictHealthy {
-				summary.Healthy++
-			} else {
-				countSlotSummaryCurrent(&summary, classification.Result.Verdict)
-			}
-			latestRecord := &slotExecutions[latestIdx].Current
-			updateBaseline = updateBaseline && recordHasCompleteVerifiedStorage(latestRecord, definition) && latestRecord.Data.AsOf != nil
-			if classification.Result.Verdict == pipelineVerdictRecoveryLinkMissing {
-				updateBaseline = false
-			}
-			if classification.Claim {
-				updateBaseline = updateBaseline && (classification.Assessment.Outcome == pipelineVerdictRecovered || classification.Assessment.Outcome == pipelineVerdictMissingExecutionFilled)
-			}
-			if updateBaseline {
-				asOf := latestRecord.Data.AsOf.UTC()
-				if lastGoodAsOf == nil || asOf.After(*lastGoodAsOf) {
-					copyAsOf := asOf
-					lastGoodAsOf = &copyAsOf
-				}
-				lastGoodSlotDate = latestRecord.evaluationSlotTime(definition).UTC()
-			}
+			prevState = newState
+			prevSpecial = newSpecial
+		}
+		finalState := source.stateAt(maxCutoff)
+		if !finalState.ScheduleInvalid {
+			addSummaryCounts(&summary, finalState.Summary)
 		}
 	}
 	if activeJobs == 0 && pausedJobs > 0 {
 		doc.ScheduleState = "paused_by_policy"
 	}
-	sort.SliceStable(events, func(i, j int) bool {
-		if events[i].ObservedAt != events[j].ObservedAt {
-			return events[i].ObservedAt < events[j].ObservedAt
+	sort.SliceStable(timedEvents, func(i, j int) bool {
+		if !timedEvents[i].at.Equal(timedEvents[j].at) {
+			return timedEvents[i].at.Before(timedEvents[j].at)
 		}
-		if events[i].Slot != events[j].Slot {
-			return events[i].Slot < events[j].Slot
+		a, b := timedEvents[i].event, timedEvents[j].event
+		if a.Slot != b.Slot {
+			return a.Slot < b.Slot
 		}
-		if events[i].Job != events[j].Job {
-			return events[i].Job < events[j].Job
+		if a.Job != b.Job {
+			return a.Job < b.Job
 		}
-		return events[i].EventType < events[j].EventType
+		if a.EventType != b.EventType {
+			return a.EventType < b.EventType
+		}
+		if a.Verdict != b.Verdict {
+			return a.Verdict < b.Verdict
+		}
+		return a.ObservedAt < b.ObservedAt
 	})
+	events := make([]PipelineJobHistoryEvent, 0, len(timedEvents))
+	for i := range timedEvents {
+		events = append(events, timedEvents[i].event)
+	}
 	limit := query.Limit
 	if limit <= 0 || limit > maxPipelineHistoryEvents {
 		limit = defaultPipelineHistoryEvents
@@ -455,6 +347,18 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 	doc.SlotSummary = summary
 	doc.Events = events
 	return doc
+}
+
+func addSummaryCounts(target *PipelineJobSlotSummary, source PipelineJobSlotSummary) {
+	target.Expected += source.Expected
+	target.Healthy += source.Healthy
+	target.Failed += source.Failed
+	target.ZeroRows += source.ZeroRows
+	target.Incomplete += source.Incomplete
+	target.MissingRecord += source.MissingRecord
+	target.Recovered += source.Recovered
+	target.MissingExecutionFilled += source.MissingExecutionFilled
+	target.Unknown += source.Unknown
 }
 
 func countSlotSummaryCurrent(summary *PipelineJobSlotSummary, verdict string) {

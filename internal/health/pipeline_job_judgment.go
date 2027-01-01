@@ -406,13 +406,15 @@ func pipelineJudgmentInvalid(reason string) error {
 
 func parsePipelineRFC3339UTC(raw string) (time.Time, bool) {
 	value := strings.TrimSpace(raw)
-	if value == "" || !strings.HasSuffix(value, "Z") {
+	if value == "" {
 		return time.Time{}, false
 	}
 	parsed, err := time.Parse(time.RFC3339, value)
-	if err != nil || parsed.Location() != time.UTC {
+	if err != nil {
 		return time.Time{}, false
 	}
+	// Z, +00:00, and +09:00 notations of the same instant all normalize to the
+	// same UTC timestamp before grouping, sorting, and interval comparison.
 	return parsed.UTC(), true
 }
 
