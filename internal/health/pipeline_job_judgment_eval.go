@@ -74,7 +74,29 @@ type pipelineJobEvaluation struct {
 }
 
 func (j pipelineJobEvaluation) publicStatus() (string, string, string, string) {
-	return j.Verdict.State, j.Verdict.Severity, j.Verdict.Reason, j.Verdict.Verdict
+	return j.Verdict.State, j.Verdict.Severity, pipelinePublicReason(j.Verdict.Reason), j.Verdict.Verdict
+}
+
+// pipelinePublicReason maps v2 internal judgment reasons to the existing
+// public freshness reason vocabulary at the same severity. Public reason
+// wording stays unchanged until a separately approved schema change.
+func pipelinePublicReason(reason string) string {
+	switch reason {
+	case v2ReasonPublicationWaiting:
+		return "healthy"
+	case v2ReasonPublicationOverdue:
+		return "data_date_stalled_warn"
+	case v2ReasonDataDateRegressed:
+		return "data_date_stalled"
+	case v2ReasonCollectionFailed:
+		return "execution_failed"
+	case v2ReasonCollectionIncompat, v2ReasonRowCountSharpDrop:
+		return "incomplete_expected_outputs"
+	case v2ReasonRowCountDropUnknown:
+		return "storage_completeness_unknown"
+	default:
+		return reason
+	}
 }
 
 // pipelineTargetReferenceTime derives the expected reference time inside the
@@ -1056,7 +1078,7 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 	if chosenSet {
 		status.State = chosen.State
 		status.Severity = chosen.Severity
-		status.Reason = chosen.Reason
+		status.Reason = pipelinePublicReason(chosen.Reason)
 	}
 	if pausedJobs == len(jobs) {
 		status.State = PipelineStatePaused

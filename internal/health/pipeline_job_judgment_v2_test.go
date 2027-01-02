@@ -21,6 +21,7 @@ var v2TestSchedules = map[string]v2TestSchedule{
 	"ecos_macro_collection":                    {domain: "macro", cron: "0 10 * * *", tz: "UTC"},
 	"camping_gocamping_raw_collection":         {domain: "camping", cron: "20 4 * * *", tz: "Asia/Seoul"},
 	"camping_gocamping_public_html_collection": {domain: "camping", cron: "30 23 * * 0", tz: "Asia/Seoul"},
+	"peti_disclosure":                          {domain: "assembly", cron: "0 16 * * 0", tz: "UTC"},
 }
 
 func v2DateGroup(key, unit, maxDate string) map[string]any {
@@ -959,4 +960,243 @@ func TestPipelineJobV2UnknownEnvelopeNotLighterThanWarning(t *testing.T) {
 	if latest.State != PipelineStateUnknown || latest.Severity != PipelineSeverityUnknown {
 		t.Fatalf("unknown group result must not be outranked by warning, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
 	}
+}
+
+func TestPipelineJobV2PublicReasonMappingUsesExistingPublicVocabulary(t *testing.T) {
+	cases := []struct {
+		name       string
+		internal   string
+		verdict    string
+		state      string
+		severity   string
+		wantPublic string
+	}{
+		{
+			name:       "publication_waiting",
+			internal:   v2ReasonPublicationWaiting,
+			verdict:    pipelineVerdictHealthy,
+			state:      PipelineStateHealthy,
+			severity:   PipelineSeverityOK,
+			wantPublic: "healthy",
+		},
+		{
+			name:       "publication_overdue",
+			internal:   v2ReasonPublicationOverdue,
+			verdict:    pipelineVerdictDataDateStalled,
+			state:      PipelineStateDataDateStalled,
+			severity:   PipelineSeverityWarn,
+			wantPublic: "data_date_stalled_warn",
+		},
+		{
+			name:       "data_date_regressed",
+			internal:   v2ReasonDataDateRegressed,
+			verdict:    pipelineVerdictDataDateStalled,
+			state:      PipelineStateDataDateStalled,
+			severity:   PipelineSeverityCritical,
+			wantPublic: "data_date_stalled",
+		},
+		{
+			name:       "collection_failed",
+			internal:   v2ReasonCollectionFailed,
+			verdict:    pipelineVerdictExecutionFailed,
+			state:      PipelineStateProjectionStalled,
+			severity:   PipelineSeverityCritical,
+			wantPublic: "execution_failed",
+		},
+		{
+			name:       "collection_incomplete",
+			internal:   v2ReasonCollectionIncompat,
+			verdict:    pipelineVerdictExecutionSucceededIncompleteOutputs,
+			state:      PipelineStateProjectionStalled,
+			severity:   PipelineSeverityCritical,
+			wantPublic: "incomplete_expected_outputs",
+		},
+		{
+			name:       "row_count_sharp_drop",
+			internal:   v2ReasonRowCountSharpDrop,
+			verdict:    pipelineVerdictExecutionSucceededIncompleteOutputs,
+			state:      PipelineStateProjectionStalled,
+			severity:   PipelineSeverityCritical,
+			wantPublic: "incomplete_expected_outputs",
+		},
+		{
+			name:       "row_count_drop_unknown",
+			internal:   v2ReasonRowCountDropUnknown,
+			verdict:    pipelineVerdictExecutionUnknown,
+			state:      PipelineStateUnknown,
+			severity:   PipelineSeverityUnknown,
+			wantPublic: "storage_completeness_unknown",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := withReceiptHeartbeatRoster(t, "peti_disclosure")
+			defer restore()
+			now := v2Time("2027-01-04T09:00:00Z")
+			ev := pipelineJobEvaluation{
+				Job:    "peti_disclosure",
+				Domain: "assembly",
+				Verdict: pipelineJobVerdict{
+					Verdict:  tc.verdict,
+					State:    tc.state,
+					Severity: tc.severity,
+					Reason:   tc.internal,
+				},
+			}
+			status := buildPipelineDomainStatus("assembly", map[string]pipelineJobEvaluation{"peti_disclosure": ev}, now)
+			if status.State != tc.state || status.Severity != tc.severity {
+				t.Fatalf("public state/severity changed: got %s/%s want %s/%s", status.State, status.Severity, tc.state, tc.severity)
+			}
+			if status.Reason != tc.wantPublic {
+				t.Fatalf("public reason=%s want existing public reason %s (internal %s)", status.Reason, tc.wantPublic, tc.internal)
+			}
+			if status.Reason == tc.internal {
+				t.Fatalf("internal v2 reason %s leaked to public status", tc.internal)
+			}
+			if got := pipelinePublicReason(tc.internal); got != tc.wantPublic {
+				t.Fatalf("pipelinePublicReason(%s)=%s want %s", tc.internal, got, tc.wantPublic)
+			}
+			_, _, publicReason, _ := ev.publicStatus()
+			if publicReason != tc.wantPublic {
+				t.Fatalf("publicStatus reason=%s want %s", publicReason, tc.wantPublic)
+			}
+		})
+	}
+}
+
+func v2PublicDomainStatus(t *testing.T, doc PipelineFreshnessStatusDocument, domain string) PipelineDomainStatus {
+	t.Helper()
+	for _, entry := range doc.Domains {
+		if entry.Domain == domain {
+			return entry
+		}
+	}
+	t.Fatalf("public status missing domain %s: %+v", domain, doc.Domains)
+	return PipelineDomainStatus{}
+}
+
+func assertNoV2InternalReasonInPublicJSON(t *testing.T, doc PipelineFreshnessStatusDocument) {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal public status: %v", err)
+	}
+	for _, reason := range []string{
+		v2ReasonPublicationWaiting,
+		v2ReasonPublicationOverdue,
+		v2ReasonDataDateRegressed,
+		v2ReasonCollectionFailed,
+		v2ReasonCollectionIncompat,
+		v2ReasonRowCountSharpDrop,
+		v2ReasonRowCountDropUnknown,
+	} {
+		if strings.Contains(string(raw), `"`+reason+`"`) {
+			t.Fatalf("public status JSON leaked internal v2 reason %s: %s", reason, raw)
+		}
+	}
+}
+
+func TestPipelineJobV2PublicResponseReasonsStayLegacy(t *testing.T) {
+	const (
+		job      = "peti_disclosure"
+		slot     = "20270103T1600Z"
+		observed = "2027-01-03T16:10:00Z"
+		asOf     = "2027-01-03"
+	)
+	buildRecord := func(t *testing.T, dueAt string, grace int64, overrides map[string]any) PipelineJobJudgment {
+		t.Helper()
+		group := v2DateGroup("peti_dataset", "day", "2027-01-02")
+		group["expected_max_date"] = "2027-01-03"
+		group["expected_basis"] = "weekly fixture expected day"
+		group["expected_due_at"] = dueAt
+		group["expected_due_grace_seconds"] = grace
+		group["expected_due_basis"] = "fixture publication cutoff"
+		approval := v2Approval(t, job, slot, asOf, []map[string]any{
+			v2ApprovalGroupForDate(group, "2027-01-02"),
+		})
+		return v2Record(t, job, slot, observed, asOf, []map[string]any{group}, approval, overrides)
+	}
+	now := v2Time("2027-01-04T09:00:00Z")
+	from := now.Add(-pipelineJobStatusLookback)
+
+	t.Run("publication_waiting_maps_to_healthy", func(t *testing.T) {
+		restore := withReceiptHeartbeatRoster(t, job)
+		defer restore()
+		record := buildRecord(t, "2027-01-05T00:00:00Z", int64(3600), nil)
+		ev := v2EvaluateJob(t, job, []PipelineJobJudgment{record}, from, now, now)
+		if latest := v2LatestSlot(t, ev); latest.Reason != v2ReasonPublicationWaiting {
+			t.Fatalf("internal latest reason=%s want %s", latest.Reason, v2ReasonPublicationWaiting)
+		}
+		doc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{record}, nil, now)
+		validateStatusDocument(t, doc)
+		assertNoV2InternalReasonInPublicJSON(t, doc)
+		domain := v2PublicDomainStatus(t, doc, "assembly")
+		if domain.State != PipelineStateHealthy || domain.Severity != PipelineSeverityOK || domain.Reason != "healthy" {
+			t.Fatalf("public waiting status=%+v want healthy/ok/healthy", domain)
+		}
+		if gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"}); !gate.GatePassed {
+			t.Fatalf("public waiting gate=%+v want passed", gate)
+		}
+		if payload, ok := BuildPipelineWebhookAlert(doc); ok {
+			t.Fatalf("public waiting status must not alert: %+v", payload)
+		}
+	})
+
+	t.Run("publication_overdue_maps_to_warn_data_date_stalled", func(t *testing.T) {
+		restore := withReceiptHeartbeatRoster(t, job)
+		defer restore()
+		record := buildRecord(t, "2027-01-03T15:00:00Z", int64(3600), nil)
+		ev := v2EvaluateJob(t, job, []PipelineJobJudgment{record}, from, now, now)
+		if latest := v2LatestSlot(t, ev); latest.Reason != v2ReasonPublicationOverdue {
+			t.Fatalf("internal latest reason=%s want %s", latest.Reason, v2ReasonPublicationOverdue)
+		}
+		doc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{record}, nil, now)
+		validateStatusDocument(t, doc)
+		assertNoV2InternalReasonInPublicJSON(t, doc)
+		domain := v2PublicDomainStatus(t, doc, "assembly")
+		if domain.State != PipelineStateDataDateStalled || domain.Severity != PipelineSeverityWarn || domain.Reason != "data_date_stalled_warn" {
+			t.Fatalf("public overdue status=%+v want data_date_stalled/warn/data_date_stalled_warn", domain)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"})
+		if gate.GatePassed || gate.DataAxis.Reasons["assembly"] != "data_date_stalled:data_date_stalled_warn" {
+			t.Fatalf("public overdue gate=%+v want blocked with existing reason", gate)
+		}
+		payload, ok := BuildPipelineWebhookAlert(doc)
+		if !ok {
+			t.Fatal("public overdue status must build webhook alert")
+		}
+		if strings.Contains(payload.Text, v2ReasonPublicationOverdue) || !strings.Contains(payload.Text, "data_date_stalled_warn") {
+			t.Fatalf("public overdue alert leaked internal reason or missed mapped reason: %q", payload.Text)
+		}
+	})
+
+	t.Run("collection_failed_maps_to_execution_failed", func(t *testing.T) {
+		restore := withReceiptHeartbeatRoster(t, job)
+		defer restore()
+		record := buildRecord(t, "2027-01-05T00:00:00Z", int64(3600), map[string]any{
+			"data": map[string]any{"collection_status": "failed", "collection_complete": false},
+		})
+		ev := v2EvaluateJob(t, job, []PipelineJobJudgment{record}, from, now, now)
+		if latest := v2LatestSlot(t, ev); latest.Reason != v2ReasonCollectionFailed {
+			t.Fatalf("internal latest reason=%s want %s", latest.Reason, v2ReasonCollectionFailed)
+		}
+		doc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{record}, nil, now)
+		validateStatusDocument(t, doc)
+		assertNoV2InternalReasonInPublicJSON(t, doc)
+		domain := v2PublicDomainStatus(t, doc, "assembly")
+		if domain.State != PipelineStateProjectionStalled || domain.Severity != PipelineSeverityCritical || domain.Reason != "execution_failed" {
+			t.Fatalf("public collection failure status=%+v want projection_stalled/critical/execution_failed", domain)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"})
+		if gate.GatePassed || gate.DataAxis.Reasons["assembly"] != "projection_stalled:execution_failed" {
+			t.Fatalf("public collection failure gate=%+v want blocked with existing reason", gate)
+		}
+		payload, ok := BuildPipelineWebhookAlert(doc)
+		if !ok {
+			t.Fatal("public collection failure status must build webhook alert")
+		}
+		if strings.Contains(payload.Text, v2ReasonCollectionFailed) || !strings.Contains(payload.Text, "execution_failed") {
+			t.Fatalf("public collection failure alert leaked internal reason or missed mapped reason: %q", payload.Text)
+		}
+	})
 }
