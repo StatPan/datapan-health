@@ -1,0 +1,42 @@
+{
+  "issue": 224,
+  "captured_at_utc": "2027-01-02T03:50:00Z",
+  "mode": "static preview using exact publicStatusHTMLTemplate CSS and buildPublicHTMLDataFreshness label/detail strings; no local Go build done",
+  "viewports": [
+    {
+      "file": "data-freshness-390x1000.png",
+      "width": 390,
+      "height": 1000
+    },
+    {
+      "file": "data-freshness-1280x900.png",
+      "width": 1280,
+      "height": 900
+    }
+  ],
+  "rows": [
+    {
+      "label": "날씨 예보",
+      "state": "첫 실행 대기",
+      "detail": "아직 예정된 실행 칸이 없습니다 · 시작 이전 이력 미확인 · 관측 기간 7일 미만"
+    },
+    {
+      "label": "국회",
+      "state": "정상 갱신",
+      "detail": "주기 24시간 · 임계 48시간 · 시작 이전 이력 미확인 · 관측 기간 7일 미만"
+    },
+    {
+      "label": "금융",
+      "state": "기준일 정체",
+      "detail": "데이터 기준일 또는 반영 건수가 갱신되지 않음 · 시작 이전 이력 미확인 · 관측 기간 7일 미만"
+    }
+  ],
+  "observed": [
+    "390px: all three rows visible on one column, no horizontal scroll, chip and note text does not split mid-word after keep-all rule",
+    "1280px: single centered column, all rows visible, full note strings readable",
+    "fixture uses local synthetic rows only; no external requests or credentials"
+  ],
+  "unconfirmed": [
+    "no live server screenshot because local Go build/test is prohibited in this session; integration with real handler was not visually re-captured"
+  ]
+}

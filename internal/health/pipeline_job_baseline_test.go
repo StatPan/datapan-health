@@ -448,16 +448,20 @@ func TestHistoryQueryIncludingPreActivationStart(t *testing.T) {
 		t.Fatalf("query start changed post-activation slot history: early=%+v after=%+v", earlyTarget, afterTarget)
 	}
 	earlyActive := evaluateActiveJob(job, definition, rows, earlyFrom, now, now)
-	if earlyActive.Verdict.Verdict != pipelineVerdictScheduleHistoryUnknown || len(earlyActive.Verdict.Slots) != 0 {
-		t.Fatalf("early active job status changed: %+v", earlyActive.Verdict)
+	if !earlyActive.Verdict.PreStartHistoryUnknown || earlyActive.Verdict.ObservationStartedAt.IsZero() || len(earlyActive.Verdict.Slots) == 0 {
+		t.Fatalf("early active job status lost post-start slots or pre-start marker: %+v", earlyActive.Verdict)
+	}
+	earlyActiveSlot := baselineTestSlotResult(t, earlyActive, "20261224T1600Z")
+	if earlyActiveSlot.Verdict != afterTarget.Verdict {
+		t.Fatalf("early active post-start slot differs from history: active=%+v history=%+v", earlyActiveSlot, afterTarget)
 	}
 	afterActive := evaluateActiveJob(job, definition, rows, afterFrom, now, now)
 	afterActiveSlot := baselineTestSlotResult(t, afterActive, "20261224T1600Z")
 	if afterActiveSlot.Verdict != afterTarget.Verdict {
 		t.Fatalf("active/history post-activation disagreement: active=%+v history=%+v", afterActiveSlot, afterTarget)
 	}
-	t.Logf("history_preactivation_start early_events=%d early_summary=%+v early_target=%s/%s after_events=%d after_summary=%+v after_target=%s/%s early_active=%s/%d after_active=%s",
+	t.Logf("history_preactivation_start early_events=%d early_summary=%+v early_target=%s/%s after_events=%d after_summary=%+v after_target=%s/%s early_active=%s/%d prestart=%t short=%t after_active=%s",
 		len(earlyHistory.Events), earlyHistory.SlotSummary, earlyTarget.Verdict, earlyTarget.EventType,
 		len(afterHistory.Events), afterHistory.SlotSummary, afterTarget.Verdict, afterTarget.EventType,
-		earlyActive.Verdict.Verdict, len(earlyActive.Verdict.Slots), afterActiveSlot.Verdict)
+		earlyActive.Verdict.Verdict, len(earlyActive.Verdict.Slots), earlyActive.Verdict.PreStartHistoryUnknown, earlyActive.Verdict.ObservationPeriodShort, afterActiveSlot.Verdict)
 }

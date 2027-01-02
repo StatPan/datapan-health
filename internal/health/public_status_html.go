@@ -119,6 +119,7 @@ const publicStatusHTMLTemplate = `<!doctype html>
     .badge-bad{border-color:#a33b35;color:#842b26;background:#fff0ef}
     .badge-unknown{border-color:#687991;color:#394961;background:#f1f4f8}
     .data-axis{border-top:2px dashed #cbd5e1;margin-top:28px;padding-top:20px}
+    .data-axis .muted{word-break:keep-all}
     .data-chip{display:inline-block;border:1px solid #64748b;border-radius:4px;padding:2px 8px;font-size:.875rem;font-weight:600;background:#f8fafc;color:#334155}
     .data-chip-fresh{border-color:#0369a1;background:#e0f2fe;color:#0c4a6e}
     .data-chip-lag{border-color:#7c3aed;background:#f5f3ff;color:#5b21b6}
