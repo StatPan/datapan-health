@@ -34,14 +34,14 @@ SHA-256:
 
 ## #1778 KOSIS CI judgment export fixture
 
-`job-judgments/kosis-1778-ci-judgments-53223362685.raw-export.json` is the
-byte-for-byte CI artifact `prefect-kosis-judgments-53223362685-1` (artifact id
-`18434863902`) from `StatPan/datapan-data` PR #1778 head
-`006031ceab887dee435734890badf01da6c30d56`, workflow run `53223362685`
-(job `164819065519`). SHA-256:
+`job-judgments/kosis-1778-ci-judgments-53225436419.raw-export.json` is the
+byte-for-byte CI artifact `prefect-kosis-judgments-53225436419-1` (artifact id
+`18435422455`) from `StatPan/datapan-data` PR #1778 head
+`f03157132be31a7da8059280c7eafdd991bdd67c`, workflow run `53225436419`
+(job `164825938203`). SHA-256:
 
 ```text
-0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7  kosis-1778-ci-judgments-53223362685.raw-export.json
+7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2  kosis-1778-ci-judgments-53225436419.raw-export.json
 ```
 
 The schema is `datapan.pipeline-job-judgments-ci-export.v1`; it contains raw
@@ -49,7 +49,7 @@ database column rows for six KOSIS mock-flow insert scenarios
 (`a_saved_b_first_insert_error`, `b_commit_response_lost`,
 `between_rows_error_rolls_back_both`, `both_attempts_fail`,
 `concurrent_recovery`, `same_number_retry`) produced by isolated KosisMockServer
-runs. It is synthetic, secret-free test data, not production state. The
-canonical table migration in that commit is revision `2027_01_02_0100`
+runs. It replaces the earlier `53223362685` export. It is synthetic, secret-free
+test data, not production state. The canonical table migration in that commit is revision `2027_01_02_0100`
 (`alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py`, SHA-256
-`fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759`).
+`dadb7d476305088127b47f5a4b9468bd86f5cf44af22138f4710446e490decd8`).

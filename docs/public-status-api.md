@@ -297,12 +297,12 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   definition from the `datapan-data` #1778 migration
   (`alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py`, revision
   `2027_01_02_0100`, source commit
-  `006031ceab887dee435734890badf01da6c30d56`, migration SHA-256
-  `fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759`),
+  `f03157132be31a7da8059280c7eafdd991bdd67c`, migration SHA-256
+  `dadb7d476305088127b47f5a4b9468bd86f5cf44af22138f4710446e490decd8`),
   including the `(job, slot, observed_at)` index, and exercises the real
   read-only reader. CI also loads the byte-checked #1778 export artifact
-  (run `53223362685`, six insert-only KOSIS mock-flow scenarios, SHA-256
-  `0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7`) and
+  (run `53225436419`, six insert-only KOSIS mock-flow scenarios, SHA-256
+  `7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2`) and
   checks each scenario is read as one recovered slot without duplicate
   executions or transitions. These are isolated synthetic/mock-flow fixtures;
   actual production rows, database access, and operational state remain

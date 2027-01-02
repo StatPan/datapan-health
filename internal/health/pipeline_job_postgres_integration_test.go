@@ -567,24 +567,24 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 	})
 
 	t.Run("artifact_1778_six_production_rows", func(t *testing.T) {
-		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53223362685.raw-export.json")
+		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
 		raw, err := os.ReadFile(artifactPath)
 		if err != nil {
 			t.Fatalf("read #1778 artifact fixture: %v", err)
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7" {
-			t.Fatalf("artifact sha256=%s want 0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7", got)
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2" {
+			t.Fatalf("artifact sha256=%s want 7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2", got)
 		}
 		var export postgresArtifact1778
 		if err := json.Unmarshal(raw, &export); err != nil {
 			t.Fatalf("decode #1778 artifact fixture: %v", err)
 		}
 		if export.Schema != "datapan.pipeline-job-judgments-ci-export.v1" ||
-			export.Commit != "006031ceab887dee435734890badf01da6c30d56" ||
+			export.Commit != "f03157132be31a7da8059280c7eafdd991bdd67c" ||
 			export.Migration.File != "alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py" ||
 			export.Migration.Revision != "2027_01_02_0100" ||
-			export.Migration.SHA256 != "fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759" ||
-			export.ScenariosSHA256 != "9da2c566c6050754b0f8c5dcedd9ec09bf5e5d0a620d3c14b944ce1153630cb2" ||
+			export.Migration.SHA256 != "dadb7d476305088127b47f5a4b9468bd86f5cf44af22138f4710446e490decd8" ||
+			export.ScenariosSHA256 != "e66d6d70ea0784812c8a05fcd1d2ab1399b9018578df08c1feaaa870f85ef0be" ||
 			export.Relation != postgresIntegrationRelation {
 			t.Fatalf("unexpected #1778 artifact metadata: schema=%q commit=%q migration=%+v scenarios=%q relation=%q",
 				export.Schema, export.Commit, export.Migration, export.ScenariosSHA256, export.Relation)
@@ -604,7 +604,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		if len(export.Scenarios) != len(scenarioRowCounts) {
 			t.Fatalf("artifact scenarios=%d want %d", len(export.Scenarios), len(scenarioRowCounts))
 		}
-		now := time.Date(2027, 1, 2, 0, 40, 0, 0, time.UTC)
+		now := time.Date(2027, 1, 2, 1, 0, 0, 0, time.UTC)
 		from := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 		baselineRaw := postgresKosisArtifactBaselineRaw(t)
 		for _, name := range []string{

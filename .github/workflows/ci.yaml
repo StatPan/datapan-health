@@ -254,10 +254,10 @@ jobs:
           docker exec -i -e PGPASSWORD=postgres_ci_admin_pw "$PG_CONTAINER_ID"             psql -v ON_ERROR_STOP=1 -U postgres -d health_test -v reader_password="$READER_PASSWORD" <<'SQL'
           CREATE SCHEMA IF NOT EXISTS dataops;
           -- Canonical definition source: StatPan/datapan-data PR #1778 commit
-          -- 006031ceab887dee435734890badf01da6c30d56, migration
+          -- f03157132be31a7da8059280c7eafdd991bdd67c, migration
           -- alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py
           -- revision 2027_01_02_0100 sha256
-          -- fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759.
+          -- dadb7d476305088127b47f5a4b9468bd86f5cf44af22138f4710446e490decd8.
           -- Keep this DDL in sync with that migration.
           CREATE TABLE dataops.pipeline_job_judgments (
             judgment_id text NOT NULL,
