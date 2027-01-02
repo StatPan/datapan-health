@@ -903,10 +903,17 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 								if start.name == "after_recovery" {
 									definition := pipelineScheduledJobDefinitions["kosis_industry_collection"]
 									ev := evaluateActiveJob("kosis_industry_collection", definition, rows, start.from, now, now)
+									targetSlots := 0
 									for i := range ev.Verdict.Slots {
 										if ev.Verdict.Slots[i].Slot == "20261231T0000Z" {
-											t.Fatalf("target slot must stay outside the post-recovery window: %+v", ev.Verdict.Slots[i])
+											targetSlots++
+											if ev.Verdict.Slots[i].Recovered || ev.Verdict.Slots[i].Verdict == pipelineVerdictRecovered || ev.Verdict.Slots[i].Verdict == pipelineVerdictHealthy || ev.Verdict.Slots[i].State != PipelineStateUnknown {
+												t.Fatalf("post-recovery history rows without baseline fabricated healthy/recovered target: %+v", ev.Verdict.Slots[i])
+											}
 										}
+									}
+									if targetSlots != 1 {
+										t.Fatalf("monthly due status must evaluate the latest due slot even when history starts after it: slots=%d verdict=%+v", targetSlots, ev.Verdict)
 									}
 									hist := EvaluatePipelineJobHistory(query, rows, now)
 									validateHistoryDocument(t, hist)
@@ -918,7 +925,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 									if ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 || hist.SlotSummary.Healthy != 0 {
 										t.Fatalf("post-recovery start counted recovered/healthy: eval=%+v summary=%+v", ev.Verdict, hist.SlotSummary)
 									}
-									t.Logf("matrix scenario=%s baseline=%v start=%s slot=outside_window recovered=0 healthy=0",
+									t.Logf("matrix scenario=%s baseline=%v start=%s due_slot_unknown recovered=0 healthy=0",
 										scenarioName, withBaseline, start.name)
 									return
 								}
