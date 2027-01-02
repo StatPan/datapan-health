@@ -1,0 +1,111 @@
+{
+  "issue": 232,
+  "captured_at_utc": "2027-01-02T11:30:00Z",
+  "mode": "static preview using exact publicStatusHTMLTemplate CSS and buildPublicHTMLDataFreshness label/detail strings; no local Go build done",
+  "viewports": [
+    {
+      "variant": "before",
+      "file": "before-390.png",
+      "width": 390,
+      "height": 1600
+    },
+    {
+      "variant": "after",
+      "file": "after-390.png",
+      "width": 390,
+      "height": 1600
+    },
+    {
+      "variant": "before",
+      "file": "before-768.png",
+      "width": 768,
+      "height": 1400
+    },
+    {
+      "variant": "after",
+      "file": "after-768.png",
+      "width": 768,
+      "height": 1400
+    },
+    {
+      "variant": "before",
+      "file": "before-1440.png",
+      "width": 1440,
+      "height": 1400
+    },
+    {
+      "variant": "after",
+      "file": "after-1440.png",
+      "width": 1440,
+      "height": 1400
+    }
+  ],
+  "wording_changes": [
+    {
+      "before": "데이터 갱신 (업스트림·투영 신선도)",
+      "after": "데이터 갱신 상태"
+    },
+    {
+      "before": "서비스 가용성과 분리된 별도 축입니다. 수집·투영 산출물의 실제 내용 전진 여부를 표시하며, 관측하지 못한 항목은 정상으로 합산하지 않습니다.",
+      "after": "서비스 상태와 따로, 수집한 데이터가 실제로 새로 바뀌었는지 보여 줍니다. 확인하지 못한 항목은 정상으로 세지 않습니다."
+    },
+    {
+      "before": "기계 판독 서비스 상태",
+      "after": "서비스 상태 JSON"
+    },
+    {
+      "before": "기계 판독 데이터 갱신 JSON",
+      "after": "데이터 갱신 상태 JSON"
+    },
+    {
+      "before": "기계 판독 상태:",
+      "after": "상태 JSON:"
+    },
+    {
+      "before": "주기 24시간 · 임계 48시간",
+      "after": "갱신 주기 24시간 · 48시간 넘으면 경고"
+    },
+    {
+      "before": "내용 50.0시간 정체 (임계 48시간 초과)",
+      "after": "데이터가 50.0시간 동안 바뀌지 않음 (48시간 초과라 경고)"
+    },
+    {
+      "before": "내용 해시 무변화 (임계 48시간)",
+      "after": "데이터 내용이 그대로임 (48시간 넘으면 경고)"
+    },
+    {
+      "before": "투영 지연 / 수집 대비 DB 투영이 임계 시간을 초과함",
+      "after": "DB 반영 지연 / 수집은 끝났지만 DB 반영이 오래 걸림"
+    },
+    {
+      "before": "투영 정지 / 수집은 성공했으나 DB 투영이 정지됨",
+      "after": "DB 반영 멈춤 / 수집은 성공했지만 DB 반영이 멈춤"
+    },
+    {
+      "before": "영수증 또는 마지막 갱신 시각이 만료됨",
+      "after": "마지막 갱신 기록이 오래됨"
+    },
+    {
+      "before": "아직 예정된 실행 칸이 없습니다",
+      "after": "아직 첫 수집 시각이 되지 않았습니다"
+    },
+    {
+      "before": "영수증 미연결 (정상으로 합산하지 않음)",
+      "after": "수집 결과 연결을 확인하지 못함 (정상으로 세지 않음)"
+    }
+  ],
+  "unknown_display": {
+    "before_css": ".data-chip-unobserved{border-color:#94a3b8;background:#f8fafc;color:#475569}",
+    "after_css": ".data-chip-unobserved{border-color:#475569;background:#e2e8f0;color:#1f2937;font-weight:700}",
+    "note": "unknown status uses a stronger uppercase-weight chip than warning; unknown remains distinct from normal and warning"
+  },
+  "observed": [
+    "390px: all five rows and footer visible in one column, no horizontal scroll, no clipped text, line breaks keep words together",
+    "768px: all rows and footer visible, no horizontal scroll, no clipped text",
+    "1440px: single centered column, all rows and footer visible, full wording readable",
+    "fixtures use local synthetic rows only; no external requests or credentials"
+  ],
+  "unconfirmed": [
+    "no live server screenshot because local Go build/test is prohibited in this session; handler wiring is covered by existing tests and CI"
+  ]
+}

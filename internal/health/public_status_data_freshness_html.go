@@ -25,23 +25,23 @@ func buildPublicHTMLDataFreshness(status PipelineFreshnessStatusDocument) *publi
 		case PipelineStateHealthy:
 			row.StateLabel = "정상 갱신"
 			row.ChipClass = "data-chip-fresh"
-			row.Detail = fmt.Sprintf("주기 %d시간 · 임계 %d시간", d.ExpectedRefreshHours, d.StallThresholdHours)
+			row.Detail = fmt.Sprintf("갱신 주기 %d시간 · %d시간 넘으면 경고", d.ExpectedRefreshHours, d.StallThresholdHours)
 		case PipelineStateContentStalled:
 			row.StateLabel = "내용 정체"
 			row.ChipClass = "data-chip-lag"
 			if d.ContentStallHours != nil {
-				row.Detail = fmt.Sprintf("내용 %.1f시간 정체 (임계 %d시간 초과)", *d.ContentStallHours, d.StallThresholdHours)
+				row.Detail = fmt.Sprintf("데이터가 %.1f시간 동안 바뀌지 않음 (%d시간 초과라 경고)", *d.ContentStallHours, d.StallThresholdHours)
 			} else {
-				row.Detail = fmt.Sprintf("내용 해시 무변화 (임계 %d시간)", d.StallThresholdHours)
+				row.Detail = fmt.Sprintf("데이터 내용이 그대로임 (%d시간 넘으면 경고)", d.StallThresholdHours)
 			}
 		case PipelineStateProjectionStalled:
-			row.StateLabel = "투영 정지"
+			row.StateLabel = "DB 반영 멈춤"
 			row.ChipClass = "data-chip-lag"
-			row.Detail = "수집은 성공했으나 DB 투영이 정지됨"
+			row.Detail = "수집은 성공했지만 DB 반영이 멈춤"
 		case PipelineStateProjectionLag:
-			row.StateLabel = "투영 지연"
+			row.StateLabel = "DB 반영 지연"
 			row.ChipClass = "data-chip-lag"
-			row.Detail = "수집 대비 DB 투영이 임계 시간을 초과함"
+			row.Detail = "수집은 끝났지만 DB 반영이 오래 걸림"
 		case PipelineStateDataDateStalled:
 			row.StateLabel = "기준일 정체"
 			row.ChipClass = "data-chip-lag"
@@ -49,7 +49,7 @@ func buildPublicHTMLDataFreshness(status PipelineFreshnessStatusDocument) *publi
 		case PipelineStateStale:
 			row.StateLabel = "갱신 지연"
 			row.ChipClass = "data-chip-lag"
-			row.Detail = "영수증 또는 마지막 갱신 시각이 만료됨"
+			row.Detail = "마지막 갱신 기록이 오래됨"
 		case PipelineStatePaused:
 			row.StateLabel = "정책 중단"
 			row.ChipClass = "data-chip-paused"
@@ -57,11 +57,11 @@ func buildPublicHTMLDataFreshness(status PipelineFreshnessStatusDocument) *publi
 		case PipelineStateAwaitingFirstExecution:
 			row.StateLabel = "첫 실행 대기"
 			row.ChipClass = "data-chip-unobserved"
-			row.Detail = "아직 예정된 실행 칸이 없습니다"
+			row.Detail = "아직 첫 수집 시각이 되지 않았습니다"
 		default:
 			row.StateLabel = "관측 불가"
 			row.ChipClass = "data-chip-unobserved"
-			row.Detail = "영수증 미연결 (정상으로 합산하지 않음)"
+			row.Detail = "수집 결과 연결을 확인하지 못함 (정상으로 세지 않음)"
 		}
 		notes := make([]string, 0, 2)
 		if d.PreStartHistoryUnknown {

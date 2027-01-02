@@ -253,7 +253,7 @@ alerts, and release-gate blocks.
   (`3s` API / `5s` others), and 40–64 hex deployment identity (explicit release
   header/build revision or deterministic contract/entry fingerprint).
 - **UI separation**: `/datapan/services/` renders owned service availability
-  and `"데이터 갱신 (업스트림·투영 신선도)"` in separate sections with distinct
+  and `"데이터 갱신 상태"` in separate sections with distinct
   badge palettes so unobserved data never reads as healthy service status.
 - **Active alerting**: `health-pipeline-gate` optionally pushes per-domain
   results (`pipeline_<domain>`) to Gatus and posts concise redacted alerts to

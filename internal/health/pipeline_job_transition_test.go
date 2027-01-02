@@ -857,7 +857,7 @@ func TestTransitionHTMLAwaitingAndNotes(t *testing.T) {
 		t.Fatalf("rows=%d want 2", len(data.Rows))
 	}
 	assembly := data.Rows[0]
-	if assembly.StateLabel != "첫 실행 대기" || !strings.Contains(assembly.Detail, "아직 예정된 실행 칸이 없습니다") ||
+	if assembly.StateLabel != "첫 실행 대기" || !strings.Contains(assembly.Detail, "아직 첫 수집 시각이 되지 않았습니다") ||
 		!strings.Contains(assembly.Detail, "시작 이전 이력 미확인") || !strings.Contains(assembly.Detail, "관측 기간 7일 미만") {
 		t.Fatalf("assembly html row=%+v", assembly)
 	}

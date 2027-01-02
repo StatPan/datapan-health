@@ -124,7 +124,7 @@ const publicStatusHTMLTemplate = `<!doctype html>
     .data-chip-fresh{border-color:#0369a1;background:#e0f2fe;color:#0c4a6e}
     .data-chip-lag{border-color:#7c3aed;background:#f5f3ff;color:#5b21b6}
     .data-chip-paused{border-color:#475569;background:#f1f5f9;color:#334155}
-    .data-chip-unobserved{border-color:#94a3b8;background:#f8fafc;color:#475569}
+    .data-chip-unobserved{border-color:#475569;background:#e2e8f0;color:#1f2937;font-weight:700}
     .pagination{display:flex;justify-content:space-between;gap:16px;align-items:center;margin:20px 0 0}
     .pagination a{padding:8px 12px;border:1px solid #8391a4;border-radius:6px;background:#fff}
     .operation-list{list-style:none;padding:0;margin:14px 0}
@@ -397,8 +397,8 @@ const publicStatusHTMLTemplate = `<!doctype html>
   <section class="section" aria-labelledby="service-heading">
     <article class="status-item">
       <h2 id="service-heading">Datapan 서비스 상태</h2>
-      <p>고객이 직접 호출하는 Datapan 서비스 4종의 응답·계약·배포 식별자 기준 상태입니다. 업스트림 데이터 갱신과는 별도로 표시합니다.</p>
-      <p><a href="/datapan/v1/services">기계 판독 서비스 상태</a></p>
+      <p>고객이 직접 호출하는 Datapan 서비스 4종의 응답·계약·배포 식별자 기준 상태입니다. 데이터 갱신 상태와는 따로 표시합니다.</p>
+      <p><a href="/datapan/v1/services">서비스 상태 JSON</a></p>
     </article>
     <div class="status-list">
       {{range .ServiceRows}}
@@ -414,9 +414,9 @@ const publicStatusHTMLTemplate = `<!doctype html>
   {{if .DataFreshness}}
   <section class="section data-axis" aria-labelledby="data-freshness-heading">
     <article class="status-item">
-      <h2 id="data-freshness-heading">데이터 갱신 (업스트림·투영 신선도)</h2>
-      <p>서비스 가용성과 분리된 별도 축입니다. 수집·투영 산출물의 실제 내용 전진 여부를 표시하며, 관측하지 못한 항목은 정상으로 합산하지 않습니다.</p>
-      <p><a href="/datapan/v1/pipelines">기계 판독 데이터 갱신 JSON</a></p>
+      <h2 id="data-freshness-heading">데이터 갱신 상태</h2>
+      <p>서비스 상태와 따로, 수집한 데이터가 실제로 새로 바뀌었는지 보여 줍니다. 확인하지 못한 항목은 정상으로 세지 않습니다.</p>
+      <p><a href="/datapan/v1/pipelines">데이터 갱신 상태 JSON</a></p>
     </article>
     <div class="status-list">
       {{range .DataFreshness.Rows}}
@@ -432,7 +432,7 @@ const publicStatusHTMLTemplate = `<!doctype html>
   {{end}}
 
   <footer>
-    <p>기계 판독 상태: <a href="/datapan/v1/dependencies">검사 결과 JSON</a> · <a href="/datapan/v1/services">서비스 상태 JSON</a></p>
+    <p>상태 JSON: <a href="/datapan/v1/dependencies">검사 결과 JSON</a> · <a href="/datapan/v1/services">서비스 상태 JSON</a></p>
   </footer>
 </main>
 </body>
