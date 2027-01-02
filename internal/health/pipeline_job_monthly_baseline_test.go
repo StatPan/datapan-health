@@ -78,6 +78,14 @@ func TestMonthlyPriorBaselineNextMonthHealthyAndGatePass(t *testing.T) {
 	if firstStatus.State != PipelineStateUnknown || firstStatus.Reason != "data_date_baseline_missing" {
 		t.Fatalf("first monthly slot without baseline=%+v", firstStatus)
 	}
+	firstHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "realestate", From: firstNow.Add(-pipelineJobStatusLookback), To: firstNow, Limit: 100}, []PipelineJobJudgment{first}, firstNow)
+	validateHistoryDocument(t, firstHistory)
+	transitionHistoryEvent(t, firstHistory, func(e PipelineJobHistoryEvent) bool {
+		return e.Slot == "20270110T0600Z" && e.Verdict == pipelineVerdictDataDateBaselineMissing
+	})
+	if firstHistory.SlotSummary.Expected != 1 || firstHistory.SlotSummary.Unknown != 1 || firstHistory.SlotSummary.Healthy != 0 {
+		t.Fatalf("first monthly history summary=%+v", firstHistory.SlotSummary)
+	}
 
 	secondSlot := transitionTime(t, "2027-02-10T06:00:00Z")
 	second := realestateMonthlyRecord(t, "monthly-second", "monthly-second-run", secondSlot, "success", "2027-02-10", "")
