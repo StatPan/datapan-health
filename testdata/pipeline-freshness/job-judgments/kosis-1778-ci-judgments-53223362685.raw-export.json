@@ -1,0 +1,1263 @@
+{
+  "commit": "006031ceab887dee435734890badf01da6c30d56",
+  "migration": {
+    "file": "alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py",
+    "revision": "2027_01_02_0100",
+    "sha256": "fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759"
+  },
+  "relation": "dataops.pipeline_job_judgments",
+  "relation_columns": [
+    "judgment_id",
+    "job",
+    "domain",
+    "slot",
+    "observed_at",
+    "judgment"
+  ],
+  "scenarios": {
+    "a_saved_b_first_insert_error": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:33:58Z",
+              "flow_run_id": "9d20ac83-cd9f-4eb7-bd7f-896c57c7652d",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:33:58Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "9d20ac83-cd9f-4eb7-bd7f-896c57c7652d",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "9845599e82acfc7f6f9cff10ff537e702e3df732fcd9257bb6ae303d3232c574",
+            "observed_at": "2027-01-02T00:33:58Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:33:58Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "9845599e82acfc7f6f9cff10ff537e702e3df732fcd9257bb6ae303d3232c574",
+          "observed_at": "2027-01-02T00:33:58Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:33:59Z",
+              "flow_run_id": "849aa125-0b2e-4059-98ce-63175dd361c5",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:33:58Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "76bc1d669f3b1d8a1da3089c7ff26a09be09bc9ca20d528b8638a85a75fc6759",
+            "observed_at": "2027-01-02T00:33:59Z",
+            "recovery": {
+              "original_failure_execution_id": "9d20ac83-cd9f-4eb7-bd7f-896c57c7652d",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "849aa125-0b2e-4059-98ce-63175dd361c5"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:33:58Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:33:59Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "76bc1d669f3b1d8a1da3089c7ff26a09be09bc9ca20d528b8638a85a75fc6759",
+          "observed_at": "2027-01-02T00:33:59Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:33:59Z",
+              "flow_run_id": "849aa125-0b2e-4059-98ce-63175dd361c5",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:33:58Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "fb0bd06b59e6c78ba18e584f0ff2f93570b29d6002cc5496c6fb68ab3d945430",
+            "observed_at": "2027-01-02T00:33:59Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:33:58Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:33:59Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "fb0bd06b59e6c78ba18e584f0ff2f93570b29d6002cc5496c6fb68ab3d945430",
+          "observed_at": "2027-01-02T00:33:59Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:00Z",
+              "flow_run_id": "5aed007a-37b5-4fb6-a602-9c042653c1b1",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:33:59Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "57f20c34e2574c0d46091979bbdedc5356b885fde2b260337234846dc4cef4ac",
+            "observed_at": "2027-01-02T00:34:00Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:33:58Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:00Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "57f20c34e2574c0d46091979bbdedc5356b885fde2b260337234846dc4cef4ac",
+          "observed_at": "2027-01-02T00:34:00Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    },
+    "b_commit_response_lost": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:00Z",
+              "flow_run_id": "b512030d-ae2f-49d6-9756-b76c33aab05f",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:00Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "b512030d-ae2f-49d6-9756-b76c33aab05f",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "b2976c906dcf0a969e8bc35b1eb6623a39eb345aa2b2e35af0c227edac526d49",
+            "observed_at": "2027-01-02T00:34:00Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:00Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "b2976c906dcf0a969e8bc35b1eb6623a39eb345aa2b2e35af0c227edac526d49",
+          "observed_at": "2027-01-02T00:34:00Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:03Z",
+              "flow_run_id": "27d66c7b-9b41-45ef-8b6d-fb9c6b0f88a3",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:03Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "1ab84982af4336966838427515e0132b3279573cd4db18ed29a9b1413117ff06",
+            "observed_at": "2027-01-02T00:34:03Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:01Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:03Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "1ab84982af4336966838427515e0132b3279573cd4db18ed29a9b1413117ff06",
+          "observed_at": "2027-01-02T00:34:03Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:03Z",
+              "flow_run_id": "27d66c7b-9b41-45ef-8b6d-fb9c6b0f88a3",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:03Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "1d19aec41a57d1ee666fe1a25585993d2ce08bd72970e03ab11ed727edf55bad",
+            "observed_at": "2027-01-02T00:34:03Z",
+            "recovery": {
+              "original_failure_execution_id": "b512030d-ae2f-49d6-9756-b76c33aab05f",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "27d66c7b-9b41-45ef-8b6d-fb9c6b0f88a3"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:01Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:03Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "1d19aec41a57d1ee666fe1a25585993d2ce08bd72970e03ab11ed727edf55bad",
+          "observed_at": "2027-01-02T00:34:03Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    },
+    "between_rows_error_rolls_back_both": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:04Z",
+              "flow_run_id": "f3da7db4-b544-4063-a350-276aa66386b9",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:04Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "f3da7db4-b544-4063-a350-276aa66386b9",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "0aedea86cf5d9af06a1dbc888e84f28735b0f58c9ae29ce6d3629322241186b1",
+            "observed_at": "2027-01-02T00:34:04Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:04Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "0aedea86cf5d9af06a1dbc888e84f28735b0f58c9ae29ce6d3629322241186b1",
+          "observed_at": "2027-01-02T00:34:04Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:05Z",
+              "flow_run_id": "f8139c02-2ad6-4aa1-8fcc-fbc81bf42e0b",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:05Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "77e914d2df864d9eda262951ac74d959947772ec25ee80f64c63d916fe19695c",
+            "observed_at": "2027-01-02T00:34:05Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:05Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:05Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "77e914d2df864d9eda262951ac74d959947772ec25ee80f64c63d916fe19695c",
+          "observed_at": "2027-01-02T00:34:05Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:05Z",
+              "flow_run_id": "f8139c02-2ad6-4aa1-8fcc-fbc81bf42e0b",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:05Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "aedf3d814a7c659e05951dc0d2e2a71f3422264f07eaf5d881b5fd70a6d1604b",
+            "observed_at": "2027-01-02T00:34:05Z",
+            "recovery": {
+              "original_failure_execution_id": "f3da7db4-b544-4063-a350-276aa66386b9",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "f8139c02-2ad6-4aa1-8fcc-fbc81bf42e0b"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:05Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:05Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "aedf3d814a7c659e05951dc0d2e2a71f3422264f07eaf5d881b5fd70a6d1604b",
+          "observed_at": "2027-01-02T00:34:05Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    },
+    "both_attempts_fail": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:06Z",
+              "flow_run_id": "bcd24771-145f-4829-ad6f-8bb8c961b8f0",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:06Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "bcd24771-145f-4829-ad6f-8bb8c961b8f0",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "f2edced7622ee7a142bc890a49f6284a808f330d147ff6064dfc394bbf00b6a6",
+            "observed_at": "2027-01-02T00:34:06Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:06Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "f2edced7622ee7a142bc890a49f6284a808f330d147ff6064dfc394bbf00b6a6",
+          "observed_at": "2027-01-02T00:34:06Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:07Z",
+              "flow_run_id": "e3ae4357-5310-4dfa-8482-e483d76b7a04",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:07Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "1671001c590b3df3bb607c1f57840852fc69ea8015ed1d4860d297f1d0385c1c",
+            "observed_at": "2027-01-02T00:34:07Z",
+            "recovery": {
+              "original_failure_execution_id": "bcd24771-145f-4829-ad6f-8bb8c961b8f0",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "e3ae4357-5310-4dfa-8482-e483d76b7a04"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:07Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:07Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "1671001c590b3df3bb607c1f57840852fc69ea8015ed1d4860d297f1d0385c1c",
+          "observed_at": "2027-01-02T00:34:07Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:07Z",
+              "flow_run_id": "e3ae4357-5310-4dfa-8482-e483d76b7a04",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:07Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "d207a9c3516d3bcf1a670aa9d36a82e4b78231d69fcbc5821d4f4fa6f07ee626",
+            "observed_at": "2027-01-02T00:34:07Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:07Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:07Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "d207a9c3516d3bcf1a670aa9d36a82e4b78231d69fcbc5821d4f4fa6f07ee626",
+          "observed_at": "2027-01-02T00:34:07Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    },
+    "concurrent_recovery": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:09Z",
+              "flow_run_id": "770aae89-c4ba-4ef9-9333-2f3b17eeaf24",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:08Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "770aae89-c4ba-4ef9-9333-2f3b17eeaf24",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "302666c5be08f6f2a61f8f1473cc5ba8c786e2ac1ca4929b8db76d18d592a1a6",
+            "observed_at": "2027-01-02T00:34:09Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:09Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "302666c5be08f6f2a61f8f1473cc5ba8c786e2ac1ca4929b8db76d18d592a1a6",
+          "observed_at": "2027-01-02T00:34:09Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:10Z",
+              "flow_run_id": "7e0e023b-800c-4bb8-b4f2-3ed666c5038a",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:09Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "5c97164a1fa795e2103bae651d87948675aed8c78161b9599f148afc525f08e6",
+            "observed_at": "2027-01-02T00:34:10Z",
+            "recovery": {
+              "original_failure_execution_id": "770aae89-c4ba-4ef9-9333-2f3b17eeaf24",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "7e0e023b-800c-4bb8-b4f2-3ed666c5038a"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:09Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:10Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "5c97164a1fa795e2103bae651d87948675aed8c78161b9599f148afc525f08e6",
+          "observed_at": "2027-01-02T00:34:10Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:10Z",
+              "flow_run_id": "7e0e023b-800c-4bb8-b4f2-3ed666c5038a",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:09Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "f7df23dc15ac80cd30f8c0cf8d48fd927fca946872843478c28d23196dc1acdf",
+            "observed_at": "2027-01-02T00:34:10Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:09Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:10Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "f7df23dc15ac80cd30f8c0cf8d48fd927fca946872843478c28d23196dc1acdf",
+          "observed_at": "2027-01-02T00:34:10Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:12Z",
+              "flow_run_id": "dad8f613-8cb1-425a-a46b-1c2c7a5b7fc1",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:11Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "3db86fcb81825c68a5101ef53725be8dc78726ee60a29f8a11b21f4f570db08b",
+            "observed_at": "2027-01-02T00:34:12Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:09Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:12Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "3db86fcb81825c68a5101ef53725be8dc78726ee60a29f8a11b21f4f570db08b",
+          "observed_at": "2027-01-02T00:34:12Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    },
+    "same_number_retry": {
+      "audit_rows": 312,
+      "product_rows": 312,
+      "requests_during_recovery": 0,
+      "rows": [
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": null,
+              "as_of_basis": null,
+              "row_count": 0
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:12Z",
+              "flow_run_id": "7a5f8e01-077a-44ef-90d9-97b8f44775e2",
+              "outcome": "failed",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:12Z",
+              "state_name": "Failed",
+              "state_type": "FAILED"
+            },
+            "failure": {
+              "classification": "provider_unavailable",
+              "original_execution_id": "7a5f8e01-077a-44ef-90d9-97b8f44775e2",
+              "reason": "collection failed source_http_error KosisSourceError"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "91a41599498cfaa0776931f96aff0177903c69f2ac202353cd8aac784a776909",
+            "observed_at": "2027-01-02T00:34:12Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 0,
+              "expected_outputs": 1,
+              "location_class": null,
+              "receipt_kind": null,
+              "receipt_sha256": null,
+              "rows": null,
+              "status": "missing",
+              "stored_at": null,
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:12Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "91a41599498cfaa0776931f96aff0177903c69f2ac202353cd8aac784a776909",
+          "observed_at": "2027-01-02T00:34:12Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:13Z",
+              "flow_run_id": "99934237-f87d-413f-85c5-0e895b7a12d4",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:12Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "047ba3a4e7b3860dffe613c60c16a024b127e9cb05bcf9029c3580ca59f9e7fc",
+            "observed_at": "2027-01-02T00:34:13Z",
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:12Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:13Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "047ba3a4e7b3860dffe613c60c16a024b127e9cb05bcf9029c3580ca59f9e7fc",
+          "observed_at": "2027-01-02T00:34:13Z",
+          "slot": "20261231T0000Z"
+        },
+        {
+          "domain": "macro",
+          "job": "kosis_industry_collection",
+          "judgment": {
+            "data": {
+              "as_of": "2026-12-31",
+              "as_of_basis": "manifest.asof",
+              "row_count": 312
+            },
+            "deployment_name": "kosis_industry_collection",
+            "domain": "macro",
+            "execution": {
+              "auto_scheduled": false,
+              "ended_at": "2027-01-02T00:34:13Z",
+              "flow_run_id": "99934237-f87d-413f-85c5-0e895b7a12d4",
+              "outcome": "success",
+              "scheduled_for": "2026-12-31T00:00:00Z",
+              "started_at": "2027-01-02T00:34:12Z",
+              "state_name": "Completed",
+              "state_type": "COMPLETED"
+            },
+            "flow_name": "datapan-job-kosis_industry_collection",
+            "job": "kosis_industry_collection",
+            "judgment_id": "b7de9bce61ca86f3f8fd54028ec85ab5d4dea5c922a8842c470a8cc348708a39",
+            "observed_at": "2027-01-02T00:34:13Z",
+            "recovery": {
+              "original_failure_execution_id": "7a5f8e01-077a-44ef-90d9-97b8f44775e2",
+              "original_slot": "20261231T0000Z",
+              "recovery_execution_id": "99934237-f87d-413f-85c5-0e895b7a12d4"
+            },
+            "schedule": {
+              "activated_at": "2026-12-23T07:21:00Z",
+              "approved_state": "active",
+              "cron": "0 9 28-31 * *",
+              "deployment_paused": false,
+              "lifecycle": "activated",
+              "schedule_active": true,
+              "timezone": "Asia/Seoul"
+            },
+            "schema": "datapan.job-judgment/v1",
+            "slot": "20261231T0000Z",
+            "storage": {
+              "complete_outputs": 1,
+              "expected_outputs": 1,
+              "location_class": "hf_bucket",
+              "receipt_kind": "publish",
+              "receipt_sha256": "799dabe1f3f310808252ae0bf276b5dc2fec81d8be09c4e405f99e4277ad8993",
+              "rows": 312,
+              "status": "verified",
+              "stored_at": "2027-01-02T00:34:12Z",
+              "zero_row_outputs": 0
+            },
+            "validity": {
+              "freshness_valid_until": "2027-01-09T00:34:13Z",
+              "grace_seconds": 7200,
+              "next_scheduled_at": "2027-01-28T00:00:00Z"
+            }
+          },
+          "judgment_id": "b7de9bce61ca86f3f8fd54028ec85ab5d4dea5c922a8842c470a8cc348708a39",
+          "observed_at": "2027-01-02T00:34:13Z",
+          "slot": "20261231T0000Z"
+        }
+      ]
+    }
+  },
+  "scenarios_sha256": "9da2c566c6050754b0f8c5dcedd9ec09bf5e5d0a620d3c14b944ce1153630cb2",
+  "schema": "datapan.pipeline-job-judgments-ci-export.v1"
+}

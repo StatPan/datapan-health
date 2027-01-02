@@ -292,12 +292,21 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   on infra #2985 (read-only Health account and private connection path only).
 - **Disposable PostgreSQL integration**: the reader contract columns are
   `judgment_id`, `job`, `domain`, `slot`, `observed_at`, and `judgment`
-  (JSONB), with a single-column non-deferrable primary or unique key on
-  `judgment_id`. CI provisions a disposable PostgreSQL 16 instance and
-  exercises the real read-only reader with these columns. The canonical table
-  definition is owned by the `datapan-data` #1778 migration; until that
-  migration is published, CI uses these current contract columns and records
-  that the canonical migration source is not yet available.
+  (JSONB), with a single-column non-deferrable primary key on `judgment_id`.
+  CI provisions a disposable PostgreSQL 16 instance with the canonical table
+  definition from the `datapan-data` #1778 migration
+  (`alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py`, revision
+  `2027_01_02_0100`, source commit
+  `006031ceab887dee435734890badf01da6c30d56`, migration SHA-256
+  `fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759`),
+  including the `(job, slot, observed_at)` index, and exercises the real
+  read-only reader. CI also loads the byte-checked #1778 export artifact
+  (run `53223362685`, six insert-only KOSIS mock-flow scenarios, SHA-256
+  `0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7`) and
+  checks each scenario is read as one recovered slot without duplicate
+  executions or transitions. These are isolated synthetic/mock-flow fixtures;
+  actual production rows, database access, and operational state remain
+  unconfirmed.
 - **As-of state and history sweep**: all judging is derived from one as-of
   calculation. `state(T)` receives only observations at or before time `T`
   and computes interval verdicts, the previous healthy data-date baseline,

@@ -2,10 +2,13 @@ package health
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -378,7 +381,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		if err != nil {
 			t.Fatalf("load two-row recovery history: %v", err)
 		}
-		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, "research_paper_collection", rows, from, to, "20261228T0600Z")
 		if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
 			t.Fatalf("two-row recovery did not yield one recovered slot: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
 		}
@@ -424,7 +427,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		if err != nil {
 			t.Fatalf("load recovery plus linkless execution history: %v", err)
 		}
-		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, "research_paper_collection", rows, from, to, "20261228T0600Z")
 		if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
 			t.Fatalf("later linkless execution changed recovery count: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
 		}
@@ -501,7 +504,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 			} else if loadedRecoveryOrder[0] != tc.linkedID || loadedRecoveryOrder[1] != tc.linklessID {
 				t.Fatalf("%s expected linked first loaded order, got %v", tc.name, loadedRecoveryOrder)
 			}
-			state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+			state, slot, hist, ev := postgresEvaluateRowsForSlot(t, "research_paper_collection", rows, from, to, "20261228T0600Z")
 			if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
 				t.Fatalf("%s did not yield recovered 1: slot=%+v eval=%+v summary=%+v", tc.name, slot, ev.Verdict, hist.SlotSummary)
 			}
@@ -551,7 +554,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		if err != nil {
 			t.Fatalf("load linkless-execution-only history: %v", err)
 		}
-		_, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		_, slot, hist, ev := postgresEvaluateRowsForSlot(t, "research_paper_collection", rows, from, to, "20261228T0600Z")
 		if slot.Recovered || slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy ||
 			ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 {
 			t.Fatalf("linkless execution row must not count as recovery or healthy: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
@@ -561,6 +564,159 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		}
 		t.Logf("two_row_linkless_only verdict=%s recovered=0 safe_nonrecovery=true", slot.Verdict)
 	})
+
+	t.Run("artifact_1778_six_production_rows", func(t *testing.T) {
+		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53223362685.raw-export.json")
+		raw, err := os.ReadFile(artifactPath)
+		if err != nil {
+			t.Fatalf("read #1778 artifact fixture: %v", err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7" {
+			t.Fatalf("artifact sha256=%s want 0de48aa4f48cbef7776ad3c102376c05b43525cccec59a14f064adb7f5c0bbb7", got)
+		}
+		var export postgresArtifact1778
+		if err := json.Unmarshal(raw, &export); err != nil {
+			t.Fatalf("decode #1778 artifact fixture: %v", err)
+		}
+		if export.Schema != "datapan.pipeline-job-judgments-ci-export.v1" ||
+			export.Commit != "006031ceab887dee435734890badf01da6c30d56" ||
+			export.Migration.File != "alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py" ||
+			export.Migration.Revision != "2027_01_02_0100" ||
+			export.Migration.SHA256 != "fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759" ||
+			export.ScenariosSHA256 != "9da2c566c6050754b0f8c5dcedd9ec09bf5e5d0a620d3c14b944ce1153630cb2" ||
+			export.Relation != postgresIntegrationRelation {
+			t.Fatalf("unexpected #1778 artifact metadata: schema=%q commit=%q migration=%+v scenarios=%q relation=%q",
+				export.Schema, export.Commit, export.Migration, export.ScenariosSHA256, export.Relation)
+		}
+		wantColumns := []string{"judgment_id", "job", "domain", "slot", "observed_at", "judgment"}
+		if stringMustJSON(t, export.RelationColumns) != stringMustJSON(t, wantColumns) {
+			t.Fatalf("artifact relation_columns=%v want %v", export.RelationColumns, wantColumns)
+		}
+		scenarioRowCounts := map[string]int{
+			"a_saved_b_first_insert_error":       4,
+			"b_commit_response_lost":             3,
+			"between_rows_error_rolls_back_both": 3,
+			"both_attempts_fail":                 3,
+			"concurrent_recovery":                4,
+			"same_number_retry":                  3,
+		}
+		if len(export.Scenarios) != len(scenarioRowCounts) {
+			t.Fatalf("artifact scenarios=%d want %d", len(export.Scenarios), len(scenarioRowCounts))
+		}
+		now := time.Date(2027, 1, 2, 0, 40, 0, 0, time.UTC)
+		from := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		for _, name := range []string{
+			"a_saved_b_first_insert_error",
+			"b_commit_response_lost",
+			"between_rows_error_rolls_back_both",
+			"both_attempts_fail",
+			"concurrent_recovery",
+			"same_number_retry",
+		} {
+			t.Run(name, func(t *testing.T) {
+				scenario, ok := export.Scenarios[name]
+				if !ok {
+					t.Fatalf("artifact scenario %s missing", name)
+				}
+				if scenario.ProductRows != 312 || scenario.AuditRows != 312 || scenario.RequestsDuringRecovery != 0 {
+					t.Fatalf("scenario %s metadata product=%d audit=%d requests=%d", name, scenario.ProductRows, scenario.AuditRows, scenario.RequestsDuringRecovery)
+				}
+				if len(scenario.Rows) != scenarioRowCounts[name] {
+					t.Fatalf("scenario %s rows=%d want %d", name, len(scenario.Rows), scenarioRowCounts[name])
+				}
+				postgresTruncate(t, ctx, admin)
+				expectedIDsByRun := map[string][]string{}
+				for i, row := range scenario.Rows {
+					if err := schemas.ValidateJobJudgmentV1(row.Judgment); err != nil {
+						t.Fatalf("scenario %s row %d schema invalid: %v", name, i, err)
+					}
+					record, err := ParsePipelineJobJudgmentJSON(row.Judgment)
+					if err != nil {
+						t.Fatalf("scenario %s row %d parse invalid: %v", name, i, err)
+					}
+					if row.JudgmentID != record.JudgmentID || row.Job != record.Job || row.Domain != record.Domain || row.Slot != record.Slot {
+						t.Fatalf("scenario %s row %d columns disagree with judgment JSON: row=%+v record_id=%s job=%s domain=%s slot=%s",
+							name, i, row, record.JudgmentID, record.Job, record.Domain, record.Slot)
+					}
+					rowObserved, err := time.Parse(time.RFC3339, row.ObservedAt)
+					if err != nil {
+						t.Fatalf("scenario %s row %d observed_at: %v", name, i, err)
+					}
+					if !rowObserved.UTC().Equal(record.ObservedAt) {
+						t.Fatalf("scenario %s row %d observed_at column=%s judgment=%s", name, i, rowObserved.UTC().Format(time.RFC3339), record.ObservedAt.UTC().Format(time.RFC3339))
+					}
+					postgresInsertRaw(t, ctx, admin, row.Judgment)
+					runID := record.Execution.FlowRunID
+					expectedIDsByRun[runID] = append(expectedIDsByRun[runID], record.JudgmentID)
+				}
+				rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "macro", From: from, To: now, Limit: 200})
+				if err != nil {
+					t.Fatalf("scenario %s load history: %v", name, err)
+				}
+				if len(rows) != len(scenario.Rows) {
+					t.Fatalf("scenario %s loaded rows=%d want %d", name, len(rows), len(scenario.Rows))
+				}
+				state, slot, hist, ev := postgresEvaluateRowsForSlot(t, "kosis_industry_collection", rows, from, now, "20261231T0000Z")
+				if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
+					t.Fatalf("scenario %s did not yield recovered 1: slot=%+v eval=%+v summary=%+v", name, slot, ev.Verdict, hist.SlotSummary)
+				}
+				if len(state.Executions) != len(expectedIDsByRun) {
+					t.Fatalf("scenario %s executions=%d want distinct runs=%d", name, len(state.Executions), len(expectedIDsByRun))
+				}
+				for runID, ids := range expectedIDsByRun {
+					exec := postgresFindExecution(t, state, "run:"+runID)
+					if len(exec.Observations) != 1 {
+						t.Fatalf("scenario %s run %s observations=%d want 1", name, runID, len(exec.Observations))
+					}
+					evidence := pipelineRecordJudgmentIDs(exec.Current)
+					for _, id := range ids {
+						if !containsReview18String(evidence, id) {
+							t.Fatalf("scenario %s run %s merged evidence missing %s in %v", name, runID, id, evidence)
+						}
+					}
+				}
+				events := postgresSlotHistoryEvents(hist, "20261231T0000Z")
+				postgresRequireUniqueHistoryTransitions(t, events)
+				if got := postgresRecoveredTransitionCount(events); got != 1 {
+					t.Fatalf("scenario %s recovered transitions=%d want 1: %+v", name, got, events)
+				}
+				t.Logf("artifact_1778 scenario=%s rows=%d executions=%d recovered=1 observations=1_each evidence_complete=true recovered_transitions=1",
+					name, len(scenario.Rows), len(state.Executions))
+			})
+		}
+	})
+}
+
+type postgresArtifact1778Migration struct {
+	File     string `json:"file"`
+	Revision string `json:"revision"`
+	SHA256   string `json:"sha256"`
+}
+
+type postgresArtifact1778Row struct {
+	Domain     string          `json:"domain"`
+	Job        string          `json:"job"`
+	Judgment   json.RawMessage `json:"judgment"`
+	JudgmentID string          `json:"judgment_id"`
+	ObservedAt string          `json:"observed_at"`
+	Slot       string          `json:"slot"`
+}
+
+type postgresArtifact1778Scenario struct {
+	AuditRows              int                       `json:"audit_rows"`
+	ProductRows            int                       `json:"product_rows"`
+	RequestsDuringRecovery int                       `json:"requests_during_recovery"`
+	Rows                   []postgresArtifact1778Row `json:"rows"`
+}
+
+type postgresArtifact1778 struct {
+	Schema          string                                  `json:"schema"`
+	Commit          string                                  `json:"commit"`
+	Migration       postgresArtifact1778Migration           `json:"migration"`
+	Relation        string                                  `json:"relation"`
+	RelationColumns []string                                `json:"relation_columns"`
+	Scenarios       map[string]postgresArtifact1778Scenario `json:"scenarios"`
+	ScenariosSHA256 string                                  `json:"scenarios_sha256"`
 }
 
 func postgresMutateRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time, dropRecovery bool) []byte {
@@ -611,10 +767,13 @@ func postgresFindExecution(t *testing.T, state pipelineJobState, key string) pip
 	return found[0]
 }
 
-func postgresEvaluateRowsForSlot(t *testing.T, rows []PipelineJobJudgment, from, to time.Time, key string) (pipelineJobState, pipelineSlotResult, PipelineJobHistoryDocument, pipelineJobEvaluation) {
+func postgresEvaluateRowsForSlot(t *testing.T, job string, rows []PipelineJobJudgment, from, to time.Time, key string) (pipelineJobState, pipelineSlotResult, PipelineJobHistoryDocument, pipelineJobEvaluation) {
 	t.Helper()
-	definition := pipelineScheduledJobDefinitions["research_paper_collection"]
-	ev := evaluateActiveJob("research_paper_collection", definition, rows, from, to, to)
+	definition, ok := pipelineScheduledJobDefinitions[job]
+	if !ok {
+		t.Fatalf("unknown job %s", job)
+	}
+	ev := evaluateActiveJob(job, definition, rows, from, to, to)
 	var slot *pipelineSlotResult
 	for i := range ev.Verdict.Slots {
 		if ev.Verdict.Slots[i].Slot == key {
@@ -626,9 +785,9 @@ func postgresEvaluateRowsForSlot(t *testing.T, rows []PipelineJobJudgment, from,
 	if slot == nil {
 		t.Fatalf("slot %s missing from evaluation: %+v", key, ev.Verdict)
 	}
-	source := preparePipelineJobStateSource(rows, "research_paper_collection", definition, from, from, to)
+	source := preparePipelineJobStateSource(rows, job, definition, from, from, to)
 	state := source.stateAt(to)
-	hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 500}, rows, to)
+	hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: definition.domain, From: from, To: to, Limit: 500}, rows, to)
 	validateHistoryDocument(t, hist)
 	return state, *slot, hist, ev
 }

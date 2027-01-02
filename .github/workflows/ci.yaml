@@ -252,19 +252,24 @@ jobs:
           READER_PASSWORD="$(openssl rand -hex 16)"
           echo "::add-mask::$READER_PASSWORD"
           docker exec -i -e PGPASSWORD=postgres_ci_admin_pw "$PG_CONTAINER_ID"             psql -v ON_ERROR_STOP=1 -U postgres -d health_test -v reader_password="$READER_PASSWORD" <<'SQL'
-          CREATE SCHEMA dataops;
-          -- Current contract columns: judgment_id, job, domain, slot, observed_at, judgment.
-          -- Source: health reader SELECT contract and datapan-data #1778 producer JUDGMENT_INSERT_COLUMNS.
-          -- The datapan-data #1778 migration file is not present yet; when it lands, replace this DDL
-          -- with that canonical migration and record its source commit here and in the PR evidence.
+          CREATE SCHEMA IF NOT EXISTS dataops;
+          -- Canonical definition source: StatPan/datapan-data PR #1778 commit
+          -- 006031ceab887dee435734890badf01da6c30d56, migration
+          -- alembic/versions/2027_01_02_0100-add_pipeline_job_judgments.py
+          -- revision 2027_01_02_0100 sha256
+          -- fa411ee7cffd406a47e1b00f204a64a9ce2c893c4538df20859193e1b7928759.
+          -- Keep this DDL in sync with that migration.
           CREATE TABLE dataops.pipeline_job_judgments (
-            judgment_id text PRIMARY KEY,
+            judgment_id text NOT NULL,
             job text NOT NULL,
             domain text NOT NULL,
             slot text NOT NULL,
             observed_at timestamptz NOT NULL,
-            judgment jsonb NOT NULL
+            judgment jsonb NOT NULL,
+            CONSTRAINT pipeline_job_judgments_pkey PRIMARY KEY (judgment_id) NOT DEFERRABLE
           );
+          CREATE INDEX ix_dataops_pipeline_job_judgments_job_slot_observed_at
+            ON dataops.pipeline_job_judgments (job, slot, observed_at);
           CREATE ROLE health_reader LOGIN PASSWORD :'reader_password' NOSUPERUSER NOCREATEDB NOCREATEROLE;
           GRANT CONNECT ON DATABASE health_test TO health_reader;
           GRANT USAGE ON SCHEMA dataops TO health_reader;
