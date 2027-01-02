@@ -17,6 +17,27 @@ func realestateMonthlyRecord(t *testing.T, id, runID string, slotTime time.Time,
 	return monthlyBaselineRecord(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC", id, runID, slotTime, outcome, asOf, failureRun)
 }
 
+func monthlyRealestateStatus(t *testing.T, records []PipelineJobJudgment, now time.Time) (PipelineDomainStatus, PipelineFreshnessStatusDocument) {
+	t.Helper()
+	job := "realestate_apt_trade_collection"
+	definition := pipelineScheduledJobDefinitions[job]
+	evals := map[string]pipelineJobEvaluation{
+		job: evaluateActiveJob(job, definition, records, now.Add(-pipelineJobStatusLookback), now, now),
+	}
+	status := buildPipelineDomainStatus("realestate", evals, now)
+	doc := PipelineFreshnessStatusDocument{
+		SchemaVersion: PipelineFreshnessStatusSchemaVersion,
+		GeneratedAt:   now.UTC().Format(time.RFC3339),
+		ReceiptState:  PipelineReceiptStateFresh,
+		Domains:       []PipelineDomainStatus{status},
+	}
+	doc.Summary = summarizePipelineDomains(doc.Domains)
+	doc.OverallState = computePipelineOverallState(doc.Summary)
+	doc.BlockedDomains = blockedPipelineDomains(doc.Domains)
+	doc.GatePassed = len(doc.BlockedDomains) == 0
+	return status, doc
+}
+
 func TestMonthlyPriorBaselineScheduleHelpers(t *testing.T) {
 	rt := func(v string) time.Time {
 		t.Helper()
@@ -51,18 +72,19 @@ func TestMonthlyPriorBaselineNextMonthHealthyAndGatePass(t *testing.T) {
 	firstSlot := transitionTime(t, "2027-01-10T06:00:00Z")
 	first := realestateMonthlyRecord(t, "monthly-first", "monthly-first-run", firstSlot, "success", "2027-01-10", "")
 	firstNow := transitionTime(t, "2027-01-10T09:00:00Z")
-	firstDoc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{first}, nil, firstNow)
-	validateStatusDocument(t, firstDoc)
-	if status := transitionDomain(t, firstDoc, "realestate"); status.State != PipelineStateUnknown || status.Reason != "data_date_baseline_missing" {
-		t.Fatalf("first monthly slot without baseline=%+v", status)
+	firstPublic := EvaluatePipelineJobFreshness([]PipelineJobJudgment{first}, nil, firstNow)
+	validateStatusDocument(t, firstPublic)
+	firstStatus, _ := monthlyRealestateStatus(t, []PipelineJobJudgment{first}, firstNow)
+	if firstStatus.State != PipelineStateUnknown || firstStatus.Reason != "data_date_baseline_missing" {
+		t.Fatalf("first monthly slot without baseline=%+v", firstStatus)
 	}
 
 	secondSlot := transitionTime(t, "2027-02-10T06:00:00Z")
 	second := realestateMonthlyRecord(t, "monthly-second", "monthly-second-run", secondSlot, "success", "2027-02-10", "")
 	now := transitionTime(t, "2027-02-10T09:00:00Z")
-	doc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{first, second}, nil, now)
-	validateStatusDocument(t, doc)
-	status := transitionDomain(t, doc, "realestate")
+	publicDoc := EvaluatePipelineJobFreshness([]PipelineJobJudgment{first, second}, nil, now)
+	validateStatusDocument(t, publicDoc)
+	status, doc := monthlyRealestateStatus(t, []PipelineJobJudgment{first, second}, now)
 	if status.State != PipelineStateHealthy || status.Severity != PipelineSeverityOK || status.Reason != "healthy" {
 		t.Fatalf("next-month healthy status=%+v", status)
 	}
@@ -78,8 +100,8 @@ func TestMonthlyPriorBaselineNextMonthHealthyAndGatePass(t *testing.T) {
 	if !gate.GatePassed {
 		t.Fatalf("monthly healthy gate should pass: %+v", gate)
 	}
-	if line := transitionAlertLine(mustBuildPipelineWebhook(t, doc), "realestate"); line != "" {
-		t.Fatalf("monthly healthy domain should not alert: %q", line)
+	if _, ok := BuildPipelineWebhookAlert(doc); ok {
+		t.Fatal("monthly healthy domain should not build webhook alerts")
 	}
 	if summary := transitionGatus(t, doc, "realestate"); !summary.Success || summary.ErrorClass != "" {
 		t.Fatalf("monthly healthy gatus=%+v", summary)
@@ -106,9 +128,9 @@ func TestMonthlyPriorBaselineStalledBlocks(t *testing.T) {
 	second := realestateMonthlyRecord(t, "monthly-stall-second", "monthly-stall-second-run", secondSlot, "success", "2027-01-10", "")
 	now := transitionTime(t, "2027-02-10T09:00:00Z")
 	records := []PipelineJobJudgment{first, second}
-	doc := EvaluatePipelineJobFreshness(records, nil, now)
-	validateStatusDocument(t, doc)
-	status := transitionDomain(t, doc, "realestate")
+	publicDoc := EvaluatePipelineJobFreshness(records, nil, now)
+	validateStatusDocument(t, publicDoc)
+	status, doc := monthlyRealestateStatus(t, records, now)
 	if status.State != PipelineStateDataDateStalled || status.Severity != PipelineSeverityCritical || status.Reason != "data_date_stalled" {
 		t.Fatalf("next-month stalled status=%+v", status)
 	}
@@ -158,9 +180,9 @@ func TestMonthlyPriorBaselineMissingOrUnconfirmedStaysUnknown(t *testing.T) {
 		{"previous_month_conflict", []PipelineJobJudgment{conflictA, conflictB, current}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := EvaluatePipelineJobFreshness(tc.records, nil, now)
-			validateStatusDocument(t, doc)
-			status := transitionDomain(t, doc, "realestate")
+			publicDoc := EvaluatePipelineJobFreshness(tc.records, nil, now)
+			validateStatusDocument(t, publicDoc)
+			status, doc := monthlyRealestateStatus(t, tc.records, now)
 			if status.State != PipelineStateUnknown || status.Severity != PipelineSeverityUnknown {
 				t.Fatalf("%s status=%+v", tc.name, status)
 			}

@@ -34,9 +34,9 @@ func TestMonthlyPriorBaseline5000RowRuntime(t *testing.T) {
 	}
 	start := time.Now()
 	status := EvaluatePipelineJobFreshness(records, nil, now)
+	realestate, _ := monthlyRealestateStatus(t, records, now)
 	elapsed := time.Since(start)
 	validateStatusDocument(t, status)
-	realestate := transitionDomain(t, status, "realestate")
 	if realestate.State != PipelineStateHealthy || realestate.Reason != "healthy" {
 		t.Fatalf("monthly perf status=%+v", realestate)
 	}

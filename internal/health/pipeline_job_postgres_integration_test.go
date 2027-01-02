@@ -255,8 +255,11 @@ func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
 		postgresTruncate(t, ctx, admin)
 		janSlot := time.Date(2027, 1, 10, 6, 0, 0, 0, time.UTC)
 		febSlot := time.Date(2027, 2, 10, 6, 0, 0, 0, time.UTC)
+		decSlot := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 		janRaw := postgresRealestateRaw(t, "pg-monthly-jan", janSlot, janSlot.Add(10*time.Minute), "pg-monthly-jan-run", "2027-01-10")
 		febRaw := postgresRealestateRaw(t, "pg-monthly-feb", febSlot, febSlot.Add(10*time.Minute), "pg-monthly-feb-run", "2027-02-10")
+		decRaw := postgresRealestateRaw(t, "pg-monthly-dec", decSlot, decSlot.Add(10*time.Minute), "pg-monthly-dec-run", "2026-12-10")
+		postgresInsertRaw(t, ctx, admin, decRaw)
 		postgresInsertRaw(t, ctx, admin, janRaw)
 		postgresInsertRaw(t, ctx, admin, febRaw)
 		febNow := time.Date(2027, 2, 10, 9, 0, 0, 0, time.UTC)
@@ -273,9 +276,9 @@ func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
 				return out
 			}())
 		}
-		status := EvaluatePipelineJobFreshness(rows, nil, febNow)
-		validateStatusDocument(t, status)
-		realestate := transitionDomain(t, status, "realestate")
+		publicStatus := EvaluatePipelineJobFreshness(rows, nil, febNow)
+		validateStatusDocument(t, publicStatus)
+		realestate, status := monthlyRealestateStatus(t, rows, febNow)
 		if realestate.State != PipelineStateHealthy || realestate.Reason != "healthy" {
 			t.Fatalf("postgres monthly freshness realestate=%+v", realestate)
 		}
