@@ -333,8 +333,9 @@ func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
 				t.Fatalf("monthly day20 freshness must not load unrelated older row: %s", rows[i].Slot)
 			}
 		}
-		withReceiptHeartbeatRoster(t, "realestate_apt_trade_collection")
+		restoreRoster := withReceiptHeartbeatRoster(t, "realestate_apt_trade_collection")
 		publicStatus := EvaluatePipelineJobFreshness(rows, nil, day20)
+		restoreRoster()
 		validateStatusDocument(t, publicStatus)
 		if publicStatus.ReceiptState != PipelineReceiptStateFresh {
 			t.Fatalf("monthly day20 public receipt=%s want fresh", publicStatus.ReceiptState)

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func withReceiptHeartbeatRoster(t *testing.T, activeJobs ...string) {
+func withReceiptHeartbeatRoster(t *testing.T, activeJobs ...string) func() {
 	t.Helper()
 	keep := map[string]bool{}
 	for _, job := range activeJobs {
@@ -22,9 +22,16 @@ func withReceiptHeartbeatRoster(t *testing.T, activeJobs ...string) {
 		updated[job] = definition
 	}
 	pipelineScheduledJobDefinitions = updated
-	t.Cleanup(func() {
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
 		pipelineScheduledJobDefinitions = original
-	})
+	}
+	t.Cleanup(restore)
+	return restore
 }
 
 func stoppedReceiptRecord(t *testing.T, job string, stop time.Time) PipelineJobJudgment {
