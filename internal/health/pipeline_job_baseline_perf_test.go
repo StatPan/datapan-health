@@ -42,7 +42,7 @@ func baselinePerfBaseRecord(t *testing.T, slotTime time.Time) PipelineJobJudgmen
 	return parseSynthetic(t, overrides)
 }
 
-func baselinePerfHistoryRecords(t *testing.T, totalRows int) ([]PipelineJobJudgment, time.Time, time.Time, time.Time) {
+func baselinePerfHistoryRecords(t *testing.T, totalRows int) ([]PipelineJobJudgment, time.Time, time.Time) {
 	t.Helper()
 	const dayCount = 31
 	firstSlot := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
@@ -74,11 +74,11 @@ func baselinePerfHistoryRecords(t *testing.T, totalRows int) ([]PipelineJobJudgm
 		record.Validity.NextScheduledAt = &nextScheduled
 		records = append(records, record)
 	}
-	return records, from, now, base.Validity.FreshnessValidUntil
+	return records, from, now
 }
 
 func TestPipelineJobBaselineHistory31Day5000RowRuntime(t *testing.T) {
-	records, from, now, _ := baselinePerfHistoryRecords(t, 5000)
+	records, from, now := baselinePerfHistoryRecords(t, 5000)
 	historyStart := time.Now()
 	history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "support", From: from, To: now, Limit: 200}, records, now)
 	historyElapsed := time.Since(historyStart)
