@@ -812,3 +812,93 @@ func TestPipelineJobV1RecordDateAdvancementUnknown(t *testing.T) {
 		t.Fatalf("v1 record with advancing as_of must be unknown, got state=%s severity=%s verdict=%s reason=%s", latest.State, latest.Severity, latest.Verdict, latest.Reason)
 	}
 }
+
+func TestPipelineJobV2DailyConsecutiveSlotsSameMaxDateWaitingAndOverdue(t *testing.T) {
+	const job = "ecos_macro_collection"
+	slots := []string{"20261230T1000Z", "20261231T1000Z", "20270101T1000Z"}
+	observed := []string{"2026-12-30T10:10:00Z", "2026-12-31T10:10:00Z", "2027-01-01T10:10:00Z"}
+	asOf := []string{"2026-12-30", "2026-12-31", "2027-01-01"}
+	build := func(t *testing.T, dueAt, now string) (pipelineJobEvaluation, PipelineDomainStatus) {
+		t.Helper()
+		group := func() map[string]any {
+			g := v2DateGroup("ecos_daily", "day", "2026-12-30")
+			g["last_changed_at"] = "2026-12-30T10:10:00Z"
+			g["last_changed_at_basis"] = "first observed value for this key"
+			g["expected_max_date"] = "2027-01-02"
+			g["expected_basis"] = "daily fixture expected day"
+			g["expected_due_at"] = dueAt
+			g["expected_due_grace_seconds"] = int64(3600)
+			g["expected_due_basis"] = "fixture publication deadline"
+			return g
+		}
+		firstGroup := group()
+		approval := v2Approval(t, job, slots[0], asOf[0], []map[string]any{
+			v2ApprovalGroupForDate(firstGroup, "2026-12-30"),
+		})
+		records := []PipelineJobJudgment{
+			v2Record(t, job, slots[0], observed[0], asOf[0], []map[string]any{firstGroup}, approval, nil),
+		}
+		for i := 1; i < len(slots); i++ {
+			records = append(records, v2Record(t, job, slots[i], observed[i], asOf[i], []map[string]any{group()}, nil, nil))
+		}
+		nowTime := v2Time(now)
+		ev := v2EvaluateJob(t, job, records, v2Time("2026-12-30T10:00:00Z"), nowTime, nowTime)
+		domain := pipelineScheduledJobDefinitions[job].domain
+		evals := map[string]pipelineJobEvaluation{}
+		for _, name := range jobDefinitionsForDomain(domain) {
+			if name == job {
+				evals[name] = ev
+			} else {
+				evals[name] = pipelineJobEvaluation{Job: name, Domain: domain, Paused: true}
+			}
+		}
+		return ev, buildPipelineDomainStatus(domain, evals, nowTime)
+	}
+
+	t.Run("before_expected_due_waits_without_advancement", func(t *testing.T) {
+		ev, status := build(t, "2027-01-02T00:00:00Z", "2027-01-01T12:00:00Z")
+		if len(ev.Verdict.Slots) != len(slots) {
+			t.Fatalf("expected %d daily slots, got %d", len(slots), len(ev.Verdict.Slots))
+		}
+		for _, slot := range ev.Verdict.Slots {
+			if slot.State != PipelineStateHealthy || slot.Severity != PipelineSeverityOK || slot.Reason != "publication_waiting" {
+				t.Fatalf("daily unchanged max date before due must wait normally, got state=%s severity=%s reason=%s", slot.State, slot.Severity, slot.Reason)
+			}
+		}
+		latest := v2LatestSlot(t, ev)
+		if latest.State != PipelineStateHealthy || latest.Severity != PipelineSeverityOK || latest.Reason != "publication_waiting" {
+			t.Fatalf("latest daily slot must be normal waiting, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
+		}
+		if ev.Verdict.DataAdvanced == nil || *ev.Verdict.DataAdvanced {
+			t.Fatalf("daily unchanged max date must not be marked advanced, got %v", ev.Verdict.DataAdvanced)
+		}
+		if status.State != PipelineStateHealthy || status.Severity != PipelineSeverityOK || status.Reason != "healthy" {
+			t.Fatalf("public daily waiting status=%s/%s/%s want healthy/ok/healthy", status.State, status.Severity, status.Reason)
+		}
+		if status.ContentAdvanced == nil || *status.ContentAdvanced {
+			t.Fatalf("public content_advanced must be false for unchanged daily max date, got %v", status.ContentAdvanced)
+		}
+	})
+
+	t.Run("past_expected_due_grace_is_data_date_stalled_warn", func(t *testing.T) {
+		ev, status := build(t, "2027-01-01T10:00:00Z", "2027-01-01T12:00:00Z")
+		for _, slot := range ev.Verdict.Slots {
+			if slot.State != PipelineStateDataDateStalled || slot.Severity != PipelineSeverityWarn || slot.Reason != "publication_overdue" {
+				t.Fatalf("daily unchanged max date past due+grace must be warn, got state=%s severity=%s reason=%s", slot.State, slot.Severity, slot.Reason)
+			}
+		}
+		latest := v2LatestSlot(t, ev)
+		if latest.State != PipelineStateDataDateStalled || latest.Severity != PipelineSeverityWarn || latest.Reason != "publication_overdue" {
+			t.Fatalf("latest daily slot past due+grace must be data_date_stalled warn, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
+		}
+		if ev.Verdict.DataAdvanced == nil || *ev.Verdict.DataAdvanced {
+			t.Fatalf("daily delayed max date must not be marked advanced, got %v", ev.Verdict.DataAdvanced)
+		}
+		if status.State != PipelineStateDataDateStalled || status.Severity != PipelineSeverityWarn || status.Reason != "data_date_stalled_warn" {
+			t.Fatalf("public daily delayed status=%s/%s/%s want data_date_stalled/warn/data_date_stalled_warn", status.State, status.Severity, status.Reason)
+		}
+		if status.ContentAdvanced == nil || *status.ContentAdvanced {
+			t.Fatalf("public content_advanced must be false for delayed daily max date, got %v", status.ContentAdvanced)
+		}
+	})
+}
