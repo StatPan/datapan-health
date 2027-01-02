@@ -96,7 +96,7 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 			name: "with_baseline", rows: []PipelineJobJudgment{baseline, failure, recovery},
 			verdict: pipelineVerdictRecovered, state: PipelineStateProjectionStalled,
 			reason: "recovered_after_failure", recovered: 1,
-			gateReason: string(PipelineStateProjectionStalled) + ":recovered_after_failure",
+			gateReason: PipelineStateProjectionStalled + ":recovered_after_failure",
 		},
 		{
 			name: "without_baseline", rows: []PipelineJobJudgment{failure, recovery},
@@ -189,7 +189,11 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 				if target == nil {
 					t.Fatalf("start=%s target slot missing", start.Format(time.RFC3339))
 				}
-				if target.Verdict != tc.want || target.Recovered != tc.recovered || target.State != map[bool]string{true: PipelineStateProjectionStalled, false: PipelineStateUnknown}[tc.recovered] {
+				wantState := PipelineStateUnknown
+				if tc.recovered {
+					wantState = PipelineStateProjectionStalled
+				}
+				if target.Verdict != tc.want || target.Recovered != tc.recovered || target.State != wantState {
 					t.Fatalf("start=%s target=%+v want verdict=%s recovered=%v", start.Format(time.RFC3339), target, tc.want, tc.recovered)
 				}
 				signature := pipelineSlotResultSignature(*target)

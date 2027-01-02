@@ -701,7 +701,7 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 			{"before_slot", time.Date(2026, 12, 30, 23, 59, 59, 0, time.UTC)},
 			{"slot_equal", time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)},
 			{"after_slot_1s", time.Date(2026, 12, 31, 0, 0, 1, 0, time.UTC)},
-			{"after_recovery", time.Date(2027, 1, 2, 0, 53, 0, 0, time.UTC)},
+			{"after_recovery", time.Date(2027, 1, 2, 0, 54, 0, 0, time.UTC)},
 		}
 		scenarioNames := []string{
 			"a_saved_b_first_insert_error",
