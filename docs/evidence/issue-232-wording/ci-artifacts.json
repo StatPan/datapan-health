@@ -1,0 +1,18 @@
+{
+  "after": {
+    "branch": "issue/232-issue",
+    "commit": "0585fa8fb81a0bea7980f7236a3b661ec057952e",
+    "ci_run": 53291853563,
+    "artifact": "public-status-wording-b136e4bc23e824f02fe61fe0af8c03fb514275b9",
+    "test": "TestWritePublicStatusWordingFixture",
+    "file": "ci-rendered-status.html"
+  },
+  "before": {
+    "branch": "issue/232-before-artifact",
+    "commit": "436307343b4a7f703ded92d6e07143c93239c90b",
+    "ci_run": 53292621588,
+    "artifact": "public-status-wording-before-436307343b4a7f703ded92d6e07143c93239c90b",
+    "test": "TestWritePublicStatusBeforeWordingFixture",
+    "file": "ci-rendered-before-status.html"
+  }
+}
