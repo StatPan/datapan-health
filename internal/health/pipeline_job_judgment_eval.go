@@ -230,9 +230,6 @@ func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *tim
 		}
 		return pipelineV2VerdictFromRecord(record, v2Baseline, now)
 	}
-	if record.SchemaVersion == PipelineJobJudgmentSchemaVersion {
-		return pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_date_baseline_missing"
-	}
 	if record.Data.AsOf == nil {
 		return pipelineVerdictDataDateMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_as_of_missing"
 	}

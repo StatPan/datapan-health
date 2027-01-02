@@ -745,7 +745,7 @@ func TestPipelineJobV2MultiGroupWorstAndUnits(t *testing.T) {
 	})
 }
 
-func TestPipelineJobV1RecordDateAdvancementUnknown(t *testing.T) {
+func TestPipelineJobV1RecordCannotProvideV2DateBaseline(t *testing.T) {
 	job := "kosis_industry_collection"
 	mk := func(slot, observed, asOf string) []byte {
 		raw := map[string]any{
@@ -805,12 +805,15 @@ func TestPipelineJobV1RecordDateAdvancementUnknown(t *testing.T) {
 		}
 		return encoded
 	}
-	first := mustParseV2Record(t, mk("20261230T0000Z", "2026-12-30T00:10:00Z", "2026-12-30"))
-	second := mustParseV2Record(t, mk("20261231T0000Z", "2026-12-31T00:10:00Z", "2026-12-31"))
+	v1Record := mustParseV2Record(t, mk("20261230T0000Z", "2026-12-30T00:10:00Z", "2026-12-30"))
+	group := v2DateGroup("kosis_monthly", "month", "2026-10")
+	group["expected_max_date"] = "2026-10"
+	group["expected_basis"] = "slot KST month minus 2 months"
+	nextRecord := v2Record(t, job, "20261231T0000Z", "2026-12-31T00:10:00Z", "2026-12-31", []map[string]any{group}, nil, nil)
 	now := v2Time("2026-12-31T01:00:00Z")
-	ev := v2EvaluateJob(t, job, []PipelineJobJudgment{first, second}, v2Time("2026-12-30T00:00:00Z"), now, now)
+	ev := v2EvaluateJob(t, job, []PipelineJobJudgment{v1Record, nextRecord}, v2Time("2026-12-30T00:00:00Z"), now, now)
 	latest := v2LatestSlot(t, ev)
-	if latest.State != PipelineStateUnknown || latest.Severity != PipelineSeverityUnknown {
-		t.Fatalf("v1 record with advancing as_of must be unknown, got state=%s severity=%s verdict=%s reason=%s", latest.State, latest.Severity, latest.Verdict, latest.Reason)
+	if latest.State != PipelineStateUnknown || latest.Severity != PipelineSeverityUnknown || latest.Reason != "data_date_baseline_missing" {
+		t.Fatalf("v1 record must not provide a v2 date baseline, got state=%s severity=%s verdict=%s reason=%s", latest.State, latest.Severity, latest.Verdict, latest.Reason)
 	}
 }
