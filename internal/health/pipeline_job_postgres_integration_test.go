@@ -303,6 +303,66 @@ func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
 		})
 	})
 
+	t.Run("monthly_current_status_slot_is_loaded_at_day20_without_older_rows", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		janSlot := time.Date(2027, 1, 10, 6, 0, 0, 0, time.UTC)
+		febSlot := time.Date(2027, 2, 10, 6, 0, 0, 0, time.UTC)
+		marSlot := time.Date(2027, 3, 10, 6, 0, 0, 0, time.UTC)
+		janRaw := postgresRealestateRaw(t, "pg-monthly-current-jan", janSlot, janSlot.Add(10*time.Minute), "pg-monthly-current-jan-run", "2027-01-10")
+		febRaw := postgresRealestateRaw(t, "pg-monthly-current-feb", febSlot, febSlot.Add(10*time.Minute), "pg-monthly-current-feb-run", "2027-02-10")
+		marRaw := postgresRealestateRaw(t, "pg-monthly-current-mar", marSlot, marSlot.Add(10*time.Minute), "pg-monthly-current-mar-run", "2027-03-10")
+		postgresInsertRaw(t, ctx, admin, janRaw)
+		postgresInsertRaw(t, ctx, admin, febRaw)
+		postgresInsertRaw(t, ctx, admin, marRaw)
+		day20 := marSlot.Add(10*time.Minute + 20*24*time.Hour)
+		rows, err := source.LoadFreshness(ctx, day20)
+		if err != nil {
+			t.Fatalf("load monthly day20 freshness rows: %v", err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("monthly day20 freshness rows=%d want 2 slots=%v", len(rows), func() []string {
+				out := make([]string, 0, len(rows))
+				for i := range rows {
+					out = append(out, rows[i].Slot)
+				}
+				return out
+			}())
+		}
+		for i := range rows {
+			if rows[i].Slot == "20270110T0600Z" {
+				t.Fatalf("monthly day20 freshness must not load unrelated older row: %s", rows[i].Slot)
+			}
+		}
+		publicStatus := EvaluatePipelineJobFreshness(rows, nil, day20)
+		validateStatusDocument(t, publicStatus)
+		if publicStatus.ReceiptState != PipelineReceiptStateFresh {
+			t.Fatalf("monthly day20 public receipt=%s want fresh", publicStatus.ReceiptState)
+		}
+		realestate, status := monthlyRealestateStatus(t, rows, day20)
+		if realestate.State != PipelineStateHealthy || realestate.Reason != "healthy" {
+			t.Fatalf("postgres monthly day20 freshness realestate=%+v", realestate)
+		}
+		if gate := EvaluatePipelineReleaseGate(status, []string{"realestate"}); !gate.GatePassed {
+			t.Fatalf("postgres monthly day20 gate=%+v", gate)
+		}
+		historyQuery := PipelineJobHistoryQuery{Domain: "realestate", From: marSlot.Add(-6 * time.Hour), To: day20, Limit: 100}
+		historyRows, err := source.LoadHistory(ctx, historyQuery)
+		if err != nil {
+			t.Fatalf("load monthly day20 history rows: %v", err)
+		}
+		if len(historyRows) != 2 {
+			t.Fatalf("monthly day20 history rows=%d want 2", len(historyRows))
+		}
+		history := EvaluatePipelineJobHistory(historyQuery, historyRows, day20)
+		validateHistoryDocument(t, history)
+		if history.SlotSummary.Expected != 1 || history.SlotSummary.Healthy != 1 || history.SlotSummary.Unknown != 0 {
+			t.Fatalf("postgres monthly day20 history summary=%+v", history.SlotSummary)
+		}
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20270310T0600Z" && e.Verdict == pipelineVerdictHealthy
+		})
+	})
+
 	t.Run("conflicting_history_failed2_success2_links2_final_recovered1", func(t *testing.T) {
 		postgresTruncate(t, ctx, admin)
 		base := postgresJudgmentRaw(t, "pg-conf-base", "20261227T0600Z",
