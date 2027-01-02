@@ -236,12 +236,12 @@ func TestBaselineRandomizedLegacyComparison(t *testing.T) {
 		historyStart = historyStart.Add(-24 * time.Hour)
 		earlySource := preparePipelineJobStateSource(rows, job, definition, historyStart, historyStart, cutoff)
 		earlyState := earlySource.stateAt(cutoff)
-		earlyOutcomes := legacyTestBaselineOutcomes(earlySource, earlyState, cutoff)
+		earlyOutcomes := legacyTestBaselineOutcomes(&earlySource, earlyState, cutoff)
 
 		for windowIndex, windowFrom := range windows {
 			source := preparePipelineJobStateSource(rows, job, definition, windowFrom, windowFrom, cutoff)
 			state := source.stateAt(cutoff)
-			legacyOutcomes := legacyTestBaselineOutcomes(source, state, cutoff)
+			legacyOutcomes := legacyTestBaselineOutcomes(&source, state, cutoff)
 			grouped := groupPipelineJobExecutionsBySlot(state.Executions)
 			var stateActivation *time.Time
 			if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleActivated && state.Latest.Schedule.ActivatedAt != nil {
@@ -266,7 +266,7 @@ func TestBaselineRandomizedLegacyComparison(t *testing.T) {
 				category := "other"
 				if !legacy.input.prevSlotDate.IsZero() && legacy.input.prevSlotDate.Equal(slot.SlotTime) {
 					category = "self_reference_removed"
-				} else if activationStart != nil && !legacy.input.prevSlotDate.IsZero() && legacy.input.prevSlotDate.Before(activationStart) {
+				} else if !legacy.input.prevSlotDate.IsZero() && legacy.input.prevSlotDate.Before(activationStart) {
 					category = "query_window_influence_removed_pre_activation_seed"
 				} else if earlyResult, ok := earlyOutcomes[slot.Key]; ok && baselineTestResultCore(earlyResult.result) == baselineTestResultCore(newResult) {
 					category = "query_window_influence_removed"
