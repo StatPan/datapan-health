@@ -111,6 +111,7 @@ func sortPipelineJobExecutions(executions []pipelineJobExecution) {
 type pipelineBaselineState struct {
 	asOf     *time.Time
 	slotDate time.Time
+	v2       *pipelineV2Baseline
 }
 
 type pipelineCachedSlotClassification struct {
@@ -135,7 +136,7 @@ func pipelineBaselineUpdateForSlot(classification pipelineSlotClassification, ex
 		return time.Time{}, time.Time{}, false
 	}
 	latestRecord := executions[len(executions)-1].Current
-	if latestRecord == nil || !recordHasCompleteVerifiedStorage(latestRecord, definition) || latestRecord.Data.AsOf == nil {
+	if latestRecord == nil || latestRecord.isV2() || !recordHasCompleteVerifiedStorage(latestRecord, definition) || latestRecord.Data.AsOf == nil {
 		return time.Time{}, time.Time{}, false
 	}
 	return latestRecord.Data.AsOf.UTC(), latestRecord.evaluationSlotTime(definition).UTC(), true

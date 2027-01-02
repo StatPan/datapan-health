@@ -649,6 +649,8 @@ func TestPipelineJobV2BaselineApprovalBinding(t *testing.T) {
 	job := "kosis_industry_collection"
 	slot := "20261230T0000Z"
 	g := v2DateGroup("kosis_monthly", "month", "2026-10")
+	g["expected_max_date"] = "2026-10"
+	g["expected_basis"] = "slot KST month minus 2 months"
 	approval := v2Approval(t, job, slot, "2026-12-30", []map[string]any{
 		v2ApprovalGroupForDate(g, "2026-10"),
 	})

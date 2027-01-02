@@ -58,6 +58,7 @@ type pipelineSlotResult struct {
 	RecoveryLink        string
 	OriginalSlotStorage string
 	ServiceReflection   string
+	DataAdvanced        *bool
 }
 
 type pipelineJobEvaluation struct {
@@ -132,7 +133,7 @@ func pipelineJobSlotTimeKey(t time.Time) string {
 	return t.UTC().Format("20060102T1504Z")
 }
 
-func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *time.Time, previousSlotDate time.Time, definition pipelineJobDefinition, now time.Time) (verdict, state, severity, reason string) {
+func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *time.Time, previousSlotDate time.Time, definition pipelineJobDefinition, now time.Time, v2Baselines ...*pipelineV2Baseline) (verdict, state, severity, reason string) {
 	if record == nil {
 		return pipelineVerdictInvalid, PipelineStateUnknown, PipelineSeverityUnknown, "judgment_missing"
 	}
@@ -221,6 +222,16 @@ func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *tim
 		if !found {
 			return pipelineVerdictExecutionSucceededZeroRows, PipelineStateProjectionStalled, PipelineSeverityCritical, "target_reference_time_missing"
 		}
+	}
+	if record.isV2() {
+		var v2Baseline *pipelineV2Baseline
+		if len(v2Baselines) > 0 {
+			v2Baseline = v2Baselines[0]
+		}
+		return pipelineV2VerdictFromRecord(record, v2Baseline, now)
+	}
+	if record.SchemaVersion == PipelineJobJudgmentSchemaVersion {
+		return pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_date_baseline_missing"
 	}
 	if record.Data.AsOf == nil {
 		return pipelineVerdictDataDateMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_as_of_missing"
@@ -568,26 +579,55 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		return verdict
 	}
 	verdict.DataAdvanced = dataAdvancedForSlots(slots)
+	if verdict.DataAdvanced != nil && !*verdict.DataAdvanced && len(slots) > 0 {
+		allWaiting := true
+		for _, slot := range slots {
+			if slot.Verdict != pipelineVerdictHealthy || slot.Reason != v2ReasonPublicationWaiting {
+				allWaiting = false
+				break
+			}
+		}
+		if allWaiting {
+			verdict.Reason = v2ReasonPublicationWaiting
+		}
+	}
 	return verdict
 }
 
 func dataAdvancedForSlots(slots []pipelineSlotResult) *bool {
 	hasFault := false
-	hasHealthy := false
+	hasLegacyHealthy := false
+	v2Seen := false
+	v2Advanced := false
 	for _, slot := range slots {
 		switch slot.Verdict {
 		case pipelineVerdictHealthy:
-			hasHealthy = true
+			if slot.DataAdvanced != nil {
+				v2Seen = true
+				if *slot.DataAdvanced {
+					v2Advanced = true
+				}
+			} else {
+				hasLegacyHealthy = true
+			}
 		case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled, pipelineVerdictDataDateStalled:
 			hasFault = true
-			hasHealthy = true
+			hasLegacyHealthy = true
 		}
 	}
 	if hasFault {
 		value := false
 		return &value
 	}
-	if hasHealthy {
+	if v2Seen {
+		if v2Advanced || hasLegacyHealthy {
+			value := true
+			return &value
+		}
+		value := false
+		return &value
+	}
+	if hasLegacyHealthy {
 		value := true
 		return &value
 	}

@@ -272,6 +272,11 @@ type PipelineJobData struct {
 	RowCount            *int64
 	ReferenceTimes      []time.Time
 	ReferenceTimesKnown bool
+	CollectionComplete  *bool
+	CollectionStatus    string
+	RowCountSharpDrop   *bool
+	RowCountDropBasis   string
+	DateGroups          []PipelineJobDateGroup
 }
 
 type PipelineJobSchedule struct {
@@ -305,24 +310,26 @@ type PipelineJobRecovery struct {
 }
 
 type PipelineJobJudgment struct {
-	JudgmentID      string
-	Job             string
-	FlowName        string
-	DeploymentName  string
-	Domain          string
-	Slot            string
-	SlotTime        time.Time
-	ObservedAt      time.Time
-	DeclaredVerdict string
-	Execution       PipelineJobExecution
-	Storage         PipelineJobStorage
-	Data            PipelineJobData
-	Schedule        PipelineJobSchedule
-	Validity        PipelineJobValidity
-	Failure         *PipelineJobFailure
-	Recovery        *PipelineJobRecovery
-	Previous        *PipelineJobJudgment
-	merged          *pipelineMergedMetadata
+	SchemaVersion    string
+	JudgmentID       string
+	Job              string
+	FlowName         string
+	DeploymentName   string
+	Domain           string
+	Slot             string
+	SlotTime         time.Time
+	ObservedAt       time.Time
+	DeclaredVerdict  string
+	Execution        PipelineJobExecution
+	Storage          PipelineJobStorage
+	Data             PipelineJobData
+	Schedule         PipelineJobSchedule
+	Validity         PipelineJobValidity
+	Failure          *PipelineJobFailure
+	Recovery         *PipelineJobRecovery
+	Previous         *PipelineJobJudgment
+	BaselineApproval *PipelineBaselineApproval
+	merged           *pipelineMergedMetadata
 }
 
 type pipelineJobExecutionWire struct {
@@ -492,7 +499,13 @@ func validatePipelineJobAllowedStrings() map[string]bool {
 }
 
 func ParsePipelineJobJudgmentJSON(raw []byte) (*PipelineJobJudgment, error) {
-	if len(raw) == 0 || len(raw) > maxPipelineJudgmentBytes {
+	if len(raw) == 0 || len(raw) > 128*1024 {
+		return nil, pipelineJudgmentInvalid("invalid_size")
+	}
+	if isPipelineJobJudgmentSchemaV2(raw) {
+		return parsePipelineJobJudgmentV2JSON(raw)
+	}
+	if len(raw) > maxPipelineJudgmentBytes {
 		return nil, pipelineJudgmentInvalid("invalid_size")
 	}
 	if err := schemas.ValidateJobJudgmentV1(raw); err != nil {
@@ -571,6 +584,7 @@ func ParsePipelineJobJudgmentJSON(raw []byte) (*PipelineJobJudgment, error) {
 		return nil, err
 	}
 	return &PipelineJobJudgment{
+		SchemaVersion:   PipelineJobJudgmentSchemaVersion,
 		JudgmentID:      wire.JudgmentID,
 		Job:             wire.Job,
 		FlowName:        wire.FlowName,
