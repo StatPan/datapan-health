@@ -113,15 +113,6 @@ type pipelineBaselineState struct {
 	slotDate time.Time
 }
 
-func clonePipelineBaselineState(in pipelineBaselineState) pipelineBaselineState {
-	out := in
-	if in.asOf != nil {
-		copyAsOf := *in.asOf
-		out.asOf = &copyAsOf
-	}
-	return out
-}
-
 type pipelineCachedSlotClassification struct {
 	slotTime       time.Time
 	classification pipelineSlotClassification

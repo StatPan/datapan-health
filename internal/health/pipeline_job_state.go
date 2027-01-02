@@ -545,9 +545,11 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 	for i := 0; i < len(groups); {
 		slotTime := groups[i].slotTime
 		snapshotKey := slotTime.UnixNano()
-		snapshot := clonePipelineBaselineState(current)
+		// Baseline values are immutable snapshots: updates always allocate a new
+		// asOf pointer instead of mutating the shared one.
+		snapshot := current
 		snapshots[snapshotKey] = snapshot
-		next := clonePipelineBaselineState(current)
+		next := current
 		j := i
 		for ; j < len(groups) && groups[j].slotTime.Equal(slotTime); j++ {
 			group := groups[j]
