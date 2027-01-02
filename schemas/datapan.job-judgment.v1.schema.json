@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.datapan.dev/datapan.job-judgment.v1.schema.json",
+  "title": "Datapan per-job append-only execution/storage/data judgment record v1",
+  "description": "Health-owned strict contract for one job slot judgment. Health maps the pinned 27 scheduled jobs to domains and ignores schedule-less observe jobs. No credentials, query URLs, raw rows, or storage URIs are permitted. Optional failure/recovery linkage records original execution ID, recovery execution ID, original interval, optional stored-original-slot evidence, and a fixed cause classification with a short secret-free reason. `recovery` with `original_failure_execution_id` links a later successful execution to a recorded original failure; `recovery` without it claims a later fill of an expected interval that had no execution. A healthy later execution without a valid explicit claim is never treated as recovery or fill.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "judgment_id",
+    "job",
+    "flow_name",
+    "deployment_name",
+    "domain",
+    "slot",
+    "observed_at",
+    "execution",
+    "storage",
+    "data",
+    "schedule",
+    "validity"
+  ],
+  "properties": {
+    "schema": {
+      "const": "datapan.job-judgment/v1"
+    },
+    "judgment_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "job": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,127}$"
+    },
+    "flow_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "deployment_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "domain": {
+      "enum": [
+        "assembly",
+        "camping",
+        "fsc",
+        "macro",
+        "weather",
+        "legal",
+        "realestate",
+        "research",
+        "support"
+      ]
+    },
+    "slot": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+    },
+    "observed_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "verdict": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "flow_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "success",
+            "failed",
+            "cancelled",
+            "scheduled",
+            "missing",
+            "unknown"
+          ]
+        },
+        "scheduled_for": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "auto_scheduled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "verified",
+            "missing",
+            "mismatch",
+            "not_applicable",
+            "unknown"
+          ]
+        },
+        "receipt_kind": {
+          "enum": [
+            "publish",
+            "domestic",
+            null
+          ]
+        },
+        "receipt_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stored_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "location_class": {
+          "enum": [
+            "hf_bucket",
+            "hf_dataset",
+            "domestic_protected",
+            null
+          ]
+        },
+        "expected_outputs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "complete_outputs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "zero_row_outputs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "as_of",
+        "as_of_basis",
+        "row_count"
+      ],
+      "properties": {
+        "as_of": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "as_of_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reference_times": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          }
+        }
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cron",
+        "timezone",
+        "approved_state",
+        "deployment_paused",
+        "schedule_active",
+        "lifecycle",
+        "activated_at"
+      ],
+      "properties": {
+        "cron": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "approved_state": {
+          "enum": [
+            "active",
+            "paused"
+          ]
+        },
+        "deployment_paused": {
+          "type": "boolean"
+        },
+        "schedule_active": {
+          "type": "boolean"
+        },
+        "lifecycle": {
+          "enum": [
+            "registered_paused",
+            "activated",
+            "paused_expected"
+          ]
+        },
+        "activated_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        }
+      }
+    },
+    "validity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "freshness_valid_until",
+        "grace_seconds",
+        "next_scheduled_at"
+      ],
+      "properties": {
+        "freshness_valid_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "grace_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "next_scheduled_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original_execution_id",
+        "classification",
+        "reason"
+      ],
+      "properties": {
+        "original_execution_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "classification": {
+          "enum": [
+            "provider_rate_limited",
+            "provider_unavailable",
+            "provider_timeout",
+            "provider_contract_error",
+            "runner_timeout",
+            "runner_interrupted",
+            "runner_error",
+            "storage_missing",
+            "storage_mismatch",
+            "zero_rows",
+            "incomplete_outputs",
+            "schedule_missing",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 _,-]{0,159}$"
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recovery_execution_id",
+        "original_slot"
+      ],
+      "properties": {
+        "recovery_execution_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "original_failure_execution_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        },
+        "original_slot": {
+          "type": "string",
+          "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+        },
+        "stored_original_slot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{8}T[0-9]{4}Z$"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "storage": {
+            "properties": {
+              "status": {
+                "const": "verified"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "storage": {
+            "required": [
+              "stored_at",
+              "receipt_sha256",
+              "rows",
+              "location_class"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "execution": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "failure"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "recovery"
+        ]
+      },
+      "then": {
+        "properties": {
+          "execution": {
+            "properties": {
+              "outcome": {
+                "const": "success"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "not": {
+    "required": [
+      "failure",
+      "recovery"
+    ]
+  }
+}

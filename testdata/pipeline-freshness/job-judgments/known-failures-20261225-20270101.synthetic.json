@@ -1,0 +1,2047 @@
+[
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261224T1600Z",
+    "observed_at": "2026-12-24T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-0",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-24T16:00:00Z",
+      "started_at": "2026-12-24T16:00:00Z",
+      "ended_at": "2026-12-24T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "b50c106272e476e2140b518caf9bde0e8ab2f0dfd23e8c4a44fb4a3c7b229a84",
+      "stored_at": "2026-12-24T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-23",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-26T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-25T16:00:00Z"
+    },
+    "judgment_id": "20e7379cddf0cb857aba713f9eead34f"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261224T1700Z",
+    "observed_at": "2026-12-24T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-0",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-24T17:00:00Z",
+      "started_at": "2026-12-24T17:00:00Z",
+      "ended_at": "2026-12-24T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "3d02f68fc1518174888e2f2c2721b89e2e2beeaa5b4e97b316fe0f6c9cb560d2",
+      "stored_at": "2026-12-24T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-23",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-26T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-25T17:00:00Z"
+    },
+    "judgment_id": "60187e3eec2367b4aac58d532b6fd63f"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261225T0600Z",
+    "observed_at": "2026-12-25T06:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-0",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-25T06:00:00Z",
+      "started_at": "2026-12-25T06:00:00Z",
+      "ended_at": "2026-12-25T06:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "c416c6436b9d685e226b30230b836824f73097cc9844c1b7be792d21352b6fe9",
+      "stored_at": "2026-12-25T06:06:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-24",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-26T18:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-26T06:00:00Z"
+    },
+    "judgment_id": "cf4360a146fbd6513ddbb31a051e35fb"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261225T0830Z",
+    "observed_at": "2026-12-25T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-0",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-25T08:30:00Z",
+      "started_at": "2026-12-25T08:30:00Z",
+      "ended_at": "2026-12-25T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "ab7b798642d6d00c0c833a14890b914243533803be080c2e615fab7475e34898",
+      "stored_at": "2026-12-25T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-24",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-26T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-26T08:30:00Z"
+    },
+    "judgment_id": "4f51106ac6b6511af54144657a50119f"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261225T0840Z",
+    "observed_at": "2026-12-25T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-0",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-25T08:40:00Z",
+      "started_at": "2026-12-25T08:40:00Z",
+      "ended_at": "2026-12-25T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "1a66adf3b95e837507d2496725edcad54efd97bff57239544c06786108c31e96",
+      "stored_at": "2026-12-25T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-24",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-26T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-26T08:40:00Z"
+    },
+    "judgment_id": "f7dcea6403d584d6ac43ebe4ca170adb"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261225T1600Z",
+    "observed_at": "2026-12-25T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-1",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-25T16:00:00Z",
+      "started_at": "2026-12-25T16:00:00Z",
+      "ended_at": "2026-12-25T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "domestic",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-26T16:00:00Z"
+    },
+    "judgment_id": "830d154e8b34bdfc80a98ac687d56ad6",
+    "failure": {
+      "original_execution_id": "synthetic-run-support_program_collection-1",
+      "classification": "runner_error",
+      "reason": "domestic_intake_exit_1_transport"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261225T1700Z",
+    "observed_at": "2026-12-25T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-1",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-25T17:00:00Z",
+      "started_at": "2026-12-25T17:00:00Z",
+      "ended_at": "2026-12-25T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "domestic",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-26T17:00:00Z"
+    },
+    "judgment_id": "41e085d465f656e7537df1a66b2dd41e",
+    "failure": {
+      "original_execution_id": "synthetic-run-yfinance_stock_price_collection-1",
+      "classification": "runner_error",
+      "reason": "domestic_validation_exit_1"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261226T0600Z",
+    "observed_at": "2026-12-26T06:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-1",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-26T06:00:00Z",
+      "started_at": "2026-12-26T06:00:00Z",
+      "ended_at": "2026-12-26T06:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "0 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T18:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T06:00:00Z"
+    },
+    "judgment_id": "89e9ea1afae45fa83fe313cb444db760",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-1",
+      "classification": "provider_contract_error",
+      "reason": "hf_space_http_409"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261226T0830Z",
+    "observed_at": "2026-12-26T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-1",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-26T08:30:00Z",
+      "started_at": "2026-12-26T08:30:00Z",
+      "ended_at": "2026-12-26T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T08:30:00Z"
+    },
+    "judgment_id": "b7ea840baf7732e40291197e3a6fd7b2",
+    "failure": {
+      "original_execution_id": "synthetic-run-fred_macro_collection-1",
+      "classification": "runner_error",
+      "reason": "runner_incomplete_slot_reconcile"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261226T0840Z",
+    "observed_at": "2026-12-26T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-1",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-26T08:40:00Z",
+      "started_at": "2026-12-26T08:40:00Z",
+      "ended_at": "2026-12-26T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-27T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T08:40:00Z"
+    },
+    "judgment_id": "5f9e7b64e258099a4b8f03a77fac92ab",
+    "failure": {
+      "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-1",
+      "classification": "runner_error",
+      "reason": "runner_incomplete_slot_reconcile"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261226T1600Z",
+    "observed_at": "2026-12-26T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-2",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-26T16:00:00Z",
+      "started_at": "2026-12-26T16:00:00Z",
+      "ended_at": "2026-12-26T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "dc578fce0589eb32a2809b91eb796f4ab9753860a75c1e04468bc5819d5224e4",
+      "stored_at": "2026-12-26T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-26",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-28T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T16:00:00Z"
+    },
+    "judgment_id": "40daff97e8bc65a82bec40a5b8200c23"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261226T1700Z",
+    "observed_at": "2026-12-26T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-2",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-26T17:00:00Z",
+      "started_at": "2026-12-26T17:00:00Z",
+      "ended_at": "2026-12-26T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "4b9476e49b0964996c8dbe7052bb4910e5277eb9dcb158dd7b773b349eecd17b",
+      "stored_at": "2026-12-26T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-26",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-28T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-27T17:00:00Z"
+    },
+    "judgment_id": "bed0e1008fbf842010f836f2eb23416e"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261227T0600Z",
+    "observed_at": "2026-12-27T06:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-2",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-27T06:00:00Z",
+      "started_at": "2026-12-27T06:00:00Z",
+      "ended_at": "2026-12-27T06:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "0 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-28T18:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-28T06:00:00Z"
+    },
+    "judgment_id": "e5df0e2761fbcd71312a9389f69b7bb4",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-2",
+      "classification": "provider_contract_error",
+      "reason": "hf_space_http_409"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261227T0830Z",
+    "observed_at": "2026-12-27T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-2",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-27T08:30:00Z",
+      "started_at": "2026-12-27T08:30:00Z",
+      "ended_at": "2026-12-27T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-28T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-28T08:30:00Z"
+    },
+    "judgment_id": "7ac0cac94bfd44d459ab99e5754984ae",
+    "failure": {
+      "original_execution_id": "synthetic-run-fred_macro_collection-2",
+      "classification": "runner_error",
+      "reason": "runner_incomplete_slot_reconcile"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261227T0840Z",
+    "observed_at": "2026-12-27T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-2",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-27T08:40:00Z",
+      "started_at": "2026-12-27T08:40:00Z",
+      "ended_at": "2026-12-27T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-28T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-28T08:40:00Z"
+    },
+    "judgment_id": "4bcb79446ca501dcc5b7ada48715ba42",
+    "failure": {
+      "original_execution_id": "synthetic-run-semiconductor_proxy_fred_collection-2",
+      "classification": "runner_error",
+      "reason": "runner_incomplete_slot_reconcile"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261227T1600Z",
+    "observed_at": "2026-12-27T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-3",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-27T16:00:00Z",
+      "started_at": "2026-12-27T16:00:00Z",
+      "ended_at": "2026-12-27T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "ebd9dd62206151fb2ce7af0e786aebdab3c06b557c5efccb822264b4e5a5f2c5",
+      "stored_at": "2026-12-27T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-27",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-28T16:00:00Z"
+    },
+    "judgment_id": "4e8a66c0aea56c183f9ada0f00c2a01d"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261227T1700Z",
+    "observed_at": "2026-12-27T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-3",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-27T17:00:00Z",
+      "started_at": "2026-12-27T17:00:00Z",
+      "ended_at": "2026-12-27T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "5409f4e35cf4bdfbf5e7059d32716ccf83bea25bb682d6a414b302647205a90b",
+      "stored_at": "2026-12-27T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-27",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-28T17:00:00Z"
+    },
+    "judgment_id": "a1a95e729322dd2e2c3df859f8928f91"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261228T0600Z",
+    "observed_at": "2026-12-28T06:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-3",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T06:00:00Z",
+      "started_at": "2026-12-28T06:00:00Z",
+      "ended_at": "2026-12-28T06:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "ae4cc064510c3b5326f20860f1bc1bed941208e58ba806d0d858dde97058e813",
+      "stored_at": "2026-12-28T06:06:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T18:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T06:00:00Z"
+    },
+    "judgment_id": "140d37733f9c9a9a5bfa21daf3555738"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261228T0830Z",
+    "observed_at": "2026-12-28T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-3",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T08:30:00Z",
+      "started_at": "2026-12-28T08:30:00Z",
+      "ended_at": "2026-12-28T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "8852f9f57e4cc5b36a43d963ad7b2ca0a112fb7562477a6c8e3b0c9b5ee7afb8",
+      "stored_at": "2026-12-28T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T08:30:00Z"
+    },
+    "judgment_id": "42311811d44bafbaaf91791b62bfb636"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261228T0840Z",
+    "observed_at": "2026-12-28T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-3",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T08:40:00Z",
+      "started_at": "2026-12-28T08:40:00Z",
+      "ended_at": "2026-12-28T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "e2d870e429eb4b20bf63be022b13a9534cd5ef787a156ae2b56d0e7379857373",
+      "stored_at": "2026-12-28T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-29T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T08:40:00Z"
+    },
+    "judgment_id": "b0f5bcc6d956d6e9e33bea1d5e7bc419"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261228T1600Z",
+    "observed_at": "2026-12-28T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-4",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T16:00:00Z",
+      "started_at": "2026-12-28T16:00:00Z",
+      "ended_at": "2026-12-28T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "bedb2f93b401e8cdbe486fda0993e117c4c22b3e46b2a9ac258b007b4c14ef1a",
+      "stored_at": "2026-12-28T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-30T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T16:00:00Z"
+    },
+    "judgment_id": "25884cb23663c8a38958424dfdff7f6a"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261228T1700Z",
+    "observed_at": "2026-12-28T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-4",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-28T17:00:00Z",
+      "started_at": "2026-12-28T17:00:00Z",
+      "ended_at": "2026-12-28T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "112d8aecd569a3b51a9a57401b479df0ac7eb658be0bb276c4ef43e0d3403aee",
+      "stored_at": "2026-12-28T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-28",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-30T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-29T17:00:00Z"
+    },
+    "judgment_id": "f74ff13007c07720149ff0de480659d1"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261229T0600Z",
+    "observed_at": "2026-12-29T06:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-4",
+      "state_name": "Failed",
+      "state_type": "FAILED",
+      "outcome": "failed",
+      "scheduled_for": "2026-12-29T06:00:00Z",
+      "started_at": "2026-12-29T06:00:00Z",
+      "ended_at": "2026-12-29T06:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "missing",
+      "receipt_kind": "publish",
+      "receipt_sha256": null,
+      "stored_at": null,
+      "rows": null,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": null,
+      "zero_row_outputs": null
+    },
+    "data": {
+      "as_of": null,
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": null
+    },
+    "schedule": {
+      "cron": "0 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-30T18:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-30T06:23:00Z"
+    },
+    "judgment_id": "1ebb06547fb73e85800470a53da2a968",
+    "failure": {
+      "original_execution_id": "synthetic-run-research_paper_collection-4",
+      "classification": "provider_rate_limited",
+      "reason": "arxiv_provider_http_429"
+    }
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261229T0830Z",
+    "observed_at": "2026-12-29T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-4",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-29T08:30:00Z",
+      "started_at": "2026-12-29T08:30:00Z",
+      "ended_at": "2026-12-29T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "51ab06e5d7f43c55a28b337b92fe58124ee96e60296806535ba3ba49682af687",
+      "stored_at": "2026-12-29T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-29",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-30T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-30T08:30:00Z"
+    },
+    "judgment_id": "7895a58c6ced88f6b65a60935c1c33d5"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261229T0840Z",
+    "observed_at": "2026-12-29T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-4",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-29T08:40:00Z",
+      "started_at": "2026-12-29T08:40:00Z",
+      "ended_at": "2026-12-29T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "8fd89c2cef83845ea82280bdcffa6b014413e8ee1592322c0106a387c92ff0d4",
+      "stored_at": "2026-12-29T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-29",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-30T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-30T08:40:00Z"
+    },
+    "judgment_id": "5806689a1c9fd2212e16a22831bdc430"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261229T1600Z",
+    "observed_at": "2026-12-29T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-5",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-29T16:00:00Z",
+      "started_at": "2026-12-29T16:00:00Z",
+      "ended_at": "2026-12-29T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "a085594e0656101aac5f882befe7a24d0a7bb6aaa3517d9847c2fe0e9a03be89",
+      "stored_at": "2026-12-29T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-29",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-31T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-30T16:00:00Z"
+    },
+    "judgment_id": "2b919741181d02be89631f4e53dd4cd7"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261229T1700Z",
+    "observed_at": "2026-12-29T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-5",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-29T17:00:00Z",
+      "started_at": "2026-12-29T17:00:00Z",
+      "ended_at": "2026-12-29T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "a27294c6dc0b1c4d6ac50657fa0a5f9407a72cef7236a4931c74b327b18b917a",
+      "stored_at": "2026-12-29T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-29",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-31T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-30T17:00:00Z"
+    },
+    "judgment_id": "26c76b3c454255b5891e496ab2b42b52"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261230T0623Z",
+    "observed_at": "2026-12-30T07:03:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-5",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-30T06:23:00Z",
+      "started_at": "2026-12-30T06:23:00Z",
+      "ended_at": "2026-12-30T06:28:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "176c807a8d74981f5d888a5fbbc74dce8dedf85b16d7a0b889c8ccb0d82a85d0",
+      "stored_at": "2026-12-30T06:29:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-30",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "23 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-31T19:03:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-31T06:23:00Z"
+    },
+    "judgment_id": "a3eb7e75eace4c56af8b8a16c8b82187"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261230T0830Z",
+    "observed_at": "2026-12-30T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-5",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-30T08:30:00Z",
+      "started_at": "2026-12-30T08:30:00Z",
+      "ended_at": "2026-12-30T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "27bc543e897f3c67170967e4817b7e9f52d8199f5c8adfa953666b8eb1d86c4c",
+      "stored_at": "2026-12-30T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-30",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-31T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-31T08:30:00Z"
+    },
+    "judgment_id": "e9c2b2756d4fc8f17e83d9659c867dc0"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261230T0840Z",
+    "observed_at": "2026-12-30T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-5",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-30T08:40:00Z",
+      "started_at": "2026-12-30T08:40:00Z",
+      "ended_at": "2026-12-30T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "bcc0f4cce52a782354ce5150b1af3d2fff67528bdbec71eed5102d6dbf18254e",
+      "stored_at": "2026-12-30T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-30",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2026-12-31T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-31T08:40:00Z"
+    },
+    "judgment_id": "f91d82d134338ba617947746ee7bd7f4"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261230T1600Z",
+    "observed_at": "2026-12-30T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-6",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-30T16:00:00Z",
+      "started_at": "2026-12-30T16:00:00Z",
+      "ended_at": "2026-12-30T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "160b90f37e100eb2424c527770c35e5b96314c67b25577945b256ec284ef0b27",
+      "stored_at": "2026-12-30T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-30",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-01T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-31T16:00:00Z"
+    },
+    "judgment_id": "5058cdf9e02c180d2f61f15f2410f675"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261230T1700Z",
+    "observed_at": "2026-12-30T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-6",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-30T17:00:00Z",
+      "started_at": "2026-12-30T17:00:00Z",
+      "ended_at": "2026-12-30T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "66d80603e76ebf91e7b3dc034f396089c9abdcef7f890d5d441b34b34d57465f",
+      "stored_at": "2026-12-30T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-30",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-01T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2026-12-31T17:00:00Z"
+    },
+    "judgment_id": "8c5113020c6440ba599d7bb5f7c939f2"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20261231T0623Z",
+    "observed_at": "2026-12-31T07:03:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-6",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-31T06:23:00Z",
+      "started_at": "2026-12-31T06:23:00Z",
+      "ended_at": "2026-12-31T06:28:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "f9893db0ba64a2aabdeabaef419f4178daa1558c6740d87848694e0bcba20934",
+      "stored_at": "2026-12-31T06:29:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-31",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "23 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-01T19:03:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-01T06:23:00Z"
+    },
+    "judgment_id": "d4636ee1ca8e26a7e6e1dd8101ebc52f"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20261231T0830Z",
+    "observed_at": "2026-12-31T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-6",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-31T08:30:00Z",
+      "started_at": "2026-12-31T08:30:00Z",
+      "ended_at": "2026-12-31T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "077b15d8fb15f0ad7df8b1a036bf3856aec125459d3bb62d98a53060f1356c8d",
+      "stored_at": "2026-12-31T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-31",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-01T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-01T08:30:00Z"
+    },
+    "judgment_id": "52ab547c4dca310b852d045a43c41230"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20261231T0840Z",
+    "observed_at": "2026-12-31T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-6",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-31T08:40:00Z",
+      "started_at": "2026-12-31T08:40:00Z",
+      "ended_at": "2026-12-31T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "3a4d9def67ecc101d1e2e17c9b50bcdf738efe923c1c264b0f55818edcc2b1e7",
+      "stored_at": "2026-12-31T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-31",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-01T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-01T08:40:00Z"
+    },
+    "judgment_id": "5dd35f62a8f426384bd824eab3bc0058"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "support_program_collection",
+    "flow_name": "datapan-job-support_program_collection",
+    "deployment_name": "support_program_collection",
+    "domain": "support",
+    "slot": "20261231T1600Z",
+    "observed_at": "2026-12-31T16:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-support_program_collection-7",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-31T16:00:00Z",
+      "started_at": "2026-12-31T16:00:00Z",
+      "ended_at": "2026-12-31T16:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "4a44737f41fd361fb4735e7009846d120e8ae3b1f53891b8b47752cc70109876",
+      "stored_at": "2026-12-31T16:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-31",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 1 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-02T04:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-01T16:00:00Z"
+    },
+    "judgment_id": "8e2ccc270314100ebba083f19191d8cc"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "yfinance_stock_price_collection",
+    "flow_name": "datapan-job-yfinance_stock_price_collection",
+    "deployment_name": "yfinance_stock_price_collection",
+    "domain": "fsc",
+    "slot": "20261231T1700Z",
+    "observed_at": "2026-12-31T17:40:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-yfinance_stock_price_collection-7",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2026-12-31T17:00:00Z",
+      "started_at": "2026-12-31T17:00:00Z",
+      "ended_at": "2026-12-31T17:05:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "domestic",
+      "receipt_sha256": "d4dd34aa22c559f5433db7fd9fe90881c8296da3a13f31829625e4a240e00c53",
+      "stored_at": "2026-12-31T17:06:00Z",
+      "rows": 500,
+      "location_class": "domestic_protected",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2026-12-31",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "0 2 * * *",
+      "timezone": "Asia/Seoul",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-02T05:40:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-01T17:00:00Z"
+    },
+    "judgment_id": "3182b37c484a49590c33d917e38e8fa8"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "research_paper_collection",
+    "flow_name": "datapan-job-research_paper_collection",
+    "deployment_name": "research_paper_collection",
+    "domain": "research",
+    "slot": "20270101T0623Z",
+    "observed_at": "2027-01-01T07:03:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-research_paper_collection-7",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2027-01-01T06:23:00Z",
+      "started_at": "2027-01-01T06:23:00Z",
+      "ended_at": "2027-01-01T06:28:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "b839d1f1fe6726c7402e83f56c1aeae662ab235bbc13a5ad2f95ef46ba9e820e",
+      "stored_at": "2027-01-01T06:29:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2027-01-01",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "23 6 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-02T19:03:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-02T06:23:00Z"
+    },
+    "judgment_id": "514baac03530191e72899a6232db2902"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "fred_macro_collection",
+    "flow_name": "datapan-job-fred_macro_collection",
+    "deployment_name": "fred_macro_collection",
+    "domain": "macro",
+    "slot": "20270101T0830Z",
+    "observed_at": "2027-01-01T09:10:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-fred_macro_collection-7",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2027-01-01T08:30:00Z",
+      "started_at": "2027-01-01T08:30:00Z",
+      "ended_at": "2027-01-01T08:35:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "917944351fa0ea5a663c4c85a32b99b372a8c7285c2a9bfdab63ef7492faa855",
+      "stored_at": "2027-01-01T08:36:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2027-01-01",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "30 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-02T21:10:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-02T08:30:00Z"
+    },
+    "judgment_id": "c92f580dcad5b9f0958b94bf911fead4"
+  },
+  {
+    "schema": "datapan.job-judgment/v1",
+    "job": "semiconductor_proxy_fred_collection",
+    "flow_name": "datapan-job-semiconductor_proxy_fred_collection",
+    "deployment_name": "semiconductor_proxy_fred_collection",
+    "domain": "macro",
+    "slot": "20270101T0840Z",
+    "observed_at": "2027-01-01T09:20:00Z",
+    "execution": {
+      "flow_run_id": "synthetic-run-semiconductor_proxy_fred_collection-7",
+      "state_name": "Completed",
+      "state_type": "COMPLETED",
+      "outcome": "success",
+      "scheduled_for": "2027-01-01T08:40:00Z",
+      "started_at": "2027-01-01T08:40:00Z",
+      "ended_at": "2027-01-01T08:45:00Z",
+      "auto_scheduled": true
+    },
+    "storage": {
+      "status": "verified",
+      "receipt_kind": "publish",
+      "receipt_sha256": "22f91bd01a5726adda66461efc8007b53a7cb70f4f1022a1483870cb3483c74b",
+      "stored_at": "2027-01-01T08:46:00Z",
+      "rows": 500,
+      "location_class": "hf_bucket",
+      "expected_outputs": 1,
+      "complete_outputs": 1,
+      "zero_row_outputs": 0
+    },
+    "data": {
+      "as_of": "2027-01-01",
+      "as_of_basis": "synthetic_fixture_only",
+      "row_count": 500
+    },
+    "schedule": {
+      "cron": "40 8 * * *",
+      "timezone": "UTC",
+      "approved_state": "active",
+      "deployment_paused": false,
+      "schedule_active": true,
+      "lifecycle": "activated",
+      "activated_at": "2026-12-01T00:00:00Z"
+    },
+    "validity": {
+      "freshness_valid_until": "2027-01-02T21:20:00Z",
+      "grace_seconds": 7200,
+      "next_scheduled_at": "2027-01-02T08:40:00Z"
+    },
+    "judgment_id": "3fc3d57c1e69c705319a04613ce94ff0"
+  }
+]

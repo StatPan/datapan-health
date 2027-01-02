@@ -728,14 +728,7 @@ func (h *PublicStatusHandler) serveDatapanHTML(w http.ResponseWriter, r *http.Re
 	case "services":
 		serviceDocument, serviceErr := h.services.Snapshot(r.Context())
 		page = buildPublicHTMLServices(serviceDocument, serviceErr == nil, now)
-		var receipt *PipelineFreshnessReceipt
-		var receiptErr error
-		if h.pipelines == nil {
-			receiptErr = ErrPipelineReceiptUnavailable
-		} else {
-			receipt, receiptErr = h.pipelines.Receipt(r.Context())
-		}
-		page.DataFreshness = buildPublicHTMLDataFreshness(EvaluatePipelineFreshness(receipt, receiptErr, now))
+		page.DataFreshness = buildPublicHTMLDataFreshness(h.evaluatePipelineFreshness(r.Context(), now))
 	default:
 		writePublicHTMLError(w, r, http.StatusNotFound)
 		return
