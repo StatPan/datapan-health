@@ -728,6 +728,46 @@ func evaluateAllJobs(records []PipelineJobJudgment, from, to, now time.Time) map
 	return result
 }
 
+// pipelineJobReceiptStarted reports whether a job definition is active by the
+// evaluation time: not paused by policy, schedule-history start known, and the
+// schedule start already reached. Such jobs must contribute to receipt
+// freshness even when the rolling query returns no row for them.
+func pipelineJobReceiptStarted(definition pipelineJobDefinition, now time.Time) bool {
+	if definition.paused || !pipelineScheduleStartKnown(definition) {
+		return false
+	}
+	return !now.UTC().Before(definition.historyKnownFrom().UTC())
+}
+
+// pipelineMonthlyJobReceiptCurrent reports whether a started monthly job still
+// has a current receipt within its monthly validity period. Before a first
+// deadline-passed slot there is nothing to expire; afterwards at least one
+// observed record must belong to a slot whose next expected slot's grace
+// deadline has not yet passed.
+func pipelineMonthlyJobReceiptCurrent(job string, definition pipelineJobDefinition, records []PipelineJobJudgment, now time.Time) bool {
+	now = now.UTC()
+	if _, ok, err := pipelineLatestDueExpectedSlot(job, definition, now); err != nil {
+		return false
+	} else if !ok {
+		return true
+	}
+	for i := range records {
+		rec := &records[i]
+		if rec.Job != job || rec.ObservedAt.After(now) {
+			continue
+		}
+		slot := rec.evaluationSlotTime(definition).UTC()
+		next, ok, err := pipelineNextExpectedSlot(job, slot.Add(time.Nanosecond))
+		if err != nil || !ok {
+			continue
+		}
+		if now.Before(next.Add(pipelineJobMissingGrace)) {
+			return true
+		}
+	}
+	return false
+}
+
 // EvaluatePipelineJobFreshness builds the existing public pipeline freshness
 // status document (unchanged schema) from per-job judgment history.
 func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error, now time.Time) PipelineFreshnessStatusDocument {
@@ -761,8 +801,20 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 	}
 
 	evals := evaluateAllJobs(records, from, now, now)
+	activeDailyHeartbeat := false
+	activeMonthlyHeartbeat := false
+	for _, definition := range pipelineScheduledJobDefinitions {
+		if !pipelineJobReceiptStarted(definition, now) {
+			continue
+		}
+		if pipelineJobUsesMonthlyDueStatus(definition) {
+			activeMonthlyHeartbeat = true
+			continue
+		}
+		activeDailyHeartbeat = true
+	}
 	var latestObserved time.Time
-	latestObservedMonthly := false
+	var latestActiveDaily time.Time
 	observedAny := false
 	for i := range records {
 		rec := &records[i]
@@ -770,14 +822,16 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 			continue
 		}
 		observed := rec.ObservedAt.UTC()
-		monthly := false
-		if definition, ok := pipelineScheduledJobDefinitions[rec.Job]; ok {
-			monthly = pipelineJobUsesMonthlyDueStatus(definition)
-		}
 		if observed.After(latestObserved) {
 			latestObserved = observed
-			latestObservedMonthly = monthly
 			observedAny = true
+		}
+		definition, ok := pipelineScheduledJobDefinitions[rec.Job]
+		if !ok || !pipelineJobReceiptStarted(definition, now) || pipelineJobUsesMonthlyDueStatus(definition) {
+			continue
+		}
+		if observed.After(latestActiveDaily) {
+			latestActiveDaily = observed
 		}
 	}
 	if observedAny {
@@ -786,10 +840,31 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 	} else {
 		doc.ReceiptState = "unavailable"
 	}
-	// A monthly day-of-month record remains a valid receipt through its next
-	// expected slot's grace deadline; missing slots surface as slot faults, not
-	// as a global stale receipt. Daily/weekly old-record staleness is unchanged.
-	receiptStale := observedAny && !latestObservedMonthly && latestObserved.Before(now.Add(-7*24*time.Hour))
+	// When any started, non-paused daily/weekly job exists, only those records
+	// determine receipt staleness. Missing daily/weekly rows (including rows
+	// older than the loaded query window) are stale, not healthy, and monthly
+	// records cannot hide them. Monthly-only operation uses each active monthly
+	// job's due-slot validity through its next expected slot's grace deadline.
+	receiptStale := false
+	if observedAny {
+		cutoff := now.Add(-pipelineJobStatusLookback)
+		switch {
+		case activeDailyHeartbeat:
+			receiptStale = latestActiveDaily.IsZero() || latestActiveDaily.Before(cutoff)
+		case activeMonthlyHeartbeat:
+			for job, definition := range pipelineScheduledJobDefinitions {
+				if !pipelineJobReceiptStarted(definition, now) || !pipelineJobUsesMonthlyDueStatus(definition) {
+					continue
+				}
+				if !pipelineMonthlyJobReceiptCurrent(job, definition, records, now) {
+					receiptStale = true
+					break
+				}
+			}
+		default:
+			receiptStale = latestObserved.Before(cutoff)
+		}
+	}
 	if receiptStale {
 		doc.ReceiptState = "stale"
 	}
@@ -988,7 +1063,7 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 		value := true
 		status.ContentAdvanced = &value
 	}
-	if currentJobCount == 0 {
+	if currentJobCount == 0 && pausedJobs < len(jobs) {
 		status.State = PipelineStateUnknown
 		status.Severity = PipelineSeverityUnknown
 		status.Reason = "no_active_job"

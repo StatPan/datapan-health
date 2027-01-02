@@ -210,34 +210,40 @@ func TestMonthlyCurrentStatusRealestateShortMonth(t *testing.T) {
 
 func TestMonthlyCurrentStatusReceiptAndDailyWeeklyOldRecordRules(t *testing.T) {
 	t.Run("monthly_receipt_stays_fresh_past_seven_days", func(t *testing.T) {
-		priorSlot := transitionTime(t, "2027-02-10T06:00:00Z")
-		currentSlot := transitionTime(t, "2027-03-10T06:00:00Z")
-		records := monthlyStatusScenarioRecords(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC", priorSlot, currentSlot, "2027-02-10", "2027-03-10", "healthy")
-		now := currentSlot.Add(10*time.Minute + 20*24*time.Hour)
-		doc := EvaluatePipelineJobFreshness(records, nil, now)
-		validateStatusDocument(t, doc)
-		if doc.ReceiptState != PipelineReceiptStateFresh {
-			t.Fatalf("monthly day20 receipt=%s want fresh", doc.ReceiptState)
-		}
-		for _, domain := range doc.Domains {
-			if domain.Reason == "judgment_history_stale" {
-				t.Fatalf("monthly domain %s must not turn stale: %+v", domain.Domain, domain)
+		t.Run("realestate", func(t *testing.T) {
+			withReceiptHeartbeatRoster(t, "realestate_apt_trade_collection")
+			priorSlot := transitionTime(t, "2027-02-10T06:00:00Z")
+			currentSlot := transitionTime(t, "2027-03-10T06:00:00Z")
+			records := monthlyStatusScenarioRecords(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC", priorSlot, currentSlot, "2027-02-10", "2027-03-10", "healthy")
+			now := currentSlot.Add(10*time.Minute + 20*24*time.Hour)
+			doc := EvaluatePipelineJobFreshness(records, nil, now)
+			validateStatusDocument(t, doc)
+			if doc.ReceiptState != PipelineReceiptStateFresh {
+				t.Fatalf("monthly day20 receipt=%s want fresh", doc.ReceiptState)
 			}
-		}
-		kosisPrior := transitionTime(t, "2027-01-30T00:00:00Z")
-		kosisCurrent := transitionTime(t, "2027-01-31T00:00:00Z")
-		kosisRecords := monthlyStatusScenarioRecords(t, "kosis_industry_collection", "macro", "0 9 28-31 * *", "Asia/Seoul", kosisPrior, kosisCurrent, "2027-01-30", "2027-01-31", "healthy")
-		kosisNow := kosisCurrent.Add(10*time.Minute + 20*24*time.Hour)
-		kosisDoc := EvaluatePipelineJobFreshness(kosisRecords, nil, kosisNow)
-		validateStatusDocument(t, kosisDoc)
-		if kosisDoc.ReceiptState != PipelineReceiptStateFresh {
-			t.Fatalf("kosis day20 receipt=%s want fresh", kosisDoc.ReceiptState)
-		}
-		for _, domain := range kosisDoc.Domains {
-			if domain.Reason == "judgment_history_stale" {
-				t.Fatalf("kosis domain %s must not turn stale: %+v", domain.Domain, domain)
+			for _, domain := range doc.Domains {
+				if domain.Reason == "judgment_history_stale" {
+					t.Fatalf("monthly domain %s must not turn stale: %+v", domain.Domain, domain)
+				}
 			}
-		}
+		})
+		t.Run("kosis", func(t *testing.T) {
+			withReceiptHeartbeatRoster(t, "kosis_industry_collection")
+			kosisPrior := transitionTime(t, "2027-01-30T00:00:00Z")
+			kosisCurrent := transitionTime(t, "2027-01-31T00:00:00Z")
+			kosisRecords := monthlyStatusScenarioRecords(t, "kosis_industry_collection", "macro", "0 9 28-31 * *", "Asia/Seoul", kosisPrior, kosisCurrent, "2027-01-30", "2027-01-31", "healthy")
+			kosisNow := kosisCurrent.Add(10*time.Minute + 20*24*time.Hour)
+			kosisDoc := EvaluatePipelineJobFreshness(kosisRecords, nil, kosisNow)
+			validateStatusDocument(t, kosisDoc)
+			if kosisDoc.ReceiptState != PipelineReceiptStateFresh {
+				t.Fatalf("kosis day20 receipt=%s want fresh", kosisDoc.ReceiptState)
+			}
+			for _, domain := range kosisDoc.Domains {
+				if domain.Reason == "judgment_history_stale" {
+					t.Fatalf("kosis domain %s must not turn stale: %+v", domain.Domain, domain)
+				}
+			}
+		})
 	})
 
 	t.Run("daily_old_record_rule_unchanged", func(t *testing.T) {

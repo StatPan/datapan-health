@@ -106,13 +106,13 @@ func assertFreshReceiptStatus(t *testing.T, doc PipelineFreshnessStatusDocument)
 	t.Helper()
 	validateStatusDocument(t, doc)
 	if doc.ReceiptState != PipelineReceiptStateFresh {
-		t.Fatalf("receipt state=%s want fresh", doc.ReceiptState)
+		t.Fatalf("receipt state=%s want fresh; domains=%+v", doc.ReceiptState, doc.Domains)
 	}
 	if doc.OverallState != PipelineOverallHealthy {
-		t.Fatalf("overall state=%s want healthy; summary=%+v", doc.OverallState, doc.Summary)
+		t.Fatalf("overall state=%s want healthy; summary=%+v domains=%+v", doc.OverallState, doc.Summary, doc.Domains)
 	}
 	if !doc.GatePassed {
-		t.Fatalf("status gate_passed=false blocked=%v", doc.BlockedDomains)
+		t.Fatalf("status gate_passed=false blocked=%v domains=%+v", doc.BlockedDomains, doc.Domains)
 	}
 	for _, domain := range doc.Domains {
 		if domain.State != PipelineStateHealthy && domain.State != PipelineStatePaused {
