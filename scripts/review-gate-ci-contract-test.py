@@ -138,6 +138,8 @@ def run_aggregate(script: str, overrides: dict[str, str]) -> subprocess.Complete
         "RES_REVIEW_GATE_VERIFY": "success",
         "RES_GOVERNANCE": "skipped",
         "RES_GO_TESTS": "success",
+        "RES_GO_RACE_SHARDS": "success",
+        "RES_GO_RACE_VERIFY": "success",
         "RES_DOCKER": "success",
         "RES_DIAGNOSTICS": "success",
     }
@@ -433,6 +435,24 @@ def main() -> int:
                 {"RES_GO_TESTS": "failure"},
                 1,
                 "job go-tests did not succeed: failure",
+            ),
+            (
+                "pull_request_race_shards_failure_fails",
+                {"RES_GO_RACE_SHARDS": "failure"},
+                1,
+                "job go-race-health-shards did not succeed: failure",
+            ),
+            (
+                "pull_request_race_shard_verify_failure_fails",
+                {"RES_GO_RACE_VERIFY": "failure"},
+                1,
+                "job go-race-health-shard-verify did not succeed: failure",
+            ),
+            (
+                "pull_request_race_shards_skipped_pass",
+                {"RES_GO_RACE_SHARDS": "skipped", "RES_GO_RACE_VERIFY": "skipped"},
+                0,
+                "",
             ),
         ]
         for name, overrides, expected_rc, expected_stderr in cases:
