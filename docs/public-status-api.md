@@ -525,20 +525,45 @@ release gate and `/datapan/services/` keep their existing shapes.
   A missing expected slot after a two-hour grace is recorded as
   `record_missing` instead of being hidden by healthy neighbors, and a healthy
   record arriving after that deadline without an explicit recovery link stays
-  `recovery_link_missing` unknown. An expired freshness validity or old latest
-  observation is reported as stale/unknown; a stale judgment receipt (latest
-  observation older than seven days) makes all domains unknown with
-  `judgment_history_stale` and blocks the gate. A leading first-slot
-  `data_date_baseline_missing` stays in history and in slot results, but once a
-  later slot is healthy with date advancement confirmed the current status is
-  healthy (with the short-observation note); if no later healthy slot exists it
-  remains unknown, and a more recent baseline-missing slot still blocks the
-  healthy override. Leading baseline-missing is ranked below actual faults,
-  recovery warnings, and later healthy evidence; `awaiting_first_execution`
-  ranks above plain healthy and below real outcomes. An unreadable or invalid
-  source fails closed with `receipt_state: unavailable` / `invalid`, `unknown`
-  domains, and a blocked gate; the release gate also blocks requested domains
-  whenever `receipt_state` is not `fresh`.
+  `recovery_link_missing` unknown. For daily and weekly jobs, an expired
+  freshness validity or old latest observation is still reported as
+  stale/unknown. Receipt heartbeat selection prevents a monthly record from
+  masking a stopped daily/weekly heartbeat: while any started, non-paused
+  daily or weekly job exists, only those jobs' observations determine receipt
+  staleness, and an absent or older-than-seven-day daily/weekly observation
+  (including rows missing from the bounded query because they are older than
+  nine days) makes `receipt_state` `stale`. Only when no such daily/weekly job
+  exists and active monthly jobs run does receipt validity follow each active
+  monthly job's due-slot validity through the next expected slot's two-hour
+  grace; an expired or missing current monthly receipt is `stale`. A stale
+  judgment receipt makes all domains unknown with `judgment_history_stale` and
+  blocks the gate. A tracked domain whose jobs are all paused remains
+  `paused` (`paused_by_policy`) rather than `no_active_job` unknown. For
+  schedules restricted by day-of-month (monthly and month-end pinned jobs), the
+  current state is instead tied to the latest expected slot whose two-hour
+  missing grace has passed: that slot's outcome remains current until the next
+  expected slot's grace expires. A healthy slot therefore stays healthy
+  through the month, a failed, missing, or data-date-stalled slot keeps that
+  reason until the next normal slot, and an expected slot with no record past
+  its grace becomes `record_missing`. The seven-day receipt staleness and
+  record `freshness_valid_until` expiry checks do not override that monthly
+  due-slot state. A leading first-slot `data_date_baseline_missing` stays in
+  history and in slot results, but once a later slot is healthy with date
+  advancement confirmed the current status is healthy (with the
+  short-observation note); if no later healthy slot exists it remains unknown,
+  and a more recent baseline-missing slot still blocks the healthy override.
+  Leading baseline-missing is ranked below actual faults, recovery warnings,
+  and later healthy evidence; `awaiting_first_execution` ranks above plain
+  healthy and below real outcomes. For those monthly day-of-month jobs, the
+  read-only source selects by exact slot key only the latest due slot and the
+  single expected slot immediately before it as the date baseline; the rolling
+  seven-day observed range is not widened. Baseline-only rows seed the date
+  comparison but are excluded from current executions, slot plans, history
+  events, counts, alerts, and gate evidence; a missing, failed, unverified, or
+  conflicting prior slot leaves the next slot baseline-missing unknown. An
+  unreadable or invalid source fails closed with `receipt_state: unavailable`
+  / `invalid`, `unknown` domains, and a blocked gate; the release gate also
+  blocks requested domains whenever `receipt_state` is not `fresh`.
 - **Bounded history**: `GET /datapan/v1/pipelines/history` requires `domain`,
   `from`, and `to`; it returns observed fault, healthy, and recovered events
   with `original_verdict` and `recovered` so recovery within the window shows
