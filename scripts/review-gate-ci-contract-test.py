@@ -139,6 +139,8 @@ def run_aggregate(script: str, overrides: dict[str, str]) -> subprocess.Complete
         "RES_GOVERNANCE": "skipped",
         "RES_GO_TESTS": "success",
         "RES_POSTGRES_INTEGRATION": "success",
+        "RES_GO_RACE_SHARDS": "success",
+        "RES_GO_RACE_VERIFY": "success",
         "RES_DOCKER": "success",
         "RES_DIAGNOSTICS": "success",
     }
@@ -455,6 +457,24 @@ def main() -> int:
                 "job postgres-integration did not succeed: cancelled",
             ),
             (
+                "pull_request_race_shards_failure_fails",
+                {"RES_GO_RACE_SHARDS": "failure"},
+                1,
+                "job go-race-health-shards did not succeed: failure",
+            ),
+            (
+                "pull_request_race_shard_verify_failure_fails",
+                {"RES_GO_RACE_VERIFY": "failure"},
+                1,
+                "job go-race-health-shard-verify did not succeed: failure",
+            ),
+            (
+                "pull_request_race_shards_skipped_pass",
+                {"RES_GO_RACE_SHARDS": "skipped", "RES_GO_RACE_VERIFY": "skipped"},
+                0,
+                "",
+            ),
+            (
                 "docs_only_skipped_lanes_pass",
                 {
                     "REASON": "docs_only",
@@ -462,6 +482,8 @@ def main() -> int:
                     "RES_GOVERNANCE": "skipped",
                     "RES_GO_TESTS": "skipped",
                     "RES_POSTGRES_INTEGRATION": "skipped",
+                    "RES_GO_RACE_SHARDS": "skipped",
+                    "RES_GO_RACE_VERIFY": "skipped",
                     "RES_DOCKER": "skipped",
                     "RES_DIAGNOSTICS": "skipped",
                 },

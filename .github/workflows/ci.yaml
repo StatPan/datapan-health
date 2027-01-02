@@ -211,9 +211,15 @@ jobs:
         run: |
           set -euo pipefail
           go test -trimpath -count=1 -v ./internal/health -run '^(TestReview18PartialLinkReplayAfterMergedRecoveryAndFailure|TestReview18ConflictMetadataUpdatesMergeWorstAndPrecedePending|TestRandomizedPartialReplayAndConflictMetadataInvariance|TestReview17RetransmissionCannotResurrectOldRecovery|TestReview17MergedRecoveryReplayAndRejectedLink|TestPMMetaReplayMetadataChangesDoNotCreateNewState|TestMetadataValidityUpdateUsesLatestValueOnlyAtOrAfterItsCutoff|TestPMReplay|TestBaselineRandomizedLegacyComparison|TestBaselineSlotCacheMatchesFreshAcrossTimeline|TestBaselineExcludesPreActivationWindowSeed|TestHistoryQueryIncludingPreActivationStart|TestPipelineJobBaselineHistory31Day5000RowRuntime|TestTransitionStartSeparatesPreStartUnknownFromPostStartJudgment|TestTransitionSevenDayBoundaryFlags|TestTransitionHealthySlotsCarryShortObservationInfo|TestTransitionScheduleChangePeriods|TestTransitionMonthlyJobWaitingAndMissing|TestTransitionPausedJobsRemainPaused|TestTransitionUnknownScheduleStartStaysUnknown|TestTransitionLaterHealthyClearsLeadingBaselineMissingStatus|TestTransitionAggregateMoreRecentBaselineMissingBlocksHealthy|TestMonthlyPriorBaseline5000RowRuntime|TestMonthlyPriorBaselineScheduleHelpers|TestMonthlyPriorBaselineNextMonthHealthyAndGatePass|TestMonthlyPriorBaselineStalledBlocks|TestMonthlyPriorBaselineMissingOrUnconfirmedStaysUnknown|TestMonthlyPriorBaselineKosisMonthEndGapAndDailyUnchanged|TestTransitionHTMLAwaitingAndNotes|TestMonthlyCurrentStatusPersistsAcrossMonthDays|TestMonthlyCurrentStatusKosisMonthEnd|TestMonthlyCurrentStatusRealestateShortMonth|TestMonthlyCurrentStatusReceiptAndDailyWeeklyOldRecordRules|TestPipelineJobFreshnessReceiptDailyWeeklyHeartbeat)$'
-      - name: Full quality suite (race + compose config)
+      - name: Quality checks and race tests outside health
         if: needs.changes.outputs.run_go_race == 'true'
-        run: make quality
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          OTHER_PACKAGES="$(go list ./... | grep -v '^github.com/StatPan/datapan-health/internal/health$')"
+          go test -race $OTHER_PACKAGES
+          docker compose config --quiet
       - name: Archive smoke
         if: needs.changes.outputs.run_archive_smoke == 'true'
         run: make archive-smoke
@@ -327,11 +333,80 @@ jobs:
             out/schedule-coverage-doctor.json
           if-no-files-found: error
 
+  go_race_health_shards:
+    needs: changes
+    if: needs.changes.outputs.run_go_race == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          # Exercise the same Go release as the official live builder.
+          go-version: 1.26.12
+      - name: Select deterministic race shard
+        run: |
+          set -euo pipefail
+          mkdir -p out/race-shards
+          go test -race -list '^Test' ./internal/health | grep '^Test' | sort -u > out/race-shards/all-tests.txt
+          python3 scripts/ci-race-shard.py select             --tests out/race-shards/all-tests.txt             --shard "${{ matrix.shard }}" --total 4             --pattern "out/race-shards/shard-${{ matrix.shard }}.pattern"             --selected "out/race-shards/shard-${{ matrix.shard }}.selected.txt"
+      - name: Run race shard (unchanged 10m package limit)
+        run: |
+          set -euo pipefail
+          PATTERN="$(cat "out/race-shards/shard-${{ matrix.shard }}.pattern")"
+          rc=0
+          go test -race -json -count=1 -timeout 10m ./internal/health -run "$PATTERN"             > "out/race-shards/shard-${{ matrix.shard }}.json" || rc=$?
+          python3 scripts/ci-race-shard.py extract             --json "out/race-shards/shard-${{ matrix.shard }}.json"             --output "out/race-shards/shard-${{ matrix.shard }}.executed.txt"
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: go-race-health-shard-${{ matrix.shard }}
+          path: |
+            out/race-shards/shard-${{ matrix.shard }}.selected.txt
+            out/race-shards/shard-${{ matrix.shard }}.executed.txt
+          if-no-files-found: error
+
+  go_race_health_shard_verify:
+    needs: [changes, go_race_health_shards]
+    if: always() && needs.changes.outputs.run_go_race == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          # Exercise the same Go release as the official live builder.
+          go-version: 1.26.12
+      - name: Download executed lists from all shards
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/race-verify
+          for shard in 1 2 3 4; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n "go-race-health-shard-$shard" -D "out/race-verify/shard-$shard"
+          done
+      - name: Verify executed test list equals full race baseline
+        run: |
+          set -euo pipefail
+          go test -race -list '^Test' ./internal/health | grep '^Test' | sort -u > out/race-verify/expected-tests.txt
+          mapfile -t executed < <(find out/race-verify -name '*.executed.txt' | sort)
+          python3 scripts/ci-race-shard.py verify \
+            --expected out/race-verify/expected-tests.txt \
+            --executed "${executed[@]}"
+
   # Stable required check gate: always runs so skipped selective jobs never
   # leave the `go` status check stuck in pending.
   go:
     if: always()
-    needs: [changes, review-gate, review-gate-base, review-gate-verify, governance, go-tests, postgres-integration, docker-smoke, diagnostics]
+    needs: [changes, review-gate, review-gate-base, review-gate-verify, governance, go-tests, postgres-integration, go_race_health_shards, go_race_health_shard_verify, docker-smoke, diagnostics]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate selective CI gate
@@ -347,6 +422,8 @@ jobs:
           RES_GOVERNANCE: ${{ needs.governance.result }}
           RES_GO_TESTS: ${{ needs.go-tests.result }}
           RES_POSTGRES_INTEGRATION: ${{ needs.postgres-integration.result }}
+          RES_GO_RACE_SHARDS: ${{ needs.go_race_health_shards.result }}
+          RES_GO_RACE_VERIFY: ${{ needs.go_race_health_shard_verify.result }}
           RES_DOCKER: ${{ needs.docker-smoke.result }}
           RES_DIAGNOSTICS: ${{ needs.diagnostics.result }}
         run: |
@@ -361,6 +438,8 @@ jobs:
             echo "- governance: \`${RES_GOVERNANCE}\`"
             echo "- go-tests: \`${RES_GO_TESTS}\`"
             echo "- postgres-integration: \`${RES_POSTGRES_INTEGRATION}\`"
+            echo "- go-race-health-shards: \`${RES_GO_RACE_SHARDS}\`"
+            echo "- go-race-health-shard-verify: \`${RES_GO_RACE_VERIFY}\`"
             echo "- docker-smoke: \`${RES_DOCKER}\`"
             echo "- diagnostics: \`${RES_DIAGNOSTICS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -392,6 +471,8 @@ jobs:
             "governance:$RES_GOVERNANCE" \
             "go-tests:$RES_GO_TESTS" \
             "postgres-integration:$RES_POSTGRES_INTEGRATION" \
+            "go-race-health-shards:$RES_GO_RACE_SHARDS" \
+            "go-race-health-shard-verify:$RES_GO_RACE_VERIFY" \
             "docker-smoke:$RES_DOCKER" \
             "diagnostics:$RES_DIAGNOSTICS"; do
             name="${pair%%:*}"
