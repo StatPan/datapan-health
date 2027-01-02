@@ -206,6 +206,19 @@ jobs:
           go vet ./...
           go test $GO_TEST_PACKAGES
           make manifest-verify
+      - name: Render public status wording fixture
+        if: needs.changes.outputs.run_go_unit == 'true'
+        env:
+          PUBLIC_STATUS_WORDING_FIXTURE_OUT: ${{ github.workspace }}/out/public-status-wording/status.html
+        run: |
+          set -euo pipefail
+          go test -trimpath -count=1 -v ./internal/health -run '^TestWritePublicStatusWordingFixture$'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.changes.outputs.run_go_unit == 'true'
+        with:
+          name: public-status-wording-${{ github.sha }}
+          path: out/public-status-wording/status.html
+          if-no-files-found: error
       - name: Pipeline judgment replay and metadata regression names
         if: needs.changes.outputs.run_go_unit == 'true'
         run: |

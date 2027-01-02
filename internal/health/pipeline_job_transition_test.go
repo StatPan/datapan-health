@@ -857,12 +857,12 @@ func TestTransitionHTMLAwaitingAndNotes(t *testing.T) {
 		t.Fatalf("rows=%d want 2", len(data.Rows))
 	}
 	assembly := data.Rows[0]
-	if assembly.StateLabel != "첫 실행 대기" || !strings.Contains(assembly.Detail, "아직 예정된 실행 칸이 없습니다") ||
-		!strings.Contains(assembly.Detail, "시작 이전 이력 미확인") || !strings.Contains(assembly.Detail, "관측 기간 7일 미만") {
+	if assembly.StateLabel != "첫 실행 대기" || !strings.Contains(assembly.Detail, "아직 첫 수집 시각이 되지 않았습니다") ||
+		!strings.Contains(assembly.Detail, "수집 시작 전 기록은 확인할 수 없음") || !strings.Contains(assembly.Detail, "기록을 모은 지 7일이 안 됨") {
 		t.Fatalf("assembly html row=%+v", assembly)
 	}
 	camping := data.Rows[1]
-	if camping.StateLabel != "정상 갱신" || !strings.Contains(camping.Detail, "시작 이전 이력 미확인") || !strings.Contains(camping.Detail, "관측 기간 7일 미만") {
+	if camping.StateLabel != "정상 갱신" || !strings.Contains(camping.Detail, "수집 시작 전 기록은 확인할 수 없음") || !strings.Contains(camping.Detail, "기록을 모은 지 7일이 안 됨") {
 		t.Fatalf("camping html row=%+v", camping)
 	}
 }

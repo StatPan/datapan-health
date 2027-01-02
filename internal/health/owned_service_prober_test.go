@@ -229,9 +229,10 @@ func TestServicesHTMLSeparatesDataFreshnessAxis(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Datapan 서비스 상태",
-		"데이터 갱신 (업스트림·투영 신선도)",
+		"데이터 갱신 상태",
 		"data-chip-unobserved",
-		"관측 불가",
+		"확인 못 함",
+		"실제로 응답하는지, 약속한 형식과 배포된 버전이 맞는지 확인한 결과입니다.",
 		"날씨 예보",
 		"캠핑",
 		"금융",

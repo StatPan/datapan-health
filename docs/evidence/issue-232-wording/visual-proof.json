@@ -1,0 +1,151 @@
+{
+  "issue": 232,
+  "captured_at_utc": "2027-01-02T11:45:00Z",
+  "mode": "CI tests executed the actual publicStatusPages template with synthetic service and data-freshness rows; Chrome headless rendered the downloaded CI HTML artifacts",
+  "html_artifacts": {
+    "after": {
+      "branch": "issue/232-issue",
+      "commit": "0585fa8fb81a0bea7980f7236a3b661ec057952e",
+      "ci_run": 53291853563,
+      "artifact": "public-status-wording-b136e4bc23e824f02fe61fe0af8c03fb514275b9",
+      "test": "TestWritePublicStatusWordingFixture",
+      "file": "ci-rendered-status.html"
+    },
+    "before": {
+      "branch": "issue/232-before-artifact",
+      "commit": "436307343b4a7f703ded92d6e07143c93239c90b",
+      "ci_run": 53292621588,
+      "artifact": "public-status-wording-before-436307343b4a7f703ded92d6e07143c93239c90b",
+      "test": "TestWritePublicStatusBeforeWordingFixture",
+      "file": "ci-rendered-before-status.html"
+    }
+  },
+  "viewports": [
+    {
+      "variant": "before",
+      "file": "before-390.png",
+      "width": 390,
+      "height": 2100
+    },
+    {
+      "variant": "after",
+      "file": "after-390.png",
+      "width": 390,
+      "height": 2100
+    },
+    {
+      "variant": "before",
+      "file": "before-768.png",
+      "width": 768,
+      "height": 2000
+    },
+    {
+      "variant": "after",
+      "file": "after-768.png",
+      "width": 768,
+      "height": 2000
+    },
+    {
+      "variant": "before",
+      "file": "before-1280.png",
+      "width": 1280,
+      "height": 2000
+    },
+    {
+      "variant": "after",
+      "file": "after-1280.png",
+      "width": 1280,
+      "height": 2000
+    },
+    {
+      "variant": "before",
+      "file": "before-1440.png",
+      "width": 1440,
+      "height": 2000
+    },
+    {
+      "variant": "after",
+      "file": "after-1440.png",
+      "width": 1440,
+      "height": 2000
+    }
+  ],
+  "wording_changes": [
+    {
+      "before": "응답·계약·배포 식별자 기준 상태입니다",
+      "after": "실제로 응답하는지, 약속한 형식과 배포된 버전이 맞는지 확인한 결과입니다"
+    },
+    {
+      "before": "데이터 갱신 (업스트림·투영 신선도)",
+      "after": "데이터 갱신 상태"
+    },
+    {
+      "before": "서비스 가용성과 분리된 별도 축입니다. 수집·투영 산출물의 실제 내용 전진 여부를 표시하며, 관측하지 못한 항목은 정상으로 합산하지 않습니다.",
+      "after": "서비스 상태와 따로, 수집한 데이터가 실제로 새로 바뀌었는지 보여 줍니다. 확인하지 못한 항목은 정상으로 세지 않습니다."
+    },
+    {
+      "before": "기계 판독 서비스 상태",
+      "after": "서비스 상태 JSON"
+    },
+    {
+      "before": "기계 판독 데이터 갱신 JSON",
+      "after": "데이터 갱신 상태 JSON"
+    },
+    {
+      "before": "기계 판독 상태:",
+      "after": "상태 JSON:"
+    },
+    {
+      "before": "주기 24시간 · 임계 48시간",
+      "after": "갱신 주기 24시간 · 기준 48시간 넘으면 경고"
+    },
+    {
+      "before": "내용 정체 / 내용 50.0시간 정체 (임계 48시간 초과)",
+      "after": "새 내용 없음 / 데이터가 50.0시간 동안 바뀌지 않음 (기준 48시간 초과)"
+    },
+    {
+      "before": "투영 지연 / 수집 대비 DB 투영이 임계 시간을 초과함",
+      "after": "DB 반영 지연 / 수집은 끝났지만 DB 반영이 오래 걸림"
+    },
+    {
+      "before": "투영 정지 / 수집은 성공했으나 DB 투영이 정지됨",
+      "after": "DB 반영 멈춤 / 수집은 성공했지만 DB 반영이 멈춤"
+    },
+    {
+      "before": "영수증 또는 마지막 갱신 시각이 만료됨",
+      "after": "마지막 갱신 기록이 오래됨"
+    },
+    {
+      "before": "아직 예정된 실행 칸이 없습니다",
+      "after": "아직 첫 수집 시각이 되지 않았습니다"
+    },
+    {
+      "before": "관측 불가",
+      "after": "확인 못 함"
+    },
+    {
+      "before": "영수증 미연결 (정상으로 합산하지 않음)",
+      "after": "수집 결과 연결을 확인하지 못함 (정상으로 세지 않음)"
+    },
+    {
+      "before": "시작 이전 이력 미확인 · 관측 기간 7일 미만",
+      "after": "수집 시작 전 기록은 확인할 수 없음 · 기록을 모은 지 7일이 안 됨"
+    }
+  ],
+  "display_changes": {
+    "body_word_break": "body{word-break:keep-all} so Korean text wraps at word boundaries; 390px no horizontal overflow",
+    "list_spacing": ".status-item + .status-list{margin-top:12px} matches 12px row gap",
+    "unknown_chip": ".data-chip-unobserved{border-color:#475569;background:#e2e8f0;color:#1f2937;font-weight:700}"
+  },
+  "observed": [
+    "before and after screenshots come from CI-rendered actual template HTML artifacts; service list rows and data freshness rows both included",
+    "390px: full page including service list and footer visible in one column, no horizontal scroll or clipped text, word-boundary wrapping",
+    "768px: full page including service list and footer visible, no horizontal scroll or clipped text",
+    "1280px: single centered column, all service and data rows plus footer visible, no mid-word wrapping",
+    "1440px: single centered column, all service and data rows plus footer visible, no mid-word wrapping, 12px gap between section card and first row",
+    "fixtures use synthetic rows only; no external requests or credentials"
+  ],
+  "unconfirmed": [
+    "no live server screenshot because local Go build/test is prohibited in this session; live handler wiring is covered by existing tests and CI"
+  ]
+}
