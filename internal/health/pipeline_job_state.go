@@ -26,6 +26,7 @@ type pipelineJobStateSource struct {
 	counts       []int
 	active       []pipelineJobExecution
 	activeByKey  map[string]pipelineJobExecution
+	activeGroups map[string][]pipelineJobExecution
 	slotVersions map[string]uint64
 	slotCache    map[pipelineSlotClassificationCacheKey]pipelineSlotClassification
 }
@@ -223,6 +224,7 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 		s.counts = make([]int, len(s.Executions))
 		s.active = make([]pipelineJobExecution, 0)
 		s.activeByKey = make(map[string]pipelineJobExecution)
+		s.activeGroups = make(map[string][]pipelineJobExecution)
 		s.slotVersions = make(map[string]uint64)
 		s.slotCache = make(map[pipelineSlotClassificationCacheKey]pipelineSlotClassification)
 	} else if cutoff.Equal(s.lastCutoff) {
@@ -250,14 +252,29 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 			Observations:         prepared.Observations[:count],
 			Transitions:          snapshot.Transitions,
 		}
+		newSlotKey := ""
+		if next.Current != nil {
+			newSlotKey = next.Current.slotLabelKey()
+		}
 		if old, exists := s.activeByKey[next.Key]; exists {
 			oldSlotKey := ""
 			if old.Current != nil {
 				oldSlotKey = old.Current.slotLabelKey()
 			}
-			newSlotKey := ""
-			if next.Current != nil {
-				newSlotKey = next.Current.slotLabelKey()
+			if oldSlotKey != "" {
+				group := s.activeGroups[oldSlotKey]
+				for i := range group {
+					if group[i].Key == old.Key {
+						copy(group[i:], group[i+1:])
+						group = group[:len(group)-1]
+						break
+					}
+				}
+				if len(group) == 0 {
+					delete(s.activeGroups, oldSlotKey)
+				} else {
+					s.activeGroups[oldSlotKey] = group
+				}
 			}
 			if oldSlotKey != "" && oldSlotKey != newSlotKey {
 				s.slotVersions[oldSlotKey]++
@@ -285,10 +302,16 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 		copy(s.active[position+1:], s.active[position:])
 		s.active[position] = next
 		s.activeByKey[next.Key] = next
-		if next.Current != nil {
-			if slotKey := next.Current.slotLabelKey(); slotKey != "" {
-				s.slotVersions[slotKey]++
-			}
+		if newSlotKey != "" {
+			group := s.activeGroups[newSlotKey]
+			position := sort.Search(len(group), func(i int) bool {
+				return !pipelineExecutionOrderLess(group[i], next)
+			})
+			group = append(group, pipelineJobExecution{})
+			copy(group[position+1:], group[position:])
+			group[position] = next
+			s.activeGroups[newSlotKey] = group
+			s.slotVersions[newSlotKey]++
 		}
 	}
 	s.lastCutoff = cutoff
@@ -334,7 +357,7 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		activationStart = &copyTime
 	}
 
-	grouped := groupPipelineJobExecutionsBySlot(executions)
+	grouped := s.activeGroups
 	baselineSnapshots, cachedClassifications := s.computeSlotBaselines(grouped, cutoff, activationStart)
 
 	pendingCandidate := state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused
