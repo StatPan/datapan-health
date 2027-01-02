@@ -271,9 +271,11 @@ alerts, and release-gate blocks.
 ### Pipeline job judgment source and history
 
 Health can build the existing five-domain pipeline freshness status and gate
-from append-only per-job judgments instead of the legacy receipt; the response
-schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
-`/datapan/services/` remain unchanged.
+from append-only per-job judgments instead of the legacy receipt. The
+`/datapan/v1/pipelines` status keeps schema version v1 and adds the observation
+fields `observation_started_at`, `pre_start_history_unknown`, and
+`observation_period_short`, plus the `awaiting_first_execution` state; the
+release gate and `/datapan/services/` keep their existing shapes.
 
 - **Source selection**: `PIPELINE_JOB_JUDGMENTS_FILE` (offline or synthetic
   strict JSON array for verification) takes precedence over
@@ -427,10 +429,23 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   no periodic auto-scheduled runs in that window). Research used
   `0 6 * * *` UTC through 2026-12-29 (2026-12-26..29 observed as 06:00 UTC) and
   `23 6 * * *` UTC from 2026-12-30. The pinned known-history start is
-  2026-12-23T07:21:00Z; earlier periods are unknown. An evaluation window that
-  touches unknown schedule history returns `schedule_history_unknown` (state
-  unknown) in freshness and `slot_unknown` events in history instead of
-  applying the current cron to the past.
+  2026-12-23T07:21:00Z; earlier periods are unknown. Only the interval before
+  that known start is marked `schedule_history_unknown`; expected slots at or
+  after the known start (including both sides of a schedule period change) are
+  judged normally with the period effective at each slot time, and the
+  pre-start marker never replaces post-start failure, stall, missing, or
+  recovery verdicts. A job whose schedule start itself is unknown (no explicit
+  effective start) remains unknown as `schedule_history_unknown`.
+  `observation_started_at` records the known schedule-history start;
+  `pre_start_history_unknown` marks that the seven-day window begins before it;
+  `observation_period_short` marks that less than seven days have elapsed since
+  it. When no post-start expected slot has become due yet, the state is
+  `awaiting_first_execution` (severity unknown, blocked by the gate) rather
+  than healthy; history emits an `awaiting_first_execution` event. Webhook and
+  Gatus alerts keep the actual `state:reason` and append
+  `; notes=pre_start_history_unknown,observation_period_short` when those
+  notes apply. `/datapan/services/` renders `첫 실행 대기` and the notes
+  `시작 이전 이력 미확인` / `관측 기간 7일 미만`.
 - **Failure and recovery linkage**: a `failure` object carries
   `original_execution_id` (must match `execution.flow_run_id`),
   `classification` (fixed enum), and a short safe `reason` with no URLs,
@@ -510,13 +525,45 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   A missing expected slot after a two-hour grace is recorded as
   `record_missing` instead of being hidden by healthy neighbors, and a healthy
   record arriving after that deadline without an explicit recovery link stays
-  `recovery_link_missing` unknown. An expired freshness validity or old latest
-  observation is reported as stale/unknown; a stale judgment receipt (latest
-  observation older than seven days) makes all domains unknown with
-  `judgment_history_stale` and blocks the gate. An unreadable or invalid
-  source fails closed with `receipt_state: unavailable` / `invalid`, `unknown`
-  domains, and a blocked gate; the release gate also blocks requested domains
-  whenever `receipt_state` is not `fresh`.
+  `recovery_link_missing` unknown. For daily and weekly jobs, an expired
+  freshness validity or old latest observation is still reported as
+  stale/unknown. Receipt heartbeat selection prevents a monthly record from
+  masking a stopped daily/weekly heartbeat: while any started, non-paused
+  daily or weekly job exists, only those jobs' observations determine receipt
+  staleness, and an absent or older-than-seven-day daily/weekly observation
+  (including rows missing from the bounded query because they are older than
+  nine days) makes `receipt_state` `stale`. Only when no such daily/weekly job
+  exists and active monthly jobs run does receipt validity follow each active
+  monthly job's due-slot validity through the next expected slot's two-hour
+  grace; an expired or missing current monthly receipt is `stale`. A stale
+  judgment receipt makes all domains unknown with `judgment_history_stale` and
+  blocks the gate. A tracked domain whose jobs are all paused remains
+  `paused` (`paused_by_policy`) rather than `no_active_job` unknown. For
+  schedules restricted by day-of-month (monthly and month-end pinned jobs), the
+  current state is instead tied to the latest expected slot whose two-hour
+  missing grace has passed: that slot's outcome remains current until the next
+  expected slot's grace expires. A healthy slot therefore stays healthy
+  through the month, a failed, missing, or data-date-stalled slot keeps that
+  reason until the next normal slot, and an expected slot with no record past
+  its grace becomes `record_missing`. The seven-day receipt staleness and
+  record `freshness_valid_until` expiry checks do not override that monthly
+  due-slot state. A leading first-slot `data_date_baseline_missing` stays in
+  history and in slot results, but once a later slot is healthy with date
+  advancement confirmed the current status is healthy (with the
+  short-observation note); if no later healthy slot exists it remains unknown,
+  and a more recent baseline-missing slot still blocks the healthy override.
+  Leading baseline-missing is ranked below actual faults, recovery warnings,
+  and later healthy evidence; `awaiting_first_execution` ranks above plain
+  healthy and below real outcomes. For those monthly day-of-month jobs, the
+  read-only source selects by exact slot key only the latest due slot and the
+  single expected slot immediately before it as the date baseline; the rolling
+  seven-day observed range is not widened. Baseline-only rows seed the date
+  comparison but are excluded from current executions, slot plans, history
+  events, counts, alerts, and gate evidence; a missing, failed, unverified, or
+  conflicting prior slot leaves the next slot baseline-missing unknown. An
+  unreadable or invalid source fails closed with `receipt_state: unavailable`
+  / `invalid`, `unknown` domains, and a blocked gate; the release gate also
+  blocks requested domains whenever `receipt_state` is not `fresh`.
 - **Bounded history**: `GET /datapan/v1/pipelines/history` requires `domain`,
   `from`, and `to`; it returns observed fault, healthy, and recovered events
   with `original_verdict` and `recovered` so recovery within the window shows
@@ -524,7 +571,9 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   predates `from` (a recovery observed in the window is included), and an
   empty result returns `events: []`. Records dated before known
   schedule-history coverage are excluded from expected/healthy slot counters
-  and only surface as `schedule_history_unknown`. The summary has a separate
+  and surface as a `schedule_history_unknown` marker at query start while
+  post-start slot events remain visible; a post-start wait for the first due
+  slot emits `awaiting_first_execution`. The summary has a separate
   `missing_execution_filled` counter (`recovered` counts only explicit
   failure recovery), and each event includes `recovery_link`,
   `original_slot_storage`, and `service_reflection`. The window is at most 31 days,

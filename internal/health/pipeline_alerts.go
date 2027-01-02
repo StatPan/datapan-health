@@ -21,6 +21,20 @@ type PipelineWebhookAlertPayload struct {
 	Text           string   `json:"text"`
 }
 
+func pipelineDomainObservationNoteSuffix(d PipelineDomainStatus) string {
+	notes := make([]string, 0, 2)
+	if d.PreStartHistoryUnknown {
+		notes = append(notes, "pre_start_history_unknown")
+	}
+	if d.ObservationPeriodShort {
+		notes = append(notes, "observation_period_short")
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "; notes=" + strings.Join(notes, ",")
+}
+
 // PushPipelineAlertsToGatus forwards each domain's content-advancement verdict
 // to Gatus as an external endpoint result so configured notification channels
 // fire actively when content freezes or projection stalls.
@@ -36,7 +50,7 @@ func PushPipelineAlertsToGatus(ctx context.Context, pusher Pusher, status Pipeli
 			Duration:    0,
 		}
 		if !summary.Success {
-			summary.ErrorClass = d.State + ":" + d.Reason
+			summary.ErrorClass = d.State + ":" + d.Reason + pipelineDomainObservationNoteSuffix(d)
 		}
 		if err := pusher.Push(ctx, summary); err != nil && firstErr == nil {
 			firstErr = err
@@ -63,6 +77,7 @@ func BuildPipelineWebhookAlert(status PipelineFreshnessStatusDocument) (Pipeline
 		} else if d.LatestDataDate != nil && *d.LatestDataDate != "" {
 			detail += ", data_date=" + *d.LatestDataDate
 		}
+		detail += pipelineDomainObservationNoteSuffix(d)
 		alerts = append(alerts, fmt.Sprintf("[%s] %s: %s (%s)", strings.ToUpper(d.Severity), d.Domain, d.State, detail))
 	}
 	if len(alerts) == 0 {

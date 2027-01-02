@@ -185,7 +185,79 @@ func (s *PostgresPipelineJobJudgmentSource) Close() {
 	}
 }
 
-func (s *PostgresPipelineJobJudgmentSource) query(ctx context.Context, jobs []string, observedLower, observedUpper time.Time) ([]PipelineJobJudgment, error) {
+type pipelinePriorBaselineQuery struct {
+	Job  string
+	Slot string
+}
+
+// pipelinePriorBaselineQueries lists the single slot immediately preceding the
+// earliest expected slot in an evaluation window for jobs whose schedule gaps
+// can exceed seven days. The query reads only those slot rows in addition to
+// the ordinary range.
+func pipelinePriorBaselineQueries(jobs []string, windowFrom, expectedFrom, cutoff time.Time) []pipelinePriorBaselineQuery {
+	out := make([]pipelinePriorBaselineQuery, 0)
+	for _, job := range jobs {
+		definition, ok := pipelineScheduledJobDefinitions[job]
+		if !ok {
+			continue
+		}
+		support := pipelinePriorBaselineSupportSlots(job, definition, windowFrom, expectedFrom, cutoff)
+		for slot := range support {
+			out = append(out, pipelinePriorBaselineQuery{Job: job, Slot: slot})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Job != out[j].Job {
+			return out[i].Job < out[j].Job
+		}
+		return out[i].Slot < out[j].Slot
+	})
+	return out
+}
+
+// pipelineFreshnessSupplementalQueries selects, for monthly day-of-month
+// jobs, the current latest due slot and the single expected slot immediately
+// before it as its date baseline. It never widens the rolling observed range
+// and never reads older history rows.
+func pipelineFreshnessSupplementalQueries(jobs []string, windowFrom, cutoff time.Time) []pipelinePriorBaselineQuery {
+	out := make([]pipelinePriorBaselineQuery, 0)
+	seen := map[pipelinePriorBaselineQuery]bool{}
+	add := func(job, slot string) {
+		key := pipelinePriorBaselineQuery{Job: job, Slot: slot}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	for _, job := range jobs {
+		definition, ok := pipelineScheduledJobDefinitions[job]
+		if !ok {
+			continue
+		}
+		if pipelineJobUsesMonthlyDueStatus(definition) {
+			if due, found, err := pipelineLatestDueExpectedSlot(job, definition, cutoff); err == nil && found {
+				add(job, pipelineExpectedSlotKey(definition, due))
+				if previous, ok, err := pipelinePreviousExpectedSlot(job, due); err == nil && ok {
+					add(job, pipelineExpectedSlotKey(definition, previous))
+				}
+				continue
+			}
+		}
+		for slot := range pipelinePriorBaselineSupportSlots(job, definition, windowFrom, windowFrom, cutoff) {
+			add(job, slot)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Job != out[j].Job {
+			return out[i].Job < out[j].Job
+		}
+		return out[i].Slot < out[j].Slot
+	})
+	return out
+}
+
+func (s *PostgresPipelineJobJudgmentSource) query(ctx context.Context, jobs []string, observedLower, observedUpper time.Time, prior []pipelinePriorBaselineQuery) ([]PipelineJobJudgment, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrPipelineJudgmentUnavailable
 	}
@@ -194,16 +266,31 @@ func (s *PostgresPipelineJobJudgmentSource) query(ctx context.Context, jobs []st
 	}
 	slotLower := observedLower.UTC().Format("20060102T1504Z")
 	relation := validatePipelineJudgmentRelationSanitized(s.relation)
+	args := []any{jobs, observedUpper.UTC(), observedLower.UTC(), slotLower}
+	rangeClause := `(observed_at >= $3 OR slot >= $4`
+	if len(prior) > 0 {
+		priorJobs := make([]string, 0, len(prior))
+		priorSlots := make([]string, 0, len(prior))
+		for _, item := range prior {
+			priorJobs = append(priorJobs, item.Job)
+			priorSlots = append(priorSlots, item.Slot)
+		}
+		args = append(args, priorJobs, priorSlots)
+		rangeClause += fmt.Sprintf(` OR (job, slot) IN (SELECT job_name, slot_key FROM unnest($%d::text[], $%d::text[]) AS t(job_name, slot_key))`, len(args)-1, len(args))
+	}
+	rangeClause += `)`
+	limitParam := len(args) + 1
+	args = append(args, maxPipelineHistoryRows+1)
 	query := fmt.Sprintf(`SELECT judgment_id, job, domain, slot, observed_at, judgment
 FROM %s
 WHERE job = ANY($1)
   AND observed_at <= $2
-  AND (observed_at >= $3 OR slot >= $4)
+  AND %s
 ORDER BY observed_at ASC, judgment_id ASC
-LIMIT $5`, relation)
+LIMIT $%d`, relation, rangeClause, limitParam)
 	queryCtx, cancel := context.WithTimeout(ctx, pipelineJobSourceQueryTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(queryCtx, query, jobs, observedUpper.UTC(), observedLower.UTC(), slotLower, maxPipelineHistoryRows+1)
+	rows, err := s.pool.Query(queryCtx, query, args...)
 	if err != nil {
 		return nil, ErrPipelineJudgmentUnavailable
 	}
@@ -243,7 +330,10 @@ func validatePipelineJudgmentRelationSanitized(relation string) string {
 func (s *PostgresPipelineJobJudgmentSource) LoadFreshness(ctx context.Context, now time.Time) ([]PipelineJobJudgment, error) {
 	now = now.UTC()
 	lower := now.Add(-pipelineJobStatusLookback - 48*time.Hour)
-	return s.query(ctx, allScheduledJobNames(), lower, now.Add(5*time.Minute))
+	jobs := allScheduledJobNames()
+	windowFrom := now.Add(-pipelineJobStatusLookback)
+	prior := pipelineFreshnessSupplementalQueries(jobs, windowFrom, now)
+	return s.query(ctx, jobs, lower, now.Add(5*time.Minute), prior)
 }
 
 func (s *PostgresPipelineJobJudgmentSource) LoadHistory(ctx context.Context, query PipelineJobHistoryQuery) ([]PipelineJobJudgment, error) {
@@ -251,7 +341,10 @@ func (s *PostgresPipelineJobJudgmentSource) LoadHistory(ctx context.Context, que
 		return nil, err
 	}
 	lower := query.From.Add(-48 * time.Hour)
-	return s.query(ctx, jobDefinitionsForDomain(query.Domain), lower, query.To)
+	jobs := jobDefinitionsForDomain(query.Domain)
+	expectedFrom := query.From.Add(-pipelineJobMissingGrace)
+	prior := pipelinePriorBaselineQueries(jobs, query.From, expectedFrom, query.To)
+	return s.query(ctx, jobs, lower, query.To, prior)
 }
 
 var _ PipelineJobJudgmentSource = (*StaticPipelineJobJudgmentSource)(nil)

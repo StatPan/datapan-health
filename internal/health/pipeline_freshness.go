@@ -40,14 +40,15 @@ const (
 	PipelineOverallCritical = "critical"
 	PipelineOverallUnknown  = "unknown"
 
-	PipelineStateHealthy           = "healthy"
-	PipelineStateContentStalled    = "content_stalled"
-	PipelineStateProjectionLag     = "projection_lag"
-	PipelineStateProjectionStalled = "projection_stalled"
-	PipelineStateDataDateStalled   = "data_date_stalled"
-	PipelineStateStale             = "stale"
-	PipelineStatePaused            = "paused"
-	PipelineStateUnknown           = "unknown"
+	PipelineStateHealthy                = "healthy"
+	PipelineStateContentStalled         = "content_stalled"
+	PipelineStateProjectionLag          = "projection_lag"
+	PipelineStateProjectionStalled      = "projection_stalled"
+	PipelineStateDataDateStalled        = "data_date_stalled"
+	PipelineStateStale                  = "stale"
+	PipelineStatePaused                 = "paused"
+	PipelineStateAwaitingFirstExecution = "awaiting_first_execution"
+	PipelineStateUnknown                = "unknown"
 
 	PipelineSeverityOK       = "ok"
 	PipelineSeverityWarn     = "warn"
@@ -163,24 +164,27 @@ type PipelineFreshnessSummary struct {
 }
 
 type PipelineDomainStatus struct {
-	Domain                string   `json:"domain"`
-	ScheduleState         string   `json:"schedule_state"`
-	ExpectedRefreshHours  int      `json:"expected_refresh_hours"`
-	StallThresholdHours   int      `json:"stall_threshold_hours"`
-	State                 string   `json:"state"`
-	Severity              string   `json:"severity"`
-	Reason                string   `json:"reason"`
-	ContentAdvanced       *bool    `json:"content_advanced"`
-	ContentStallHours     *float64 `json:"content_stall_hours"`
-	LastContentChangedAt  *string  `json:"last_content_changed_at"`
-	MaxDataTimestamp      *string  `json:"max_data_timestamp"`
-	RowCount              *int64   `json:"row_count"`
-	LastCollectOKAt       *string  `json:"last_collect_ok_at"`
-	LastProjectOKAt       *string  `json:"last_project_ok_at"`
-	LatestDataDate        *string  `json:"latest_data_date"`
-	ProjectedRowsPositive *bool    `json:"projected_rows_positive"`
-	ProjectionLagHours    *float64 `json:"projection_lag_hours"`
-	DataAgeDays           *int     `json:"data_age_days"`
+	Domain                 string   `json:"domain"`
+	ScheduleState          string   `json:"schedule_state"`
+	ObservationStartedAt   *string  `json:"observation_started_at"`
+	PreStartHistoryUnknown bool     `json:"pre_start_history_unknown"`
+	ObservationPeriodShort bool     `json:"observation_period_short"`
+	ExpectedRefreshHours   int      `json:"expected_refresh_hours"`
+	StallThresholdHours    int      `json:"stall_threshold_hours"`
+	State                  string   `json:"state"`
+	Severity               string   `json:"severity"`
+	Reason                 string   `json:"reason"`
+	ContentAdvanced        *bool    `json:"content_advanced"`
+	ContentStallHours      *float64 `json:"content_stall_hours"`
+	LastContentChangedAt   *string  `json:"last_content_changed_at"`
+	MaxDataTimestamp       *string  `json:"max_data_timestamp"`
+	RowCount               *int64   `json:"row_count"`
+	LastCollectOKAt        *string  `json:"last_collect_ok_at"`
+	LastProjectOKAt        *string  `json:"last_project_ok_at"`
+	LatestDataDate         *string  `json:"latest_data_date"`
+	ProjectedRowsPositive  *bool    `json:"projected_rows_positive"`
+	ProjectionLagHours     *float64 `json:"projection_lag_hours"`
+	DataAgeDays            *int     `json:"data_age_days"`
 }
 
 type PipelineFreshnessStatusDocument struct {
@@ -819,7 +823,7 @@ func summarizePipelineDomains(domains []PipelineDomainStatus) PipelineFreshnessS
 			summary.Healthy++
 		case PipelineStatePaused:
 			summary.Paused++
-		case PipelineStateUnknown:
+		case PipelineStateAwaitingFirstExecution, PipelineStateUnknown:
 			summary.Unknown++
 		default:
 			if d.Severity == PipelineSeverityCritical {

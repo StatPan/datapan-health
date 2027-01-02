@@ -1,6 +1,9 @@
 package health
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 func buildPublicHTMLDataFreshness(status PipelineFreshnessStatusDocument) *publicHTMLDataFreshness {
 	labels := map[string]string{
@@ -51,10 +54,28 @@ func buildPublicHTMLDataFreshness(status PipelineFreshnessStatusDocument) *publi
 			row.StateLabel = "정책 중단"
 			row.ChipClass = "data-chip-paused"
 			row.Detail = "수집 정책상 일시 중단 유지"
+		case PipelineStateAwaitingFirstExecution:
+			row.StateLabel = "첫 실행 대기"
+			row.ChipClass = "data-chip-unobserved"
+			row.Detail = "아직 예정된 실행 칸이 없습니다"
 		default:
 			row.StateLabel = "관측 불가"
 			row.ChipClass = "data-chip-unobserved"
 			row.Detail = "영수증 미연결 (정상으로 합산하지 않음)"
+		}
+		notes := make([]string, 0, 2)
+		if d.PreStartHistoryUnknown {
+			notes = append(notes, "시작 이전 이력 미확인")
+		}
+		if d.ObservationPeriodShort {
+			notes = append(notes, "관측 기간 7일 미만")
+		}
+		if len(notes) > 0 {
+			if row.Detail != "" {
+				row.Detail += " · " + strings.Join(notes, " · ")
+			} else {
+				row.Detail = strings.Join(notes, " · ")
+			}
 		}
 		rows = append(rows, row)
 	}

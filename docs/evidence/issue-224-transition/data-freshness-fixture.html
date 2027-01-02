@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>관제 상태 · 데이터 갱신 화면 확인용 고정 자료</title>
+  <style>
+    :root{color-scheme:light;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#152238;background:#f5f7fa;font-synthesis:none;text-rendering:optimizeLegibility}
+    *{box-sizing:border-box}
+    body{margin:0;line-height:1.55}
+    main{max-width:900px;margin:0 auto;padding:24px 18px 56px}
+    header{padding:12px 0 20px}
+    nav{display:flex;flex-wrap:wrap;gap:8px 20px;border-bottom:1px solid #d6deea;padding:0 0 14px;margin:0 0 24px}
+    a{color:#145bb8;text-underline-offset:3px}
+    a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #145bb8;outline-offset:3px;border-radius:4px}
+    h1{font-size:clamp(1.6rem,5vw,2.1rem);line-height:1.25;margin:0 0 10px;overflow-wrap:anywhere}
+    h2{font-size:1.2rem;line-height:1.35;margin:0 0 12px}
+    h3{font-size:1.05rem;line-height:1.4;margin:0 0 8px;overflow-wrap:anywhere}
+    p{margin:8px 0;overflow-wrap:anywhere}
+    .muted{color:#46556c}
+    .notice{background:#eef4fb;border-left:4px solid #3069a6;padding:12px 14px;margin:18px 0;border-radius:4px}
+    .warning{background:#fff5e8;border-left-color:#a45a00}
+    .section{margin:22px 0}
+    .readiness-compact{margin:8px 0 10px;padding:8px 12px}
+    .readiness-compact h2{font-size:1rem;margin:0 0 4px}
+    .readiness-compact p{margin:3px 0}
+    .directory-scope{margin:8px 0 12px}
+    .directory-scope-note{margin:4px 0;color:#46556c}
+    .directory-list-heading{margin:0 0 10px}
+    .directory-list-heading small{font-size:.78em;font-weight:500;color:#46556c}
+    .directory-summary{display:flex;flex-wrap:wrap;gap:2px 16px;margin:6px 0}
+    .directory-summary div{display:flex;flex-direction:row;gap:5px;align-items:baseline;border:0;padding:2px 0}
+    .directory-summary dd{text-align:left}
+    .directory-scope .directory-note{padding:7px 9px;margin:7px 0}
+    .directory-scope .search{margin:8px 0 2px}
+    .directory-details{margin:8px 0}
+    .directory-details summary{cursor:pointer;font-weight:600}
+    .directory-details[open]{padding:10px 12px}
+    .summary{margin:0;padding:0}
+    .summary div{display:flex;gap:8px;justify-content:space-between;align-items:baseline;border-bottom:1px solid #dce3ec;padding:8px 0}
+    .summary dt{font-weight:600}
+    .summary dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+    .search{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:18px 0}
+    .search label{display:block;font-weight:600;margin-bottom:5px}
+    .search input{width:min(100%,560px);min-height:44px;border:1px solid #69788e;border-radius:6px;padding:8px 10px;font:inherit;background:#fff;color:inherit}
+    button{min-height:44px;border:1px solid #124b93;border-radius:6px;background:#145bb8;color:white;padding:8px 15px;font:inherit;font-weight:600;cursor:pointer}
+    .status-list{display:flex;flex-direction:column;gap:12px}
+    .status-item{min-width:0;background:#fff;border:1px solid #d4dce7;border-radius:10px;padding:17px 18px;box-shadow:0 1px 2px #182b4410}
+    .status-item p:last-child{margin-bottom:0}
+    .metadata-state{display:inline-block;font-size:.875rem;color:#4d5a6e;margin-left:4px}
+    .badge{display:inline-block;border:1px solid #8290a3;border-radius:999px;padding:2px 9px;font-size:.9rem;font-weight:650;white-space:normal}
+    .badge-good{border-color:#23734a;color:#145c39;background:#edf8f1}
+    .badge-warn{border-color:#966000;color:#704700;background:#fff7e6}
+    .badge-bad{border-color:#a33b35;color:#842b26;background:#fff0ef}
+    .badge-unknown{border-color:#687991;color:#394961;background:#f1f4f8}
+    .data-axis{border-top:2px dashed #cbd5e1;margin-top:28px;padding-top:20px}
+    .data-axis .muted{word-break:keep-all}
+    .data-chip{display:inline-block;border:1px solid #64748b;border-radius:4px;padding:2px 8px;font-size:.875rem;font-weight:600;background:#f8fafc;color:#334155}
+    .data-chip-fresh{border-color:#0369a1;background:#e0f2fe;color:#0c4a6e}
+    .data-chip-lag{border-color:#7c3aed;background:#f5f3ff;color:#5b21b6}
+    .data-chip-paused{border-color:#475569;background:#f1f5f9;color:#334155}
+    .data-chip-unobserved{border-color:#94a3b8;background:#f8fafc;color:#475569}
+    .pagination{display:flex;justify-content:space-between;gap:16px;align-items:center;margin:20px 0 0}
+    .pagination a{padding:8px 12px;border:1px solid #8391a4;border-radius:6px;background:#fff}
+    .operation-list{list-style:none;padding:0;margin:14px 0}
+    .operation-list li{border-top:1px solid #dce3ec;padding:14px 0}
+    .history-strip{display:flex;gap:4px;overflow-x:auto;list-style:none;padding:4px 0;margin:6px 0;max-width:100%}
+    .history-point{flex:0 0 10px;width:10px;height:18px;border-radius:3px;border:1px solid #687991;background:#f1f4f8}
+    .history-point-good{border-color:#23734a;background:#4c9b6b}
+    .history-point-bad{border-color:#a33b35;background:#c95e58}
+    time{font-variant-numeric:tabular-nums}
+    footer{border-top:1px solid #d6deea;margin-top:32px;padding-top:16px;color:#46556c;font-size:.94rem}
+    @media(max-width:480px){main{padding:14px 14px 36px}.status-item{padding:14px}.summary div{align-items:start;flex-direction:column;gap:0}.summary dd{text-align:left}.directory-summary div{align-items:baseline;flex-direction:row;gap:5px}.directory-summary dd{text-align:left}.pagination{align-items:stretch}.pagination a{max-width:48%}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <nav aria-label="주요 메뉴">
+      <a href="/datapan/">API 목록</a>
+      <a href="/datapan/dependencies/">검사 결과</a>
+      <a href="/datapan/services/">관제 상태</a>
+    </nav>
+    <h1>관제 상태</h1>
+    <p>Datapan이 직접 제공하는 서비스 상태를 API 검사 결과와 구분합니다.</p>
+  </header>
+  <section class="section data-axis" aria-labelledby="data-freshness-heading">
+    <article class="status-item">
+      <h2 id="data-freshness-heading">데이터 갱신 (업스트림·투영 신선도)</h2>
+      <p>서비스 가용성과 분리된 별도 축입니다. 수집·투영 산출물의 실제 내용 전진 여부를 표시하며, 관측하지 못한 항목은 정상으로 합산하지 않습니다.</p>
+      <p><a href="/datapan/v1/pipelines">기계 판독 데이터 갱신 JSON</a></p>
+    </article>
+    <div class="status-list">
+      <article class="status-item">
+        <h3>날씨 예보</h3>
+        <p><strong>데이터 갱신:</strong> <span class="data-chip data-chip-unobserved">첫 실행 대기</span></p>
+        <p class="muted">아직 예정된 실행 칸이 없습니다 · 시작 이전 이력 미확인 · 관측 기간 7일 미만</p>
+      </article>
+      <article class="status-item">
+        <h3>국회</h3>
+        <p><strong>데이터 갱신:</strong> <span class="data-chip data-chip-fresh">정상 갱신</span></p>
+        <p class="muted">주기 24시간 · 임계 48시간 · 시작 이전 이력 미확인 · 관측 기간 7일 미만</p>
+      </article>
+      <article class="status-item">
+        <h3>금융</h3>
+        <p><strong>데이터 갱신:</strong> <span class="data-chip data-chip-lag">기준일 정체</span></p>
+        <p class="muted">데이터 기준일 또는 반영 건수가 갱신되지 않음 · 시작 이전 이력 미확인 · 관측 기간 7일 미만</p>
+      </article>
+    </div>
+  </section>
+  <footer>
+    <p>기계 판독 상태: <a href="/datapan/v1/dependencies">검사 결과 JSON</a> · <a href="/datapan/v1/services">서비스 상태 JSON</a></p>
+  </footer>
+</main>
+</body>
+</html>

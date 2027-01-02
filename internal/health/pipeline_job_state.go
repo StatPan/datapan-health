@@ -29,6 +29,11 @@ type pipelineJobStateSource struct {
 	activeGroups map[string][]pipelineJobExecution
 	slotVersions map[string]uint64
 	slotCache    map[pipelineSlotClassificationCacheKey]pipelineSlotClassification
+
+	scheduleStartKnown bool
+	scheduleStart      time.Time
+	baselineExecutions []pipelinePreparedExecution
+	monthlyDueStatus   bool
 }
 
 // pipelineSlotClassificationCacheKey covers every input that can change a slot
@@ -90,21 +95,24 @@ type pipelineJobSlotState struct {
 }
 
 type pipelineJobState struct {
-	Job             string
-	Domain          string
-	WindowFrom      time.Time
-	ExpectedFrom    time.Time
-	Cutoff          time.Time
-	Mode            string
-	Latest          *PipelineJobJudgment
-	PendingRecord   *PipelineJobJudgment
-	Executions      []pipelineJobExecution
-	Slots           []pipelineJobSlotState
-	SlotByKey       map[string]pipelineJobSlotState
-	Summary         PipelineJobSlotSummary
-	FreshnessCounts map[string]int
-	ScheduleInvalid bool
-	ScheduleUnknown bool
+	Job                    string
+	Domain                 string
+	WindowFrom             time.Time
+	ExpectedFrom           time.Time
+	Cutoff                 time.Time
+	Mode                   string
+	Latest                 *PipelineJobJudgment
+	PendingRecord          *PipelineJobJudgment
+	Executions             []pipelineJobExecution
+	Slots                  []pipelineJobSlotState
+	SlotByKey              map[string]pipelineJobSlotState
+	Summary                PipelineJobSlotSummary
+	FreshnessCounts        map[string]int
+	ScheduleInvalid        bool
+	ScheduleUnknown        bool
+	ObservationStart       time.Time
+	PreStartHistoryUnknown bool
+	AwaitingFirstExecution bool
 }
 
 const (
@@ -115,22 +123,61 @@ const (
 // deterministic chronological order. stateAt still receives only the prefix at
 // or before its own cutoff.
 func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, definition pipelineJobDefinition, windowFrom, expectedFrom, maxCutoff time.Time) pipelineJobStateSource {
+	return preparePipelineJobStateSourceWithActiveSlots(records, job, definition, windowFrom, expectedFrom, maxCutoff, nil)
+}
+
+// preparePipelineJobStateSourceWithActiveSlots also admits explicitly selected
+// monthly current-status slots as ordinary executions even when their
+// observation predates the 48-hour loaded coverage. Those slots stay out of the
+// query's rolling range and are selected one slot at a time by the source.
+func preparePipelineJobStateSourceWithActiveSlots(records []PipelineJobJudgment, job string, definition pipelineJobDefinition, windowFrom, expectedFrom, maxCutoff time.Time, activeSlots map[string]bool) pipelineJobStateSource {
 	windowFrom = windowFrom.UTC()
 	expectedFrom = expectedFrom.UTC()
 	loadedLower := pipelineLoadedCoverageLower(windowFrom)
 	maxCutoff = maxCutoff.UTC()
+	supportSlots := pipelinePriorBaselineSupportSlots(job, definition, windowFrom, expectedFrom, maxCutoff)
 	relevant := make([]PipelineJobJudgment, 0)
+	support := make([]PipelineJobJudgment, 0)
 	for _, rec := range records {
 		if rec.Job != job || rec.isCheckOnlyObservation() {
 			continue
 		}
 		observed := rec.ObservedAt.UTC()
-		if observed.Before(loadedLower) || observed.After(maxCutoff) {
+		if observed.After(maxCutoff) {
 			continue
 		}
-		relevant = append(relevant, rec)
+		if !observed.Before(loadedLower) || activeSlots[rec.Slot] {
+			relevant = append(relevant, rec)
+			continue
+		}
+		if _, ok := supportSlots[rec.Slot]; ok {
+			support = append(support, rec)
+		}
 	}
-	relevant = sortedJobRecords(relevant)
+	executions, events := preparePipelineJobPreparedExecutions(relevant)
+	supportExecutions, _ := preparePipelineJobPreparedExecutions(support)
+	allPrepared := append(append([]pipelinePreparedExecution{}, executions...), supportExecutions...)
+	source := pipelineJobStateSource{
+		Job:                job,
+		Definition:         definition,
+		WindowFrom:         windowFrom,
+		ExpectedFrom:       expectedFrom,
+		LoadedLower:        loadedLower,
+		Executions:         executions,
+		events:             events,
+		conflicts:          preparePipelineSlotConflicts(allPrepared),
+		baselineExecutions: supportExecutions,
+		monthlyDueStatus:   activeSlots != nil,
+	}
+	if pipelineScheduleStartKnown(definition) {
+		source.scheduleStartKnown = true
+		source.scheduleStart = definition.historyKnownFrom().UTC()
+	}
+	return source
+}
+
+func preparePipelineJobPreparedExecutions(records []PipelineJobJudgment) ([]pipelinePreparedExecution, []pipelinePreparedEvent) {
+	relevant := sortedJobRecords(records)
 	seen := map[pipelineJobObservationKey]bool{}
 	grouped := map[string][]PipelineJobJudgment{}
 	order := make([]string, 0)
@@ -152,7 +199,6 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 	executions := make([]pipelinePreparedExecution, 0, len(order))
 	for _, key := range order {
 		observations := normalizeExecutionObservations(grouped[key])
-		// sortedJobRecords above already ordered these observations globally.
 		snapshots := make([]pipelinePreparedSnapshot, len(observations))
 		transitions := make([]PipelineJobJudgment, 0, len(observations))
 		effectiveIndex := 0
@@ -197,16 +243,78 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 		}
 		return events[i].observationIndex < events[j].observationIndex
 	})
-	return pipelineJobStateSource{
-		Job:          job,
-		Definition:   definition,
-		WindowFrom:   windowFrom,
-		ExpectedFrom: expectedFrom,
-		LoadedLower:  loadedLower,
-		Executions:   executions,
-		events:       events,
-		conflicts:    preparePipelineSlotConflicts(executions),
+	return executions, events
+}
+
+// baselineSupportGroupsAt reconstructs the prepared support-slot executions
+// visible at cutoff. These records seed only the date baseline; they are never
+// included in state.Executions, state.Latest, slot plans, counts, or events.
+func (s *pipelineJobStateSource) baselineSupportGroupsAt(cutoff time.Time) map[string][]pipelineJobExecution {
+	if len(s.baselineExecutions) == 0 {
+		return nil
 	}
+	grouped := make(map[string][]pipelineJobExecution)
+	for i := range s.baselineExecutions {
+		prepared := &s.baselineExecutions[i]
+		count := 0
+		for count < len(prepared.Observations) && !prepared.Observations[count].ObservedAt.After(cutoff) {
+			count++
+		}
+		if count == 0 {
+			continue
+		}
+		snapshot := prepared.Snapshots[count-1]
+		current := snapshot.Current
+		if current == nil {
+			continue
+		}
+		slotKey := current.slotLabelKey()
+		if slotKey == "" {
+			continue
+		}
+		grouped[slotKey] = append(grouped[slotKey], pipelineJobExecution{
+			Key:                  prepared.Key,
+			ExecutionID:          current.Execution.FlowRunID,
+			Current:              current,
+			EffectiveObservation: snapshot.EffectiveObservation,
+			EffectiveAt:          snapshot.EffectiveAt,
+			Observations:         prepared.Observations[:count],
+			Transitions:          snapshot.Transitions,
+		})
+	}
+	for key := range grouped {
+		group := grouped[key]
+		sort.SliceStable(group, func(i, j int) bool {
+			if !group[i].EffectiveAt.Equal(group[j].EffectiveAt) {
+				return group[i].EffectiveAt.Before(group[j].EffectiveAt)
+			}
+			return group[i].Key < group[j].Key
+		})
+		grouped[key] = group
+	}
+	return grouped
+}
+
+func (s *pipelineJobStateSource) baselineGroupedAt(cutoff time.Time) map[string][]pipelineJobExecution {
+	support := s.baselineSupportGroupsAt(cutoff)
+	if len(support) == 0 {
+		return s.activeGroups
+	}
+	grouped := make(map[string][]pipelineJobExecution, len(s.activeGroups)+len(support))
+	for key, group := range s.activeGroups {
+		grouped[key] = group
+	}
+	for key, group := range support {
+		combined := append(append([]pipelineJobExecution(nil), grouped[key]...), group...)
+		sort.SliceStable(combined, func(i, j int) bool {
+			if !combined[i].EffectiveAt.Equal(combined[j].EffectiveAt) {
+				return combined[i].EffectiveAt.Before(combined[j].EffectiveAt)
+			}
+			return combined[i].Key < combined[j].Key
+		})
+		grouped[key] = combined
+	}
+	return grouped
 }
 
 func pipelineExecutionOrderLess(a, b pipelineJobExecution) bool {
@@ -359,7 +467,7 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 	}
 
 	grouped := s.activeGroups
-	baselineSnapshots, cachedClassifications := s.computeSlotBaselines(grouped, cutoff, activationStart)
+	baselineSnapshots, cachedClassifications := s.computeSlotBaselines(s.baselineGroupedAt(cutoff), cutoff, activationStart)
 
 	pendingCandidate := state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused
 	hasUnresolvedConflict := false
@@ -399,13 +507,34 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.PendingRecord = state.Latest
 		return state
 	}
+	if s.scheduleStartKnown {
+		state.ObservationStart = s.scheduleStart
+	}
 	if !cutoff.Before(s.WindowFrom) {
-		if _, unknown, err := pipelineExpectedSlots(s.Job, s.WindowFrom, cutoff); err != nil {
+		if !s.scheduleStartKnown {
+			state.ScheduleUnknown = true
+			state.Summary.Unknown++
+			return state
+		}
+		if s.WindowFrom.Before(s.scheduleStart) {
+			state.PreStartHistoryUnknown = true
+		}
+		if cutoff.Before(s.scheduleStart) {
+			state.ScheduleUnknown = true
+			state.Summary.Unknown++
+			return state
+		}
+		checkFrom := s.WindowFrom
+		if checkFrom.Before(s.scheduleStart) {
+			checkFrom = s.scheduleStart
+		}
+		if _, unknown, err := pipelineExpectedSlots(s.Job, checkFrom, cutoff); err != nil {
 			state.ScheduleInvalid = true
 			return state
 		} else if unknown {
 			state.ScheduleUnknown = true
 			state.Summary.Unknown++
+			return state
 		}
 	}
 
@@ -424,13 +553,20 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		order = append(order, plan)
 	}
 
-	if !cutoff.Before(s.ExpectedFrom) {
-		expectedSlots, _, err := pipelineExpectedSlots(s.Job, s.ExpectedFrom, cutoff)
+	expectedLower := s.ExpectedFrom
+	if s.scheduleStartKnown && expectedLower.Before(s.scheduleStart) {
+		expectedLower = s.scheduleStart
+	}
+	if !cutoff.Before(expectedLower) {
+		expectedSlots, _, err := pipelineExpectedSlots(s.Job, expectedLower, cutoff)
 		if err != nil {
 			state.ScheduleInvalid = true
 			return state
 		}
 		for _, slotTime := range expectedSlots {
+			if s.scheduleStartKnown && slotTime.Before(s.scheduleStart) {
+				continue
+			}
 			if activationStart != nil && slotTime.Before(*activationStart) {
 				continue
 			}
@@ -449,7 +585,13 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		if _, known := s.Definition.scheduleAt(slotTime); !known {
 			continue
 		}
+		if s.scheduleStartKnown && slotTime.Before(s.scheduleStart) {
+			continue
+		}
 		if activationStart != nil && slotTime.Before(*activationStart) {
+			continue
+		}
+		if s.monthlyDueStatus && slotTime.Before(s.ExpectedFrom) {
 			continue
 		}
 		observedInWindow := false
@@ -559,6 +701,14 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.Slots = append(state.Slots, entry)
 		state.SlotByKey[plan.key] = entry
 	}
+	if s.scheduleStartKnown && !cutoff.Before(s.WindowFrom) && !state.ScheduleUnknown &&
+		!cutoff.Before(s.scheduleStart) && len(state.Slots) == 0 {
+		if slot, ok, err := pipelineNextExpectedSlot(s.Job, s.scheduleStart); err == nil && ok &&
+			cutoff.Before(slot.Add(pipelineJobMissingGrace)) {
+			state.AwaitingFirstExecution = true
+			state.Summary.Unknown++
+		}
+	}
 	return state
 }
 
@@ -587,6 +737,9 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 			slotTime = slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
 		}
 		if _, known := s.Definition.scheduleAt(slotTime); !known {
+			continue
+		}
+		if s.scheduleStartKnown && slotTime.Before(s.scheduleStart) {
 			continue
 		}
 		if activationStart != nil && slotTime.Before(*activationStart) {

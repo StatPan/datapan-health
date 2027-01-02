@@ -179,6 +179,9 @@ func historyStateSpecial(state pipelineJobState) string {
 	if state.ScheduleUnknown {
 		return "schedule_history_unknown"
 	}
+	if state.AwaitingFirstExecution {
+		return "awaiting_first_execution"
+	}
 	return ""
 }
 
@@ -195,6 +198,8 @@ func pipelineHistorySpecialEvent(at time.Time, state pipelineJobState, special s
 		return slotEventFromRecord(at, record.Slot, state.Job, state.Domain, record, pipelineVerdictPendingActivation, pipelineVerdictPendingActivation, "pending_activation", false), true
 	case "schedule_history_unknown":
 		return slotEventFromRecord(at, pipelineJobSlotTimeKey(state.WindowFrom), state.Job, state.Domain, nil, pipelineVerdictScheduleHistoryUnknown, pipelineVerdictScheduleHistoryUnknown, "slot_unknown", false), true
+	case "awaiting_first_execution":
+		return slotEventFromRecord(at, pipelineJobSlotTimeKey(state.WindowFrom), state.Job, state.Domain, nil, pipelineVerdictAwaitingFirstExecution, pipelineVerdictAwaitingFirstExecution, "awaiting_first_execution", false), true
 	default:
 		return PipelineJobHistoryEvent{}, false
 	}
@@ -259,6 +264,9 @@ func EvaluatePipelineJobHistory(query PipelineJobHistoryQuery, records []Pipelin
 		}
 		addCandidate(windowFrom)
 		addCandidate(maxCutoff)
+		if pipelineScheduleStartKnown(definition) {
+			addCandidate(definition.historyKnownFrom())
+		}
 		for i := range source.Executions {
 			for j := range source.Executions[i].Observations {
 				addCandidate(source.Executions[i].Observations[j].ObservedAt)

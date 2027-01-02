@@ -1052,7 +1052,7 @@ func TestScheduleHistoryPeriodsMatchObservedTimesAndUnknownBeforeStart(t *testin
 	}
 	// Unknown schedule history fails closed in freshness and history.
 	fromBefore := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
-	toBefore := time.Date(2026, 12, 23, 23, 59, 0, 0, time.UTC)
+	toBefore := time.Date(2026, 12, 23, 7, 20, 0, 0, time.UTC)
 	ev := evaluateActiveJob("fred_macro_collection", pipelineScheduledJobDefinitions["fred_macro_collection"], nil, fromBefore, toBefore, toBefore)
 	if ev.Verdict.Verdict != pipelineVerdictScheduleHistoryUnknown || ev.Verdict.State != PipelineStateUnknown || ev.Verdict.Severity != PipelineSeverityUnknown || ev.Verdict.Reason != "schedule_history_unknown" {
 		t.Fatalf("unknown schedule history must fail closed unknown: %+v", ev.Verdict)

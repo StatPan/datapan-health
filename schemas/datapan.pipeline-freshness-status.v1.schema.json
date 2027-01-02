@@ -69,6 +69,9 @@
       "required": [
         "domain",
         "schedule_state",
+        "observation_started_at",
+        "pre_start_history_unknown",
+        "observation_period_short",
         "expected_refresh_hours",
         "stall_threshold_hours",
         "state",
@@ -89,6 +92,9 @@
       "properties": {
         "domain": { "enum": ["assembly", "camping", "fsc", "macro", "weather"] },
         "schedule_state": { "enum": ["active", "paused_by_policy", "unknown"] },
+        "observation_started_at": { "type": ["string", "null"], "format": "date-time" },
+        "pre_start_history_unknown": { "type": "boolean" },
+        "observation_period_short": { "type": "boolean" },
         "expected_refresh_hours": { "type": "integer", "minimum": 1 },
         "stall_threshold_hours": { "type": "integer", "minimum": 2 },
         "state": {
@@ -100,6 +106,7 @@
             "data_date_stalled",
             "stale",
             "paused",
+            "awaiting_first_execution",
             "unknown"
           ]
         },

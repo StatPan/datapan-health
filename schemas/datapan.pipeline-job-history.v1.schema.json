@@ -199,6 +199,7 @@
               "slot_data_date_stalled",
               "slot_missing_record",
               "pending_activation",
+              "awaiting_first_execution",
               "slot_unknown",
               "slot_missing_execution_filled"
             ]
@@ -207,6 +208,7 @@
             "enum": [
               "healthy",
               "pending_activation",
+              "awaiting_first_execution",
               "paused_expected",
               "paused_unexpected",
               "execution_failed",
@@ -244,6 +246,7 @@
             "enum": [
               "healthy",
               "pending_activation",
+              "awaiting_first_execution",
               "paused_expected",
               "paused_unexpected",
               "execution_failed",

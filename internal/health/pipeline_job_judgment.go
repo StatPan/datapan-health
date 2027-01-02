@@ -41,6 +41,7 @@ const (
 
 	pipelineVerdictHealthy                             = "healthy"
 	pipelineVerdictPendingActivation                   = "pending_activation"
+	pipelineVerdictAwaitingFirstExecution              = "awaiting_first_execution"
 	pipelineVerdictPausedExpected                      = "paused_expected"
 	pipelineVerdictPausedUnexpected                    = "paused_unexpected"
 	pipelineVerdictExecutionFailed                     = "execution_failed"
