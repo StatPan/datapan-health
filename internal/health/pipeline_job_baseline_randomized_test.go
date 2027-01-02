@@ -444,7 +444,8 @@ func TestBaselineSlotCacheMatchesFreshAcrossTimeline(t *testing.T) {
 		}
 		compareAt := func(phase string, at time.Time) pipelineJobState {
 			cachedState := cachedSource.stateAt(at)
-			freshState := newFreshSource().stateAt(at)
+			freshSource := newFreshSource()
+			freshState := freshSource.stateAt(at)
 			comparisons++
 			if differs, detail := baselineStatesDiffer(cachedState, freshState); differs {
 				differences++
