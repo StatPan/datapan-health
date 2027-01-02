@@ -3,7 +3,7 @@ module github.com/StatPan/datapan-health
 go 1.26.4
 
 require (
-	github.com/andybalholm/brotli v1.1.1
+	github.com/andybalholm/brotli v1.2.7
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/marcboeker/go-duckdb v1.8.5
 	github.com/parquet-go/parquet-go v0.30.1
