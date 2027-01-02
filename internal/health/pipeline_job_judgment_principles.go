@@ -103,47 +103,51 @@ func sortPipelineJobExecutions(executions []pipelineJobExecution) {
 	})
 }
 
-// latestCompleteBaselineExecution selects the latest complete stored slot
-// strictly before the judged slot. The judged slot and every execution of it
-// (including recovery and retransmission) are excluded even when their
-// observation was received after the query window started. Ordering by slot
-// time (not by the latest observation time) keeps a repeated observation of an
-// older execution from replacing a newer slot's data-date baseline.
-func latestCompleteBaselineExecution(executions []pipelineJobExecution, definition pipelineJobDefinition, targetSlotKey string, before time.Time) *PipelineJobJudgment {
-	var baseline *PipelineJobJudgment
-	var baselineSlot, baselineEffective time.Time
-	var baselineKey string
-	for i := range executions {
-		execution := &executions[i]
-		rec := execution.Current
-		if targetSlotKey != "" && rec.slotLabelKey() == targetSlotKey {
-			continue
-		}
-		slotTime := rec.evaluationSlotTime(definition).UTC()
-		if !slotTime.Before(before) || !recordHasCompleteVerifiedStorage(rec, definition) || rec.Data.AsOf == nil {
-			continue
-		}
-		better := baseline == nil || slotTime.After(baselineSlot) ||
-			(slotTime.Equal(baselineSlot) && (execution.EffectiveAt.After(baselineEffective) ||
-				(execution.EffectiveAt.Equal(baselineEffective) && execution.Key > baselineKey)))
-		if better {
-			copyRec := *rec
-			baseline = &copyRec
-			baselineSlot = slotTime
-			baselineEffective = execution.EffectiveAt
-			baselineKey = execution.Key
-		}
-	}
-	return baseline
+// pipelineBaselineState is the accumulated data-date baseline from eligible
+// slots strictly earlier than the slot being judged. asOf is the maximum data
+// date among those slots; slotDate is the latest eligible slot's time. The
+// judged slot and every execution of it (including recovery and
+// retransmission) are excluded because only earlier slot times contribute.
+type pipelineBaselineState struct {
+	asOf     *time.Time
+	slotDate time.Time
 }
 
-func pipelineBaselineBeforeSlot(executions []pipelineJobExecution, definition pipelineJobDefinition, slotKey string, slotTime time.Time) (*time.Time, time.Time) {
-	baseline := latestCompleteBaselineExecution(executions, definition, slotKey, slotTime)
-	if baseline == nil || baseline.Data.AsOf == nil {
-		return nil, time.Time{}
+func clonePipelineBaselineState(in pipelineBaselineState) pipelineBaselineState {
+	out := in
+	if in.asOf != nil {
+		copyAsOf := *in.asOf
+		out.asOf = &copyAsOf
 	}
-	asOf := baseline.Data.AsOf.UTC()
-	return &asOf, baseline.evaluationSlotTime(definition).UTC()
+	return out
+}
+
+type pipelineCachedSlotClassification struct {
+	slotTime       time.Time
+	classification pipelineSlotClassification
+}
+
+// pipelineBaselineUpdateForSlot mirrors the baseline eligibility rules: a
+// slot updates the baseline only when it is not a conflict, not
+// recovery_link_missing, has no unresolved claim unknown verdict, and its
+// latest record has complete verified storage with a data date.
+func pipelineBaselineUpdateForSlot(classification pipelineSlotClassification, executions []pipelineJobExecution, definition pipelineJobDefinition) (time.Time, time.Time, bool) {
+	if len(executions) == 0 || classification.Conflict {
+		return time.Time{}, time.Time{}, false
+	}
+	if classification.Claim {
+		outcome := classification.Assessment.Outcome
+		if outcome != pipelineVerdictRecovered && outcome != pipelineVerdictMissingExecutionFilled {
+			return time.Time{}, time.Time{}, false
+		}
+	} else if classification.Result.Verdict == pipelineVerdictRecoveryLinkMissing {
+		return time.Time{}, time.Time{}, false
+	}
+	latestRecord := executions[len(executions)-1].Current
+	if latestRecord == nil || !recordHasCompleteVerifiedStorage(latestRecord, definition) || latestRecord.Data.AsOf == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	return latestRecord.Data.AsOf.UTC(), latestRecord.evaluationSlotTime(definition).UTC(), true
 }
 
 // pipelineBaselineOutsideCoverage reports whether an absent baseline cannot be
@@ -171,21 +175,4 @@ func pipelineBaselineOutsideCoverage(job string, definition pipelineJobDefinitio
 		return true
 	}
 	return len(priorSlots) > 0
-}
-
-func pipelineSlotTimeForConflictSlot(executions []pipelineJobExecution, definition pipelineJobDefinition, slotKey string) (time.Time, bool) {
-	for i := range executions {
-		rec := executions[i].Current
-		if rec != nil && rec.slotLabelKey() == slotKey {
-			return rec.evaluationSlotTime(definition).UTC(), true
-		}
-	}
-	parsed, err := time.Parse("20060102T1504Z", slotKey)
-	if err != nil {
-		return time.Time{}, false
-	}
-	if definition.referenceCycleStep > 0 {
-		return parsed.Add(definition.referenceCycleLag).UTC(), true
-	}
-	return parsed.UTC(), true
 }

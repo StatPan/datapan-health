@@ -293,14 +293,28 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.Latest = &latest
 	}
 
+	var activationStart *time.Time
+	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleActivated && state.Latest.Schedule.ActivatedAt != nil {
+		copyTime := state.Latest.Schedule.ActivatedAt.UTC()
+		activationStart = &copyTime
+	}
+
+	grouped := groupPipelineJobExecutionsBySlot(executions)
+	baselineSnapshots, cachedClassifications := s.computeSlotBaselines(grouped, cutoff, activationStart)
+
 	pendingCandidate := state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused
 	hasUnresolvedConflict := false
 	if pendingCandidate {
 		for slotKey, conflicts := range s.conflicts {
 			var baselineAsOf *time.Time
 			var baselineSlotDate time.Time
-			if slotTime, ok := pipelineSlotTimeForConflictSlot(executions, s.Definition, slotKey); ok {
-				baselineAsOf, baselineSlotDate = pipelineBaselineBeforeSlot(executions, s.Definition, slotKey, slotTime)
+			slotExecutions := grouped[slotKey]
+			if len(slotExecutions) > 0 && slotExecutions[len(slotExecutions)-1].Current != nil {
+				slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+				if snapshot, ok := baselineSnapshots[slotTime.UnixNano()]; ok {
+					baselineAsOf = snapshot.asOf
+					baselineSlotDate = snapshot.slotDate
+				}
 			}
 			for _, conflict := range conflicts {
 				if conflict.At.After(cutoff) {
@@ -331,13 +345,6 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		}
 	}
 
-	var activationStart *time.Time
-	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleActivated && state.Latest.Schedule.ActivatedAt != nil {
-		copyTime := state.Latest.Schedule.ActivatedAt.UTC()
-		activationStart = &copyTime
-	}
-
-	grouped := groupPipelineJobExecutionsBySlot(executions)
 	type slotPlan struct {
 		key      string
 		slotTime time.Time
@@ -439,13 +446,18 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			state.FreshnessCounts["missing"]++
 			continue
 		}
-		prevAsOf, prevSlotDate := pipelineBaselineBeforeSlot(executions, s.Definition, plan.key, plan.slotTime)
-		var slotConflict pipelineInstantConflict
-		hasSlotConflict := false
-		if s.conflicts != nil {
-			slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(plan.key, cutoff)
+		snapshot := baselineSnapshots[plan.slotTime.UnixNano()]
+		var classification pipelineSlotClassification
+		if cached, ok := cachedClassifications[plan.key]; ok && cached.slotTime.Equal(plan.slotTime) {
+			classification = cached.classification
+		} else {
+			var slotConflict pipelineInstantConflict
+			hasSlotConflict := false
+			if s.conflicts != nil {
+				slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(plan.key, cutoff)
+			}
+			classification = classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
 		}
-		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, prevSlotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
 		missingByDeadline := classification.MissingByDeadline && !deadline.After(cutoff) && !plan.slotTime.After(cutoff)
 		if missingByDeadline {
 			state.Summary.MissingRecord++
@@ -484,6 +496,75 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.SlotByKey[plan.key] = entry
 	}
 	return state
+}
+
+// computeSlotBaselines classifies every loaded execution slot in chronological
+// slot order and snapshots the accumulated baseline strictly before each slot
+// time. Only slots strictly earlier than the judged slot contribute: the
+// snapshot is recorded before the bucket of slots at that time is applied, so
+// same-slot executions (including recovery and retransmission) never become
+// their own baseline. Within earlier slots the baseline data date only grows
+// (maximum of eligible earlier data dates) while the latest eligible slot time
+// advances. The accumulation covers all loaded history up to the cutoff and is
+// independent of the query window start.
+func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipelineJobExecution, cutoff time.Time, activationStart *time.Time) (map[int64]pipelineBaselineState, map[string]pipelineCachedSlotClassification) {
+	type slotGroup struct {
+		key      string
+		slotTime time.Time
+	}
+	groups := make([]slotGroup, 0, len(grouped))
+	for _, key := range sortedPipelineSlotKeys(grouped) {
+		slotExecutions := grouped[key]
+		if len(slotExecutions) == 0 || slotExecutions[len(slotExecutions)-1].Current == nil {
+			continue
+		}
+		slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+		if _, known := s.Definition.scheduleAt(slotTime); !known {
+			continue
+		}
+		if activationStart != nil && slotTime.Before(*activationStart) {
+			continue
+		}
+		groups = append(groups, slotGroup{key: key, slotTime: slotTime})
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if !groups[i].slotTime.Equal(groups[j].slotTime) {
+			return groups[i].slotTime.Before(groups[j].slotTime)
+		}
+		return groups[i].key < groups[j].key
+	})
+	snapshots := make(map[int64]pipelineBaselineState, len(groups))
+	classifications := make(map[string]pipelineCachedSlotClassification, len(groups))
+	current := pipelineBaselineState{}
+	for i := 0; i < len(groups); {
+		slotTime := groups[i].slotTime
+		snapshotKey := slotTime.UnixNano()
+		snapshot := clonePipelineBaselineState(current)
+		snapshots[snapshotKey] = snapshot
+		next := clonePipelineBaselineState(current)
+		j := i
+		for ; j < len(groups) && groups[j].slotTime.Equal(slotTime); j++ {
+			group := groups[j]
+			slotExecutions := grouped[group.key]
+			var slotConflict pipelineInstantConflict
+			hasSlotConflict := false
+			if s.conflicts != nil {
+				slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(group.key, cutoff)
+			}
+			classification := classifyPipelineSlotState(group.key, slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, s.LoadedLower, slotConflict, hasSlotConflict)
+			classifications[group.key] = pipelineCachedSlotClassification{slotTime: slotTime, classification: classification}
+			if asOf, slotDate, ok := pipelineBaselineUpdateForSlot(classification, slotExecutions, s.Definition); ok {
+				if next.asOf == nil || asOf.After(*next.asOf) {
+					copyAsOf := asOf
+					next.asOf = &copyAsOf
+				}
+				next.slotDate = slotDate
+			}
+		}
+		current = next
+		i = j
+	}
+	return snapshots, classifications
 }
 
 // classifyPipelineSlotState chooses the state of the slot from the complete
