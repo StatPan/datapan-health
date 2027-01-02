@@ -6,6 +6,59 @@ import (
 	"time"
 )
 
+func baselineFixtureRecord(t *testing.T, job, domain, cron, timezone, id, runID string, slotTime, observed time.Time, outcome, asOf, failureRun string) PipelineJobJudgment {
+	t.Helper()
+	execution := map[string]any{
+		"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED",
+		"outcome": "success", "scheduled_for": slotTime.Format(time.RFC3339),
+		"started_at": slotTime.Format(time.RFC3339), "ended_at": observed.Add(-time.Minute).Format(time.RFC3339),
+		"auto_scheduled": true,
+	}
+	storage := map[string]any{
+		"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("e", 64),
+		"stored_at": observed.Add(-time.Minute).Format(time.RFC3339), "rows": int64(100),
+		"location_class": "hf_bucket", "expected_outputs": int64(1), "complete_outputs": int64(1),
+		"zero_row_outputs": int64(0),
+	}
+	data := map[string]any{"as_of": asOf, "as_of_basis": "synthetic_unit", "row_count": int64(100)}
+	overrides := map[string]any{
+		"judgment_id": id, "job": job, "flow_name": job, "deployment_name": job, "domain": domain,
+		"slot": pipelineSlotKey(slotTime), "observed_at": observed.UTC().Format(time.RFC3339),
+		"execution": execution, "storage": storage, "data": data,
+		"schedule": map[string]any{
+			"cron": cron, "timezone": timezone, "approved_state": "active",
+			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated",
+			"activated_at": "2026-12-23T07:21:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": observed.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339),
+			"grace_seconds":         int64(7200),
+			"next_scheduled_at":     slotTime.Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		},
+	}
+	if outcome != "success" {
+		execution["state_name"] = "Failed"
+		execution["state_type"] = "FAILED"
+		execution["outcome"] = "failed"
+		overrides["storage"] = map[string]any{
+			"status": "missing", "receipt_kind": "publish", "receipt_sha256": nil, "stored_at": nil,
+			"rows": nil, "location_class": "hf_bucket", "expected_outputs": int64(1),
+			"complete_outputs": nil, "zero_row_outputs": nil,
+		}
+		overrides["data"] = map[string]any{"as_of": nil, "as_of_basis": "synthetic_unit", "row_count": nil}
+		overrides["failure"] = map[string]any{
+			"original_execution_id": runID, "classification": "provider_contract_error", "reason": "hf_space_http_409",
+		}
+	}
+	if failureRun != "" {
+		overrides["recovery"] = map[string]any{
+			"recovery_execution_id": runID, "original_failure_execution_id": failureRun,
+			"original_slot": pipelineSlotKey(slotTime), "stored_original_slot": pipelineSlotKey(slotTime),
+		}
+	}
+	return parseSynthetic(t, overrides)
+}
+
 func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) {
 	rt := func(v string) time.Time {
 		t.Helper()
@@ -16,70 +69,22 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 		return parsed
 	}
 	const (
-		job  = "support_program_collection"
-		slot = "20270102T1600Z"
+		job  = "peti_disclosure"
+		slot = "20270103T1600Z"
 	)
-	supportRecord := func(id, runID string, slotTime, observed time.Time, outcome, asOf, failureRun string) PipelineJobJudgment {
+	makeRecord := func(id, runID string, slotTime, observed time.Time, outcome, asOf, failureRun string) PipelineJobJudgment {
 		t.Helper()
-		execution := map[string]any{
-			"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED",
-			"outcome": "success", "scheduled_for": slotTime.Format(time.RFC3339),
-			"started_at": slotTime.Format(time.RFC3339), "ended_at": observed.Add(-time.Minute).Format(time.RFC3339),
-			"auto_scheduled": true,
-		}
-		storage := map[string]any{
-			"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("e", 64),
-			"stored_at": observed.Add(-time.Minute).Format(time.RFC3339), "rows": int64(100),
-			"location_class": "hf_bucket", "expected_outputs": int64(1), "complete_outputs": int64(1),
-			"zero_row_outputs": int64(0),
-		}
-		data := map[string]any{"as_of": asOf, "as_of_basis": "synthetic_unit", "row_count": int64(100)}
-		overrides := map[string]any{
-			"judgment_id": id, "job": job, "flow_name": job, "deployment_name": job, "domain": "support",
-			"slot": pipelineSlotKey(slotTime), "observed_at": observed.UTC().Format(time.RFC3339),
-			"execution": execution, "storage": storage, "data": data,
-			"schedule": map[string]any{
-				"cron": "0 1 * * *", "timezone": "Asia/Seoul", "approved_state": "active",
-				"deployment_paused": false, "schedule_active": true, "lifecycle": "activated",
-				"activated_at": "2026-12-23T07:21:00Z",
-			},
-			"validity": map[string]any{
-				"freshness_valid_until": observed.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339),
-				"grace_seconds":         int64(7200),
-				"next_scheduled_at":     slotTime.Add(24 * time.Hour).UTC().Format(time.RFC3339),
-			},
-		}
-		if outcome != "success" {
-			execution["state_name"] = "Failed"
-			execution["state_type"] = "FAILED"
-			execution["outcome"] = "failed"
-			overrides["storage"] = map[string]any{
-				"status": "missing", "receipt_kind": "publish", "receipt_sha256": nil, "stored_at": nil,
-				"rows": nil, "location_class": "hf_bucket", "expected_outputs": int64(1),
-				"complete_outputs": nil, "zero_row_outputs": nil,
-			}
-			overrides["data"] = map[string]any{"as_of": nil, "as_of_basis": "synthetic_unit", "row_count": nil}
-			overrides["failure"] = map[string]any{
-				"original_execution_id": runID, "classification": "provider_contract_error", "reason": "hf_space_http_409",
-			}
-		}
-		if failureRun != "" {
-			overrides["recovery"] = map[string]any{
-				"recovery_execution_id": runID, "original_failure_execution_id": failureRun,
-				"original_slot": pipelineSlotKey(slotTime), "stored_original_slot": pipelineSlotKey(slotTime),
-			}
-		}
-		return parseSynthetic(t, overrides)
+		return baselineFixtureRecord(t, job, "assembly", "0 16 * * 0", "UTC", id, runID, slotTime, observed, outcome, asOf, failureRun)
 	}
-	baselineSlotTime := rt("2027-01-01T16:00:00Z")
-	targetSlotTime := rt("2027-01-02T16:00:00Z")
-	baseline := supportRecord("support-baseline", "support-baseline-run", baselineSlotTime,
-		rt("2027-01-01T16:10:00Z"), "success", "2027-01-01", "")
-	failure := supportRecord("support-failure", "support-failure-run", targetSlotTime,
-		rt("2027-01-02T16:30:00Z"), "failed", "", "")
-	recovery := supportRecord("support-recovery", "support-recovery-run", targetSlotTime,
-		rt("2027-01-02T19:10:00Z"), "success", "2027-01-02", "support-failure-run")
-	now := rt("2027-01-02T20:00:00Z")
+	baselineSlotTime := rt("2026-12-27T16:00:00Z")
+	targetSlotTime := rt("2027-01-03T16:00:00Z")
+	baseline := makeRecord("assembly-baseline", "assembly-baseline-run", baselineSlotTime,
+		rt("2026-12-27T16:10:00Z"), "success", "2026-12-27", "")
+	failure := makeRecord("assembly-failure", "assembly-failure-run", targetSlotTime,
+		rt("2027-01-03T16:30:00Z"), "failed", "", "")
+	recovery := makeRecord("assembly-recovery", "assembly-recovery-run", targetSlotTime,
+		rt("2027-01-03T19:10:00Z"), "success", "2027-01-03", "assembly-failure-run")
+	now := rt("2027-01-04T12:00:00Z")
 	from := now.Add(-pipelineJobStatusLookback)
 	definition := pipelineScheduledJobDefinitions[job]
 
@@ -101,12 +106,12 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 		{
 			name: "without_baseline", rows: []PipelineJobJudgment{failure, recovery},
 			verdict: pipelineVerdictRecoveryStorageUnverified, state: PipelineStateUnknown,
-			reason: pipelineReasonRecoveryStorageUnverifiedOutside, recovered: 0,
-			gateReason: "unknown:" + pipelineReasonRecoveryStorageUnverifiedOutside,
+			reason: pipelineVerdictRecoveryStorageUnverified, recovered: 0,
+			gateReason: "unknown:" + pipelineVerdictRecoveryStorageUnverified,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "support", From: from, To: now, Limit: 100}, tc.rows, now)
+			hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "assembly", From: from, To: now, Limit: 100}, tc.rows, now)
 			validateHistoryDocument(t, hist)
 			if hist.SlotSummary.Recovered != tc.recovered || (tc.recovered == 0 && hist.SlotSummary.Healthy != 0) {
 				t.Fatalf("history summary=%+v want recovered=%d", hist.SlotSummary, tc.recovered)
@@ -141,7 +146,7 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 			validateStatusDocument(t, doc)
 			var domain *PipelineDomainStatus
 			for i := range doc.Domains {
-				if doc.Domains[i].Domain == "support" {
+				if doc.Domains[i].Domain == "assembly" {
 					candidate := doc.Domains[i]
 					domain = &candidate
 					break
@@ -150,16 +155,41 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 			if domain == nil || domain.State != tc.state || domain.Reason != tc.reason {
 				t.Fatalf("freshness domain=%+v want state=%s reason=%s", domain, tc.state, tc.reason)
 			}
-			gate := EvaluatePipelineReleaseGate(doc, []string{"support"})
-			if gate.GatePassed || gate.DataAxis.Reasons["support"] != tc.gateReason {
+			gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"})
+			if gate.GatePassed || gate.DataAxis.Reasons["assembly"] != tc.gateReason {
 				t.Fatalf("gate=%+v want blocked reason=%s", gate, tc.gateReason)
 			}
 		})
 	}
+}
 
-	// The same loaded history and reference time must yield the same target
-	// slot judgment when the query start moves before, to, or one second after
-	// the slot. The judged slot itself can never become its own baseline.
+func TestBaselineQueryStartInvariantForSameLoadedHistory(t *testing.T) {
+	rt := func(v string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatalf("parse time %s: %v", v, err)
+		}
+		return parsed
+	}
+	const (
+		job  = "support_program_collection"
+		slot = "20270102T1600Z"
+	)
+	makeRecord := func(id, runID string, slotTime, observed time.Time, outcome, asOf, failureRun string) PipelineJobJudgment {
+		t.Helper()
+		return baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul", id, runID, slotTime, observed, outcome, asOf, failureRun)
+	}
+	baselineSlotTime := rt("2027-01-01T16:00:00Z")
+	targetSlotTime := rt("2027-01-02T16:00:00Z")
+	baseline := makeRecord("support-baseline", "support-baseline-run", baselineSlotTime,
+		rt("2027-01-01T16:10:00Z"), "success", "2027-01-01", "")
+	failure := makeRecord("support-failure", "support-failure-run", targetSlotTime,
+		rt("2027-01-02T16:30:00Z"), "failed", "", "")
+	recovery := makeRecord("support-recovery", "support-recovery-run", targetSlotTime,
+		rt("2027-01-02T19:10:00Z"), "success", "2027-01-02", "support-failure-run")
+	now := rt("2027-01-02T20:00:00Z")
+	definition := pipelineScheduledJobDefinitions[job]
 	startTimes := []time.Time{
 		rt("2027-01-02T15:59:59Z"),
 		rt("2027-01-02T16:00:00Z"),
@@ -174,7 +204,7 @@ func TestBaselineStrictlyEarlierSlotSharedByCurrentHistoryAndGate(t *testing.T) 
 		{"with_baseline", []PipelineJobJudgment{baseline, failure, recovery}, pipelineVerdictRecovered, true},
 		{"without_baseline", []PipelineJobJudgment{failure, recovery}, pipelineVerdictRecoveryStorageUnverified, false},
 	} {
-		t.Run("query_start_invariant_"+tc.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var reference string
 			for _, start := range startTimes {
 				ev := evaluateActiveJob(job, definition, tc.rows, start, now, now)

@@ -1338,7 +1338,9 @@ func TestRecoveryLinkRejectsConflictingOriginalIDAndLateSuccess(t *testing.T) {
 		t.Fatalf("late unlinked success summary mismatch: %+v", lateHistory.SlotSummary)
 	}
 
-	recoveredHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-27T09:00:00Z"), To: rt("2026-12-27T11:00:00Z"), Limit: 100}, []PipelineJobJudgment{baseline, failure, recoveryWithTarget("run-orig")}, now)
+	// Keep the query start within 48h of the healthy baseline observation so
+	// the recovery is judged against a loaded earlier slot, not itself.
+	recoveredHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: rt("2026-12-27T06:00:00Z"), To: rt("2026-12-27T11:00:00Z"), Limit: 100}, []PipelineJobJudgment{baseline, failure, recoveryWithTarget("run-orig")}, now)
 	validateHistoryDocument(t, recoveredHistory)
 	if recoveredHistory.SlotSummary.Recovered != 1 {
 		t.Fatalf("recovery observed inside history window was dropped: %+v", recoveredHistory.SlotSummary)
