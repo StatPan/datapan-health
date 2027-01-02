@@ -236,3 +236,123 @@ func TestBaselineQueryStartInvariantForSameLoadedHistory(t *testing.T) {
 		})
 	}
 }
+
+func baselineTestSlotResult(t *testing.T, ev pipelineJobEvaluation, key string) pipelineSlotResult {
+	t.Helper()
+	for i := range ev.Verdict.Slots {
+		if ev.Verdict.Slots[i].Slot == key {
+			return ev.Verdict.Slots[i]
+		}
+	}
+	t.Fatalf("slot %s missing from evaluation: %+v", key, ev.Verdict)
+	return pipelineSlotResult{}
+}
+
+func TestBaselineDateRegressionUsesMaximumEarlierDataDate(t *testing.T) {
+	rt := func(v string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatalf("parse time %s: %v", v, err)
+		}
+		return parsed
+	}
+	const job = "support_program_collection"
+	definition := pipelineScheduledJobDefinitions[job]
+	record := func(id string, slotTime time.Time, asOf string) PipelineJobJudgment {
+		t.Helper()
+		return baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul",
+			id, id+"-run", slotTime, slotTime.Add(10*time.Minute), "success", asOf, "")
+	}
+	baseline := record("baseline-regression-base", rt("2026-12-26T16:00:00Z"), "2026-12-26")
+	first := record("baseline-regression-first", rt("2026-12-27T16:00:00Z"), "2026-12-27")
+	second := record("baseline-regression-second", rt("2026-12-28T16:00:00Z"), "2026-12-25")
+	third := record("baseline-regression-third", rt("2026-12-29T16:00:00Z"), "2026-12-26")
+	ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{baseline, first, second, third},
+		rt("2026-12-27T00:00:00Z"), rt("2026-12-29T20:00:00Z"), rt("2026-12-29T20:00:00Z"))
+	firstSlot := baselineTestSlotResult(t, ev, "20261227T1600Z")
+	secondSlot := baselineTestSlotResult(t, ev, "20261228T1600Z")
+	thirdSlot := baselineTestSlotResult(t, ev, "20261229T1600Z")
+	if firstSlot.Verdict != pipelineVerdictHealthy {
+		t.Fatalf("first slot setup verdict=%s want healthy: %+v", firstSlot.Verdict, firstSlot)
+	}
+	if secondSlot.Verdict != pipelineVerdictDataDateStalled {
+		t.Fatalf("regressed second slot verdict=%s want stalled: %+v", secondSlot.Verdict, secondSlot)
+	}
+	if thirdSlot.Verdict != pipelineVerdictDataDateStalled || thirdSlot.State != PipelineStateDataDateStalled {
+		t.Fatalf("third slot must compare against maximum earlier data date and stay stalled: %+v", thirdSlot)
+	}
+	t.Logf("baseline_date_regression first=%s second=%s third=%s third_reason=%s",
+		firstSlot.Verdict, secondSlot.Verdict, thirdSlot.Verdict, thirdSlot.Reason)
+}
+
+func TestBaselineExcludesIneligibleEarlierSlots(t *testing.T) {
+	rt := func(v string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatalf("parse time %s: %v", v, err)
+		}
+		return parsed
+	}
+	const job = "support_program_collection"
+	definition := pipelineScheduledJobDefinitions[job]
+	record := func(id, runID string, slotTime, observed time.Time, outcome, asOf, failureRun string) PipelineJobJudgment {
+		t.Helper()
+		return baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul", id, runID, slotTime, observed, outcome, asOf, failureRun)
+	}
+	now := rt("2026-12-29T20:00:00Z")
+	t.Run("conflict", func(t *testing.T) {
+		badA := record("conflict-bad-a", "conflict-bad-run-a", rt("2026-12-28T16:00:00Z"), rt("2026-12-28T16:30:00Z"), "success", "2026-12-28", "")
+		badB := badA
+		badB.JudgmentID = "conflict-bad-b"
+		badB.Execution.FlowRunID = "conflict-bad-run-b"
+		rows := int64(101)
+		badB.Storage.Rows = &rows
+		next := record("conflict-next", "conflict-next-run", rt("2026-12-29T16:00:00Z"), rt("2026-12-29T16:10:00Z"), "success", "2026-12-29", "")
+		ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{badA, badB, next},
+			rt("2026-12-27T00:00:00Z"), now, now)
+		badSlot := baselineTestSlotResult(t, ev, "20261228T1600Z")
+		if badSlot.Verdict != pipelineVerdictExecutionUnknown || badSlot.State != PipelineStateUnknown {
+			t.Fatalf("conflict slot setup verdict=%s state=%s: %+v", badSlot.Verdict, badSlot.State, badSlot)
+		}
+		nextSlot := baselineTestSlotResult(t, ev, "20261229T1600Z")
+		if nextSlot.Verdict != pipelineVerdictDataDateBaselineMissing || nextSlot.State != PipelineStateUnknown {
+			t.Fatalf("conflict slot leaked into baseline: next=%+v", nextSlot)
+		}
+		t.Logf("baseline_excluded conflict next=%s next_reason=%s", nextSlot.Verdict, nextSlot.Reason)
+	})
+	t.Run("recovery_link_missing", func(t *testing.T) {
+		baseline := record("linkmissing-base", "linkmissing-base-run", rt("2026-12-27T16:00:00Z"), rt("2026-12-27T16:10:00Z"), "success", "2026-12-27", "")
+		failure := record("linkmissing-failure", "linkmissing-failure-run", rt("2026-12-28T16:00:00Z"), rt("2026-12-28T16:20:00Z"), "failed", "", "")
+		unlinked := record("linkmissing-unlinked", "linkmissing-unlinked-run", rt("2026-12-28T16:00:00Z"), rt("2026-12-28T16:30:00Z"), "success", "2026-12-28", "")
+		next := record("linkmissing-next", "linkmissing-next-run", rt("2026-12-29T16:00:00Z"), rt("2026-12-29T16:10:00Z"), "success", "2026-12-28", "")
+		ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{baseline, failure, unlinked, next},
+			rt("2026-12-26T12:00:00Z"), now, now)
+		badSlot := baselineTestSlotResult(t, ev, "20261228T1600Z")
+		if badSlot.Verdict != pipelineVerdictRecoveryLinkMissing || badSlot.State != PipelineStateUnknown {
+			t.Fatalf("recovery-link-missing slot setup verdict=%s state=%s: %+v", badSlot.Verdict, badSlot.State, badSlot)
+		}
+		nextSlot := baselineTestSlotResult(t, ev, "20261229T1600Z")
+		if nextSlot.Verdict != pipelineVerdictHealthy {
+			t.Fatalf("recovery-link-missing slot leaked into baseline: next=%+v", nextSlot)
+		}
+		t.Logf("baseline_excluded recovery_link_missing next=%s", nextSlot.Verdict)
+	})
+	t.Run("claim_unknown", func(t *testing.T) {
+		failure := record("claimunknown-failure", "claimunknown-failure-run", rt("2026-12-28T16:00:00Z"), rt("2026-12-28T16:20:00Z"), "failed", "", "")
+		recovery := record("claimunknown-recovery", "claimunknown-recovery-run", rt("2026-12-28T16:00:00Z"), rt("2026-12-28T16:30:00Z"), "success", "2026-12-28", "claimunknown-failure-run")
+		next := record("claimunknown-next", "claimunknown-next-run", rt("2026-12-29T16:00:00Z"), rt("2026-12-29T16:10:00Z"), "success", "2026-12-29", "")
+		ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{failure, recovery, next},
+			rt("2026-12-27T00:00:00Z"), now, now)
+		badSlot := baselineTestSlotResult(t, ev, "20261228T1600Z")
+		if badSlot.Verdict != pipelineVerdictRecoveryStorageUnverified || badSlot.State != PipelineStateUnknown {
+			t.Fatalf("unknown claim slot setup verdict=%s state=%s: %+v", badSlot.Verdict, badSlot.State, badSlot)
+		}
+		nextSlot := baselineTestSlotResult(t, ev, "20261229T1600Z")
+		if nextSlot.Verdict != pipelineVerdictDataDateBaselineMissing || nextSlot.State != PipelineStateUnknown {
+			t.Fatalf("unknown claim slot leaked into baseline: next=%+v", nextSlot)
+		}
+		t.Logf("baseline_excluded claim_unknown next=%s next_reason=%s", nextSlot.Verdict, nextSlot.Reason)
+	})
+}
