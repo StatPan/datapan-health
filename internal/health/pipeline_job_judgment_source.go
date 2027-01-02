@@ -215,6 +215,48 @@ func pipelinePriorBaselineQueries(jobs []string, windowFrom, expectedFrom, cutof
 	return out
 }
 
+// pipelineFreshnessSupplementalQueries selects, for monthly day-of-month
+// jobs, the current latest due slot and the single expected slot immediately
+// before it as its date baseline. It never widens the rolling observed range
+// and never reads older history rows.
+func pipelineFreshnessSupplementalQueries(jobs []string, windowFrom, cutoff time.Time) []pipelinePriorBaselineQuery {
+	out := make([]pipelinePriorBaselineQuery, 0)
+	seen := map[pipelinePriorBaselineQuery]bool{}
+	add := func(job, slot string) {
+		key := pipelinePriorBaselineQuery{Job: job, Slot: slot}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	for _, job := range jobs {
+		definition, ok := pipelineScheduledJobDefinitions[job]
+		if !ok {
+			continue
+		}
+		if pipelineJobUsesMonthlyDueStatus(definition) {
+			if due, found, err := pipelineLatestDueExpectedSlot(job, definition, cutoff); err == nil && found {
+				add(job, pipelineExpectedSlotKey(definition, due))
+				if previous, ok, err := pipelinePreviousExpectedSlot(job, due); err == nil && ok {
+					add(job, pipelineExpectedSlotKey(definition, previous))
+				}
+				continue
+			}
+		}
+		for slot := range pipelinePriorBaselineSupportSlots(job, definition, windowFrom, windowFrom, cutoff) {
+			add(job, slot)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Job != out[j].Job {
+			return out[i].Job < out[j].Job
+		}
+		return out[i].Slot < out[j].Slot
+	})
+	return out
+}
+
 func (s *PostgresPipelineJobJudgmentSource) query(ctx context.Context, jobs []string, observedLower, observedUpper time.Time, prior []pipelinePriorBaselineQuery) ([]PipelineJobJudgment, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrPipelineJudgmentUnavailable
@@ -290,7 +332,7 @@ func (s *PostgresPipelineJobJudgmentSource) LoadFreshness(ctx context.Context, n
 	lower := now.Add(-pipelineJobStatusLookback - 48*time.Hour)
 	jobs := allScheduledJobNames()
 	windowFrom := now.Add(-pipelineJobStatusLookback)
-	prior := pipelinePriorBaselineQueries(jobs, windowFrom, windowFrom, now)
+	prior := pipelineFreshnessSupplementalQueries(jobs, windowFrom, now)
 	return s.query(ctx, jobs, lower, now.Add(5*time.Minute), prior)
 }
 

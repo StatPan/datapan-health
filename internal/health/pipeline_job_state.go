@@ -33,6 +33,7 @@ type pipelineJobStateSource struct {
 	scheduleStartKnown bool
 	scheduleStart      time.Time
 	baselineExecutions []pipelinePreparedExecution
+	monthlyDueStatus   bool
 }
 
 // pipelineSlotClassificationCacheKey covers every input that can change a slot
@@ -121,6 +122,14 @@ const (
 // deterministic chronological order. stateAt still receives only the prefix at
 // or before its own cutoff.
 func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, definition pipelineJobDefinition, windowFrom, expectedFrom, maxCutoff time.Time) pipelineJobStateSource {
+	return preparePipelineJobStateSourceWithActiveSlots(records, job, definition, windowFrom, expectedFrom, maxCutoff, nil)
+}
+
+// preparePipelineJobStateSourceWithActiveSlots also admits explicitly selected
+// monthly current-status slots as ordinary executions even when their
+// observation predates the 48-hour loaded coverage. Those slots stay out of the
+// query's rolling range and are selected one slot at a time by the source.
+func preparePipelineJobStateSourceWithActiveSlots(records []PipelineJobJudgment, job string, definition pipelineJobDefinition, windowFrom, expectedFrom, maxCutoff time.Time, activeSlots map[string]bool) pipelineJobStateSource {
 	windowFrom = windowFrom.UTC()
 	expectedFrom = expectedFrom.UTC()
 	loadedLower := pipelineLoadedCoverageLower(windowFrom)
@@ -136,7 +145,7 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 		if observed.After(maxCutoff) {
 			continue
 		}
-		if !observed.Before(loadedLower) {
+		if !observed.Before(loadedLower) || activeSlots[rec.Slot] {
 			relevant = append(relevant, rec)
 			continue
 		}
@@ -157,6 +166,7 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 		events:             events,
 		conflicts:          preparePipelineSlotConflicts(allPrepared),
 		baselineExecutions: supportExecutions,
+		monthlyDueStatus:   activeSlots != nil,
 	}
 	if pipelineScheduleStartKnown(definition) {
 		source.scheduleStartKnown = true
@@ -576,6 +586,9 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			continue
 		}
 		if activationStart != nil && slotTime.Before(*activationStart) {
+			continue
+		}
+		if s.monthlyDueStatus && slotTime.Before(s.ExpectedFrom) {
 			continue
 		}
 		observedInWindow := false

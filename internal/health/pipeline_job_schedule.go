@@ -398,6 +398,30 @@ func pipelineJobNeedsPriorBaselineSupport(definition pipelineJobDefinition) bool
 	return false
 }
 
+// pipelineJobUsesMonthlyDueStatus reports whether a job is driven by a
+// day-of-month restricted monthly schedule. Only those long-gap jobs keep the
+// latest due slot's outcome valid until the next slot's missing grace deadline;
+// daily and weekly jobs keep the rolling seven-day rule unchanged.
+func pipelineJobUsesMonthlyDueStatus(definition pipelineJobDefinition) bool {
+	return pipelineJobNeedsPriorBaselineSupport(definition)
+}
+
+// pipelineLatestDueExpectedSlot returns the most recent expected slot whose
+// two-hour missing grace deadline has passed at cutoff. A nil result means the
+// job has no deadline-passed slot yet, so callers keep the ordinary window.
+func pipelineLatestDueExpectedSlot(job string, definition pipelineJobDefinition, cutoff time.Time) (time.Time, bool, error) {
+	if !pipelineJobUsesMonthlyDueStatus(definition) || !pipelineScheduleStartKnown(definition) {
+		return time.Time{}, false, nil
+	}
+	cutoff = cutoff.UTC()
+	upper := cutoff.Add(-pipelineJobMissingGrace)
+	slot, ok, err := pipelinePreviousExpectedSlot(job, upper.Add(time.Nanosecond))
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	return slot.UTC(), true, nil
+}
+
 // pipelinePriorBaselineSupportSlots returns the single expected slot directly
 // before the earliest expected slot in the active evaluation window. Only jobs
 // with potential gaps longer than the seven-day window use this limited

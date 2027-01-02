@@ -383,12 +383,18 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	if now.UTC().Before(cutoff) {
 		cutoff = now.UTC()
 	}
-	source := preparePipelineJobStateSource(allRecords, job, definition, from, from, cutoff)
+	expectedFrom := from
+	var activeSlots map[string]bool
+	if due, ok, err := pipelineLatestDueExpectedSlot(job, definition, cutoff); err == nil && ok {
+		expectedFrom = due
+		activeSlots = map[string]bool{pipelineExpectedSlotKey(definition, due): true}
+	}
+	source := preparePipelineJobStateSourceWithActiveSlots(allRecords, job, definition, from, expectedFrom, cutoff, activeSlots)
 	state := source.stateAt(cutoff)
 	ev.Executions = state.Executions
 	ev.Latest = state.Latest
 	latest := state.Latest
-	if latest != nil && latest.ObservedAt.Before(now.UTC().Add(-pipelineJobStatusLookback)) {
+	if !pipelineJobUsesMonthlyDueStatus(definition) && latest != nil && latest.ObservedAt.Before(now.UTC().Add(-pipelineJobStatusLookback)) {
 		ev.Verdict = pipelineJobVerdict{
 			Verdict:                pipelineVerdictStale,
 			State:                  PipelineStateUnknown,
@@ -615,8 +621,10 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		return verdict
 	}
 
-	// Latest freshness validity check for activated schedules.
-	if latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleActivated {
+	// Latest freshness validity check for activated daily/weekly schedules.
+	// Monthly day-of-month jobs stay valid through the next expected slot's
+	// grace deadline, which stateAt evaluates as the next due slot.
+	if !pipelineJobUsesMonthlyDueStatus(definition) && latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleActivated {
 		if latest.Validity.FreshnessValidUntil == nil {
 			verdict.Verdict = pipelineVerdictStale
 			verdict.State = PipelineStateStale
@@ -754,28 +762,21 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 
 	evals := evaluateAllJobs(records, from, now, now)
 	var latestObserved time.Time
+	latestObservedMonthly := false
 	observedAny := false
-	loadedLower := pipelineLoadedCoverageLower(from)
-	baselineSupport := map[string]map[string]time.Time{}
 	for i := range records {
 		rec := &records[i]
 		if rec.ObservedAt.After(now) {
 			continue
 		}
-		if rec.ObservedAt.UTC().Before(loadedLower) {
-			support, seen := baselineSupport[rec.Job]
-			if !seen {
-				if definition, ok := pipelineScheduledJobDefinitions[rec.Job]; ok {
-					support = pipelinePriorBaselineSupportSlots(rec.Job, definition, from, from, now)
-				}
-				baselineSupport[rec.Job] = support
-			}
-			if _, ok := support[rec.Slot]; ok {
-				continue
-			}
+		observed := rec.ObservedAt.UTC()
+		monthly := false
+		if definition, ok := pipelineScheduledJobDefinitions[rec.Job]; ok {
+			monthly = pipelineJobUsesMonthlyDueStatus(definition)
 		}
-		if rec.ObservedAt.After(latestObserved) {
-			latestObserved = rec.ObservedAt
+		if observed.After(latestObserved) {
+			latestObserved = observed
+			latestObservedMonthly = monthly
 			observedAny = true
 		}
 	}
@@ -785,7 +786,10 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 	} else {
 		doc.ReceiptState = "unavailable"
 	}
-	receiptStale := latestObserved.Before(now.Add(-7*24*time.Hour)) && observedAny
+	// A monthly day-of-month record remains a valid receipt through its next
+	// expected slot's grace deadline; missing slots surface as slot faults, not
+	// as a global stale receipt. Daily/weekly old-record staleness is unchanged.
+	receiptStale := observedAny && !latestObservedMonthly && latestObserved.Before(now.Add(-7*24*time.Hour))
 	if receiptStale {
 		doc.ReceiptState = "stale"
 	}

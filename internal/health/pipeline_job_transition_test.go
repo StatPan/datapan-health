@@ -532,8 +532,8 @@ func TestTransitionMonthlyJobWaitingAndMissing(t *testing.T) {
 	})
 	later := transitionTime(t, "2027-01-20T12:00:00Z")
 	evNoSlot := evaluateActiveJob("realestate_apt_trade_collection", def, nil, later.Add(-pipelineJobStatusLookback), later, later)
-	if evNoSlot.Verdict.Verdict != pipelineVerdictExecutionUnknown || evNoSlot.Verdict.Reason != "no_expected_slot_in_window" {
-		t.Fatalf("monthly no expected slot in window=%+v", evNoSlot.Verdict)
+	if evNoSlot.Verdict.Verdict != pipelineVerdictRecordMissing || evNoSlot.Verdict.Reason != "expected_slot_record_missing" {
+		t.Fatalf("monthly missed due slot must stay missing through the month=%+v", evNoSlot.Verdict)
 	}
 	firstSlot := transitionTime(t, "2027-01-10T06:00:00Z")
 	first := baselineFixtureRecord(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC",
