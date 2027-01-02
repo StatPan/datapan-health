@@ -30,10 +30,8 @@ type pipelineJobStateSource struct {
 	slotVersions map[string]uint64
 	slotCache    map[pipelineSlotClassificationCacheKey]pipelineSlotClassification
 
-	scheduleStartKnown     bool
-	scheduleStart          time.Time
-	firstExpectedSlotKnown bool
-	firstExpectedSlot      time.Time
+	scheduleStartKnown bool
+	scheduleStart      time.Time
 }
 
 // pipelineSlotClassificationCacheKey covers every input that can change a slot
@@ -217,10 +215,6 @@ func preparePipelineJobStateSource(records []PipelineJobJudgment, job string, de
 	if pipelineScheduleStartKnown(definition) {
 		source.scheduleStartKnown = true
 		source.scheduleStart = definition.historyKnownFrom().UTC()
-		if slot, ok, err := pipelineNextExpectedSlot(job, source.scheduleStart); err == nil && ok {
-			source.firstExpectedSlotKnown = true
-			source.firstExpectedSlot = slot.UTC()
-		}
 	}
 	return source
 }
@@ -605,10 +599,12 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.SlotByKey[plan.key] = entry
 	}
 	if s.scheduleStartKnown && !cutoff.Before(s.WindowFrom) && !state.ScheduleUnknown &&
-		!cutoff.Before(s.scheduleStart) && len(state.Slots) == 0 && s.firstExpectedSlotKnown &&
-		cutoff.Before(s.firstExpectedSlot.Add(pipelineJobMissingGrace)) {
-		state.AwaitingFirstExecution = true
-		state.Summary.Unknown++
+		!cutoff.Before(s.scheduleStart) && len(state.Slots) == 0 {
+		if slot, ok, err := pipelineNextExpectedSlot(s.Job, s.scheduleStart); err == nil && ok &&
+			cutoff.Before(slot.Add(pipelineJobMissingGrace)) {
+			state.AwaitingFirstExecution = true
+			state.Summary.Unknown++
+		}
 	}
 	return state
 }

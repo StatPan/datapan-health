@@ -118,6 +118,10 @@ func (spec pipelineCronSpec) matches(local time.Time) bool {
 	if !spec.minutes[local.Minute()] || !spec.hours[local.Hour()] || !spec.months[int(local.Month())] {
 		return false
 	}
+	return pipelineCronDayMatches(spec, local)
+}
+
+func pipelineCronDayMatches(spec pipelineCronSpec, local time.Time) bool {
 	domMatch := spec.days[local.Day()]
 	dowMatch := spec.weekdays[int(local.Weekday())]
 	if spec.domAny && spec.dowAny {
@@ -287,11 +291,94 @@ func pipelineNextExpectedSlot(job string, from time.Time) (time.Time, bool, erro
 		if !periodEnd.IsZero() && periodEnd.Before(limit) {
 			limit = periodEnd
 		}
-		for ; cursor.Before(limit); cursor = cursor.Add(time.Minute) {
-			if spec.matches(cursor.In(location)) {
-				return cursor, true, nil
-			}
+		if slot, ok := pipelineNextCronSlot(spec, cursor, limit, location); ok {
+			return slot, true, nil
 		}
 	}
 	return time.Time{}, false, nil
+}
+
+// pipelineNextCronSlot returns the first matching minute in [cursor, limit).
+// Fixed-offset pinned zones jump by day/hour/minute fields instead of scanning
+// every minute; DST-observing zones keep the minute-by-minute path.
+func pipelineNextCronSlot(spec pipelineCronSpec, cursor, limit time.Time, location *time.Location) (time.Time, bool) {
+	cursor = cursor.UTC()
+	limit = limit.UTC()
+	if pipelineLocationObservesDST(location) {
+		for ; cursor.Before(limit); cursor = cursor.Add(time.Minute) {
+			if spec.matches(cursor.In(location)) {
+				return cursor, true
+			}
+		}
+		return time.Time{}, false
+	}
+	nextBoundary := func(candidate time.Time) time.Time {
+		candidate = candidate.UTC()
+		if !candidate.After(cursor) {
+			return cursor.Add(time.Minute)
+		}
+		return candidate
+	}
+	for cursor.Before(limit) {
+		local := cursor.In(location)
+		year, month, day := local.Date()
+		if !spec.months[int(month)] || !pipelineCronDayMatches(spec, local) {
+			cursor = nextBoundary(time.Date(year, month, day+1, 0, 0, 0, 0, location))
+			continue
+		}
+		hour := local.Hour()
+		if !spec.hours[hour] {
+			nextHour := -1
+			for candidate := hour + 1; candidate < 24; candidate++ {
+				if spec.hours[candidate] {
+					nextHour = candidate
+					break
+				}
+			}
+			if nextHour < 0 {
+				cursor = nextBoundary(time.Date(year, month, day+1, 0, 0, 0, 0, location))
+			} else {
+				cursor = nextBoundary(time.Date(year, month, day, nextHour, 0, 0, 0, location))
+			}
+			continue
+		}
+		minute := local.Minute()
+		if !spec.minutes[minute] {
+			nextMinute := -1
+			for candidate := minute + 1; candidate < 60; candidate++ {
+				if spec.minutes[candidate] {
+					nextMinute = candidate
+					break
+				}
+			}
+			if nextMinute >= 0 {
+				cursor = nextBoundary(time.Date(year, month, day, hour, nextMinute, 0, 0, location))
+				continue
+			}
+			nextHour := -1
+			for candidate := hour + 1; candidate < 24; candidate++ {
+				if spec.hours[candidate] {
+					nextHour = candidate
+					break
+				}
+			}
+			if nextHour >= 0 {
+				cursor = nextBoundary(time.Date(year, month, day, nextHour, 0, 0, 0, location))
+			} else {
+				cursor = nextBoundary(time.Date(year, month, day+1, 0, 0, 0, 0, location))
+			}
+			continue
+		}
+		return cursor, true
+	}
+	return time.Time{}, false
+}
+
+func pipelineLocationObservesDST(location *time.Location) bool {
+	if location == nil || location == time.UTC {
+		return false
+	}
+	_, janOffset := time.Date(2024, time.January, 1, 0, 0, 0, 0, location).Zone()
+	_, julOffset := time.Date(2024, time.July, 1, 0, 0, 0, 0, location).Zone()
+	return janOffset != julOffset
 }
