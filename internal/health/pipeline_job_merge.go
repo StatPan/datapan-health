@@ -212,17 +212,21 @@ func mergeSameInstantObservations(records []PipelineJobJudgment) pipelineMergedB
 // linkages: a deduplicated set of semantic linkages. Judgment IDs and the
 // number of duplicate retransmissions never participate; excluded metadata
 // such as state_name never participates either.
-func pipelineRecoveryLinksStateKey(rec *PipelineJobJudgment) string {
-	links := pipelineRecoveryLinksFor(rec)
-	if len(links) == 0 {
-		return ""
-	}
+func pipelineRecoveryLinkKeySet(rec *PipelineJobJudgment) map[string]bool {
 	keySet := map[string]bool{}
-	for _, link := range links {
+	for _, link := range pipelineRecoveryLinksFor(rec) {
 		copyLink := link
 		copyLink.JudgmentID = ""
 		raw, _ := json.Marshal(copyLink)
 		keySet[string(raw)] = true
+	}
+	return keySet
+}
+
+func pipelineRecoveryLinksStateKey(rec *PipelineJobJudgment) string {
+	keySet := pipelineRecoveryLinkKeySet(rec)
+	if len(keySet) == 0 {
+		return ""
 	}
 	keys := make([]string, 0, len(keySet))
 	for key := range keySet {
@@ -230,6 +234,24 @@ func pipelineRecoveryLinksStateKey(rec *PipelineJobJudgment) string {
 	}
 	sort.Strings(keys)
 	return strings.Join(keys, "\n")
+}
+
+// pipelineObservationIsSubsetReplay reports whether incoming is a
+// retransmission of current: comparison content equal and incoming's
+// recovery-link set is a subset of current's already held set. A new link
+// not present in current is new evidence, not a retransmission.
+func pipelineObservationIsSubsetReplay(current, incoming *PipelineJobJudgment) bool {
+	if current == nil || incoming == nil || !pipelineObservationContentsEqual(current, incoming) {
+		return false
+	}
+	currentLinks := pipelineRecoveryLinkKeySet(current)
+	incomingLinks := pipelineRecoveryLinkKeySet(incoming)
+	for key := range incomingLinks {
+		if !currentLinks[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // pipelineObservationStateEquivalent reports whether two observations from
@@ -410,14 +432,28 @@ func mergeWorstSchedule(records []PipelineJobJudgment) PipelineJobSchedule {
 	return out
 }
 
+// buildMetadataUpdate combines all metadata updates received for one
+// execution/slot/instant into one event: worst validity and schedule values
+// plus the union of judgment/execution/link evidence. Updates are never
+// applied one-by-one in arrival or canonical order.
+func buildMetadataUpdate(updates []PipelineJobJudgment) PipelineJobJudgment {
+	combined := updates[0]
+	combined.Validity = mergeWorstValidity(updates)
+	combined.Schedule = mergeWorstSchedule(updates)
+	combined.merged = pipelineMergedMetadataFromRecords(updates)
+	combined.merged.MetadataUpdate = true
+	return combined
+}
+
 // normalizeExecutionObservations removes retransmission state transitions at
-// the front: an observation whose comparison content and deduplicated
-// recovery-link set equal an active state's identity in the same execution is
-// not a new state, even when its validity or schedule values differ. It is
-// retained as a metadata update event so past cutoffs keep older values while
-// later cutoffs use the latest values; same-instant metadata updates merge
-// conservatively. New state observations sharing one job, slot, and instant
-// are merged when content matches or kept raw for conflict evidence.
+// the front: an observation whose comparison content equals an active state's
+// content and whose recovery-link set is a subset of that state's held links
+// is not a new state even when validity or schedule values differ. Subset
+// replays are retained as metadata update events so past cutoffs keep older
+// values while later cutoffs use the latest values; same-instant metadata
+// updates are combined once with conservative worst values. New state
+// observations sharing one job, slot, and instant are merged when content
+// matches or kept raw for conflict evidence.
 func normalizeExecutionObservations(observations []PipelineJobJudgment) []PipelineJobJudgment {
 	out := make([]PipelineJobJudgment, 0, len(observations))
 	currentBySlot := map[string][]int{}
@@ -431,38 +467,25 @@ func normalizeExecutionObservations(observations []PipelineJobJudgment) []Pipeli
 		group := observations[i:j]
 		slotKey := group[0].slotLabelKey()
 		currentIndices := currentBySlot[slotKey]
-		matchedUpdates := map[int][]PipelineJobJudgment{}
+		matchedUpdates := make([]PipelineJobJudgment, 0)
 		newGroup := make([]PipelineJobJudgment, 0, len(group))
 		for k := range group {
 			rec := group[k]
-			matchedIndex := -1
+			matched := false
 			for _, baseIndex := range currentIndices {
-				if pipelineObservationStateEquivalent(&out[baseIndex], &rec) {
-					matchedIndex = baseIndex
+				if pipelineObservationIsSubsetReplay(&out[baseIndex], &rec) {
+					matched = true
 					break
 				}
 			}
-			if matchedIndex >= 0 {
-				matchedUpdates[matchedIndex] = append(matchedUpdates[matchedIndex], rec)
+			if matched {
+				matchedUpdates = append(matchedUpdates, rec)
 			} else {
 				newGroup = append(newGroup, rec)
 			}
 		}
-		updateBaseIndices := make([]int, 0, len(matchedUpdates))
-		for baseIndex := range matchedUpdates {
-			updateBaseIndices = append(updateBaseIndices, baseIndex)
-		}
-		sort.Ints(updateBaseIndices)
-		for _, baseIndex := range updateBaseIndices {
-			updates := matchedUpdates[baseIndex]
-			merged := mergeSameInstantObservations(updates)
-			if merged.Conflict || len(updates) == 0 {
-				for _, rec := range updates {
-					out = append(out, markMetadataUpdate(rec))
-				}
-				continue
-			}
-			out = append(out, markMetadataUpdate(merged.Content))
+		if len(matchedUpdates) > 0 {
+			out = append(out, buildMetadataUpdate(matchedUpdates))
 		}
 		if len(newGroup) == 1 {
 			out = append(out, newGroup[0])

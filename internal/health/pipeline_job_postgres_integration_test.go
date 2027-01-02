@@ -1,0 +1,360 @@
+package health
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/StatPan/datapan-health/schemas"
+	"github.com/jackc/pgx/v5"
+)
+
+const postgresIntegrationRelation = "dataops.pipeline_job_judgments"
+
+func postgresJudgmentRaw(t *testing.T, judgmentID, slot string, scheduledFor, observedAt time.Time, runID, outcome, dataAsOf string, rows int64, recoveryOriginalFailureRun string) []byte {
+	t.Helper()
+	const job = "research_paper_collection"
+	const domain = "research"
+	cron := "0 6 * * *"
+	if !scheduledFor.UTC().Before(pipelineResearchNewScheduleFrom) {
+		cron = "23 6 * * *"
+	}
+	storage := map[string]any{
+		"status": "verified", "receipt_kind": "publish", "receipt_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+		"stored_at": observedAt.Add(-5 * time.Minute).UTC().Format(time.RFC3339), "rows": rows, "location_class": "hf_bucket",
+		"expected_outputs": int64(1), "complete_outputs": int64(1), "zero_row_outputs": int64(0),
+	}
+	data := map[string]any{"as_of": dataAsOf, "as_of_basis": "synthetic_unit", "row_count": rows}
+	execution := map[string]any{
+		"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED", "outcome": "success",
+		"scheduled_for": scheduledFor.UTC().Format(time.RFC3339), "started_at": scheduledFor.UTC().Format(time.RFC3339),
+		"ended_at": scheduledFor.Add(5 * time.Minute).UTC().Format(time.RFC3339), "auto_scheduled": true,
+	}
+	overrides := map[string]any{
+		"schema": "datapan.job-judgment/v1", "judgment_id": judgmentID, "job": job,
+		"flow_name": "datapan-job-" + job, "deployment_name": job, "domain": domain, "slot": slot,
+		"observed_at": observedAt.UTC().Format(time.RFC3339),
+		"execution":   execution, "storage": storage, "data": data,
+		"schedule": map[string]any{
+			"cron": cron, "timezone": "UTC", "approved_state": "active", "deployment_paused": false,
+			"schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-01T00:00:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2027-01-15T00:00:00Z", "grace_seconds": int64(7200),
+			"next_scheduled_at": scheduledFor.Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		},
+	}
+	if outcome != "success" {
+		execution["state_name"] = "Failed"
+		execution["state_type"] = "FAILED"
+		execution["outcome"] = outcome
+		overrides["storage"] = map[string]any{
+			"status": "missing", "receipt_kind": "publish", "receipt_sha256": nil, "stored_at": nil,
+			"rows": nil, "location_class": "hf_bucket", "expected_outputs": int64(1),
+			"complete_outputs": nil, "zero_row_outputs": nil,
+		}
+		overrides["data"] = map[string]any{"as_of": nil, "as_of_basis": "synthetic_unit", "row_count": nil}
+		overrides["failure"] = map[string]any{
+			"original_execution_id": runID, "classification": "provider_contract_error", "reason": "hf_space_http_409",
+		}
+	}
+	if recoveryOriginalFailureRun != "" {
+		overrides["recovery"] = map[string]any{
+			"recovery_execution_id": runID, "original_failure_execution_id": recoveryOriginalFailureRun,
+			"original_slot": slot, "stored_original_slot": slot,
+		}
+	}
+	raw := makeJudgmentJSON(t, overrides)
+	if err := schemas.ValidateJobJudgmentV1(raw); err != nil {
+		t.Fatalf("postgres fixture schema invalid: %v", err)
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(raw); err != nil {
+		t.Fatalf("postgres fixture parse invalid: %v", err)
+	}
+	return raw
+}
+
+func postgresRewriteReplayRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time) []byte {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("decode replay fixture: %v", err)
+	}
+	object["judgment_id"] = judgmentID
+	object["observed_at"] = observedAt.UTC().Format(time.RFC3339)
+	out, err := json.Marshal(object)
+	if err != nil {
+		t.Fatalf("encode replay fixture: %v", err)
+	}
+	if err := schemas.ValidateJobJudgmentV1(out); err != nil {
+		t.Fatalf("replay fixture schema invalid: %v", err)
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(out); err != nil {
+		t.Fatalf("replay fixture parse invalid: %v", err)
+	}
+	return out
+}
+
+func postgresInsertRaw(t *testing.T, ctx context.Context, admin *pgx.Conn, raw []byte) {
+	t.Helper()
+	record, err := ParsePipelineJobJudgmentJSON(raw)
+	if err != nil {
+		t.Fatalf("parse insert fixture: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `INSERT INTO `+postgresIntegrationRelation+
+		` (judgment_id, job, domain, slot, observed_at, judgment) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
+		record.JudgmentID, record.Job, record.Domain, record.Slot, record.ObservedAt, string(raw)); err != nil {
+		t.Fatalf("insert postgres fixture: %v", err)
+	}
+}
+
+func postgresTruncate(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	if _, err := admin.Exec(ctx, `TRUNCATE TABLE `+postgresIntegrationRelation); err != nil {
+		t.Fatalf("truncate postgres fixture table: %v", err)
+	}
+}
+
+func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
+	readerDSN := os.Getenv("HEALTH_PG_READONLY_DSN")
+	adminDSN := os.Getenv("HEALTH_PG_ADMIN_DSN")
+	if readerDSN == "" || adminDSN == "" {
+		t.Skip("HEALTH_PG_READONLY_DSN/HEALTH_PG_ADMIN_DSN not configured; disposable PostgreSQL CI job supplies them")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("connect postgres admin fixture session: %v", err)
+	}
+	defer admin.Close(ctx)
+	source, err := NewPostgresPipelineJobJudgmentSource(ctx, readerDSN, postgresIntegrationRelation)
+	if err != nil {
+		t.Fatalf("open read-only postgres judgment source: %v", err)
+	}
+	defer source.Close()
+
+	t.Run("read_only_role_and_pool", func(t *testing.T) {
+		var readOnly string
+		if err := source.pool.QueryRow(ctx, `SHOW default_transaction_read_only`).Scan(&readOnly); err != nil {
+			t.Fatalf("read default_transaction_read_only: %v", err)
+		}
+		if readOnly != "on" {
+			t.Fatalf("default_transaction_read_only=%q want on", readOnly)
+		}
+		var super, createdb, createrole bool
+		if err := source.pool.QueryRow(ctx, `SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = current_user`).Scan(&super, &createdb, &createrole); err != nil {
+			t.Fatalf("inspect read-only role attributes: %v", err)
+		}
+		if super || createdb || createrole {
+			t.Fatalf("read-only account has elevated role attributes: super=%v createdb=%v createrole=%v", super, createdb, createrole)
+		}
+		var canInsert bool
+		if err := source.pool.QueryRow(ctx, `SELECT has_table_privilege(current_user, $1, 'INSERT')`, postgresIntegrationRelation).Scan(&canInsert); err != nil {
+			t.Fatalf("inspect table privileges: %v", err)
+		}
+		if canInsert {
+			t.Fatal("read-only account must not have INSERT privilege")
+		}
+		_, writeErr := source.pool.Exec(ctx, `INSERT INTO `+postgresIntegrationRelation+
+			` (judgment_id, job, domain, slot, observed_at, judgment) VALUES ('pg-write-probe','research_paper_collection','research','20261228T0600Z',now(),'{}'::jsonb)`)
+		if writeErr == nil {
+			t.Fatal("read-only pool must reject INSERT")
+		}
+		t.Logf("read_only=on super=false insert_privilege=false write_rejected=true")
+	})
+
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	slotTime := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+
+	t.Run("normal_history_0_1_1", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		base := postgresJudgmentRaw(t, "pg-normal-base", "20261227T0600Z",
+			time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+			"pg-normal-base-run", "success", "2026-12-27", 500, "")
+		failA := postgresJudgmentRaw(t, "pg-normal-a", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), "pg-normal-a-run", "failed", "", 0, "")
+		recoveryB := postgresJudgmentRaw(t, "pg-normal-b", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), "pg-normal-b-run", "success", "2026-12-28", 500, "pg-normal-a-run")
+		replayB := postgresRewriteReplayRaw(t, recoveryB, "pg-normal-b-replay", time.Date(2026, 12, 28, 9, 10, 0, 0, time.UTC))
+		for _, raw := range [][]byte{base, failA, recoveryB, replayB} {
+			postgresInsertRaw(t, ctx, admin, raw)
+		}
+		from := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			cutoff  time.Time
+			wantRec int
+		}{
+			{time.Date(2026, 12, 28, 6, 50, 0, 0, time.UTC), 0},
+			{time.Date(2026, 12, 28, 9, 5, 0, 0, time.UTC), 1},
+			{time.Date(2026, 12, 28, 9, 15, 0, 0, time.UTC), 1},
+		} {
+			query := PipelineJobHistoryQuery{Domain: "research", From: from, To: tc.cutoff, Limit: 200}
+			rows, err := source.LoadHistory(ctx, query)
+			if err != nil {
+				t.Fatalf("load normal history cutoff %s: %v", tc.cutoff.Format(time.RFC3339), err)
+			}
+			doc := EvaluatePipelineJobHistory(query, rows, tc.cutoff)
+			validateHistoryDocument(t, doc)
+			if doc.SlotSummary.Recovered != tc.wantRec {
+				t.Fatalf("normal history cutoff %s recovered=%d want %d summary=%+v", tc.cutoff.Format(time.RFC3339), doc.SlotSummary.Recovered, tc.wantRec, doc.SlotSummary)
+			}
+			t.Logf("normal_history cutoff=%s rows=%d recovered=%d", tc.cutoff.Format(time.RFC3339), len(rows), doc.SlotSummary.Recovered)
+		}
+	})
+
+	t.Run("conflicting_history_failed2_success2_links2_final_recovered1", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		base := postgresJudgmentRaw(t, "pg-conf-base", "20261227T0600Z",
+			time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+			"pg-conf-base-run", "success", "2026-12-27", 500, "")
+		failA := postgresJudgmentRaw(t, "pg-conf-a", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), "pg-conf-run-a", "failed", "", 0, "")
+		recoveryB := postgresJudgmentRaw(t, "pg-conf-b", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), "pg-conf-run-b", "success", "2026-12-28", 500, "pg-conf-run-a")
+		failureB := postgresJudgmentRaw(t, "pg-conf-b-fail", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 5, 0, 0, time.UTC), "pg-conf-run-b", "failed", "", 0, "")
+		recoveryC := postgresJudgmentRaw(t, "pg-conf-c", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC), "pg-conf-run-c", "success", "2026-12-28", 500, "pg-conf-run-a")
+		for _, raw := range [][]byte{base, failA, recoveryB, failureB, recoveryC} {
+			postgresInsertRaw(t, ctx, admin, raw)
+		}
+		query := PipelineJobHistoryQuery{Domain: "research", From: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), Limit: 200}
+		rows, err := source.LoadHistory(ctx, query)
+		if err != nil {
+			t.Fatalf("load conflicting history: %v", err)
+		}
+		failed, success, links := 0, 0, 0
+		for i := range rows {
+			rec := &rows[i]
+			if rec.Slot != "20261228T0600Z" {
+				continue
+			}
+			if rec.Execution.Outcome == pipelineJobOutcomeFailed {
+				failed++
+			}
+			if rec.Execution.Outcome == pipelineJobOutcomeSuccess {
+				success++
+			}
+			if len(pipelineRecoveryLinksFor(rec)) > 0 {
+				links++
+			}
+		}
+		if failed != 2 || success != 2 || links != 2 {
+			t.Fatalf("conflicting history fixture counts failed=%d success=%d links=%d want 2/2/2", failed, success, links)
+		}
+		doc := EvaluatePipelineJobHistory(query, rows, query.To)
+		validateHistoryDocument(t, doc)
+		if doc.SlotSummary.Recovered != 1 {
+			t.Fatalf("conflicting history final recovered=%d want 1 summary=%+v", doc.SlotSummary.Recovered, doc.SlotSummary)
+		}
+		t.Logf("conflict_history rows=%d failed=%d success=%d links=%d recovered=%d", len(rows), failed, success, links, doc.SlotSummary.Recovered)
+	})
+
+	t.Run("missing_table_disconnected_stale_are_unknown", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		staleRaw := postgresJudgmentRaw(t, "pg-stale", "20261225T0600Z",
+			time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
+			"pg-stale-run", "success", "2026-12-24", 500, "")
+		postgresInsertRaw(t, ctx, admin, staleRaw)
+		records, err := source.LoadFreshness(ctx, now)
+		if err != nil {
+			t.Fatalf("load stale freshness rows: %v", err)
+		}
+		staleDoc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, staleDoc)
+		if staleDoc.ReceiptState != "stale" || staleDoc.GatePassed {
+			t.Fatalf("stale data must be unknown: receipt=%s gate=%v summary=%+v", staleDoc.ReceiptState, staleDoc.GatePassed, staleDoc.Summary)
+		}
+		for _, domain := range staleDoc.Domains {
+			if domain.State != string(PipelineStateUnknown) || domain.Reason != "judgment_history_stale" {
+				t.Fatalf("stale domain %s state=%s reason=%s", domain.Domain, domain.State, domain.Reason)
+			}
+		}
+		missingSource, err := NewPostgresPipelineJobJudgmentSource(ctx, readerDSN, postgresIntegrationRelation+"_missing")
+		if err != nil {
+			t.Fatalf("open missing-table source: %v", err)
+		}
+		defer missingSource.Close()
+		_, missingErr := missingSource.LoadFreshness(ctx, now)
+		if !errors.Is(missingErr, ErrPipelineJudgmentUnavailable) {
+			t.Fatalf("missing table error=%v want unavailable", missingErr)
+		}
+		missingDoc := EvaluatePipelineJobFreshness(nil, missingErr, now)
+		validateStatusDocument(t, missingDoc)
+		if missingDoc.ReceiptState != "unavailable" || missingDoc.GatePassed {
+			t.Fatalf("missing table must be unavailable/blocked: receipt=%s gate=%v", missingDoc.ReceiptState, missingDoc.GatePassed)
+		}
+		brokenURL, err := url.Parse(readerDSN)
+		if err != nil {
+			t.Fatalf("parse read-only DSN for disconnect test: %v", err)
+		}
+		brokenURL.Host = "127.0.0.1:1"
+		brokenQuery := brokenURL.Query()
+		brokenQuery.Set("connect_timeout", "1")
+		brokenURL.RawQuery = brokenQuery.Encode()
+		disconnectedSource, disconnectErr := NewPostgresPipelineJobJudgmentSource(ctx, brokenURL.String(), postgresIntegrationRelation)
+		if disconnectedSource != nil {
+			disconnectedSource.Close()
+		}
+		if !errors.Is(disconnectErr, ErrPipelineJudgmentUnavailable) {
+			t.Fatalf("disconnected error=%v want unavailable", disconnectErr)
+		}
+		disconnectDoc := EvaluatePipelineJobFreshness(nil, disconnectErr, now)
+		validateStatusDocument(t, disconnectDoc)
+		if disconnectDoc.ReceiptState != "unavailable" || disconnectDoc.GatePassed {
+			t.Fatalf("disconnected source must be unavailable/blocked: receipt=%s gate=%v", disconnectDoc.ReceiptState, disconnectDoc.GatePassed)
+		}
+		closedSource, err := NewPostgresPipelineJobJudgmentSource(ctx, readerDSN, postgresIntegrationRelation)
+		if err != nil {
+			t.Fatalf("open source for closed-pool test: %v", err)
+		}
+		closedSource.Close()
+		_, closedErr := closedSource.LoadFreshness(ctx, now)
+		if !errors.Is(closedErr, ErrPipelineJudgmentUnavailable) {
+			t.Fatalf("closed connection error=%v want unavailable", closedErr)
+		}
+		t.Logf("stale_receipt=%s missing_receipt=%s disconnect_receipt=%s closed_error=unavailable", staleDoc.ReceiptState, missingDoc.ReceiptState, disconnectDoc.ReceiptState)
+	})
+
+	t.Run("history_31d_and_5000_row_caps", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		over := PipelineJobHistoryQuery{Domain: "research", From: now.Add(-31*24*time.Hour - time.Second), To: now, Limit: 10}
+		if _, err := source.LoadHistory(ctx, over); !errors.Is(err, ErrPipelineHistoryQueryInvalid) {
+			t.Fatalf("31d+1s query error=%v want ErrPipelineHistoryQueryInvalid", err)
+		}
+		exact := PipelineJobHistoryQuery{Domain: "research", From: now.Add(-31 * 24 * time.Hour), To: now, Limit: 10}
+		if _, err := source.LoadHistory(ctx, exact); err != nil {
+			t.Fatalf("exact 31d query rejected: %v", err)
+		}
+		capRaw := postgresJudgmentRaw(t, "pg-cap-template", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), "pg-cap-run", "success", "2026-12-28", 500, "")
+		insertSeries := func(from, to int) {
+			_, err := admin.Exec(ctx, `INSERT INTO `+postgresIntegrationRelation+`
+ (judgment_id, job, domain, slot, observed_at, judgment)
+SELECT 'pg-cap-' || lpad(g::text, 5, '0'), 'research_paper_collection', 'research', '20261228T0600Z', '2026-12-28T06:40:00Z'::timestamptz,
+       jsonb_set($1::jsonb, '{judgment_id}', to_jsonb('pg-cap-' || lpad(g::text, 5, '0')))
+FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
+			if err != nil {
+				t.Fatalf("insert cap fixture rows %d..%d: %v", from, to, err)
+			}
+		}
+		insertSeries(0, maxPipelineHistoryRows-1)
+		capQuery := PipelineJobHistoryQuery{Domain: "research", From: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), Limit: 200}
+		rows, err := source.LoadHistory(ctx, capQuery)
+		if err != nil {
+			t.Fatalf("load exactly 5000 rows: %v", err)
+		}
+		if len(rows) != maxPipelineHistoryRows {
+			t.Fatalf("loaded rows=%d want %d", len(rows), maxPipelineHistoryRows)
+		}
+		insertSeries(maxPipelineHistoryRows, maxPipelineHistoryRows)
+		if _, err := source.LoadHistory(ctx, capQuery); !errors.Is(err, ErrPipelineHistoryTooBroad) {
+			t.Fatalf("5001 rows error=%v want ErrPipelineHistoryTooBroad", err)
+		}
+		t.Logf("range_cap_31d=invalid_overflow exact_31d=ok rows_5000=ok rows_5001=too_broad")
+	})
+}

@@ -293,7 +293,33 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.Latest = &latest
 	}
 
-	if state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
+	baseline := latestCompleteBaselineExecution(executions, s.Definition, s.WindowFrom)
+	var baselineAsOf *time.Time
+	var baselineSlotDate time.Time
+	if baseline != nil {
+		asOf := baseline.Data.AsOf.UTC()
+		baselineAsOf = &asOf
+		baselineSlotDate = baseline.evaluationSlotTime(s.Definition).UTC()
+	}
+	pendingCandidate := state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused
+	hasUnresolvedConflict := false
+	if pendingCandidate {
+		for slotKey, conflicts := range s.conflicts {
+			for _, conflict := range conflicts {
+				if conflict.At.After(cutoff) {
+					continue
+				}
+				if !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, baselineAsOf, baselineSlotDate, s.Definition, cutoff, s.LoadedLower) {
+					hasUnresolvedConflict = true
+					break
+				}
+			}
+			if hasUnresolvedConflict {
+				break
+			}
+		}
+	}
+	if pendingCandidate && !hasUnresolvedConflict {
 		state.Mode = pipelineJobStateModePending
 		state.PendingRecord = state.Latest
 		return state
@@ -386,13 +412,8 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		return order[i].key < order[j].key
 	})
 
-	var lastGoodAsOf *time.Time
-	var lastGoodSlotDate time.Time
-	if baseline := latestCompleteBaselineExecution(executions, s.Definition, s.WindowFrom); baseline != nil {
-		asOf := baseline.Data.AsOf.UTC()
-		lastGoodAsOf = &asOf
-		lastGoodSlotDate = baseline.evaluationSlotTime(s.Definition).UTC()
-	}
+	lastGoodAsOf := baselineAsOf
+	lastGoodSlotDate := baselineSlotDate
 	coverageLower := s.LoadedLower
 
 	for _, plan := range order {

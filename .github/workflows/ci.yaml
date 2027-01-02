@@ -206,6 +206,11 @@ jobs:
           go vet ./...
           go test $GO_TEST_PACKAGES
           make manifest-verify
+      - name: Pipeline judgment replay and metadata regression names
+        if: needs.changes.outputs.run_go_unit == 'true'
+        run: |
+          set -euo pipefail
+          go test -trimpath -count=1 -v ./internal/health -run '^(TestReview18PartialLinkReplayAfterMergedRecoveryAndFailure|TestReview18ConflictMetadataUpdatesMergeWorstAndPrecedePending|TestRandomizedPartialReplayAndConflictMetadataInvariance|TestReview17RetransmissionCannotResurrectOldRecovery|TestReview17MergedRecoveryReplayAndRejectedLink|TestPMMetaReplayMetadataChangesDoNotCreateNewState|TestMetadataValidityUpdateUsesLatestValueOnlyAtOrAfterItsCutoff|TestPMReplay)$'
       - name: Full quality suite (race + compose config)
         if: needs.changes.outputs.run_go_race == 'true'
         run: make quality
@@ -215,6 +220,62 @@ jobs:
       - name: Visual evidence check
         if: needs.changes.outputs.run_visual == 'true'
         run: make visual
+
+  postgres-integration:
+    needs: changes
+    if: needs.changes.outputs.run_go_unit == 'true'
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_admin_pw
+          POSTGRES_DB: health_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d health_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 1.26.12
+      - name: Prepare disposable PostgreSQL contract schema and read-only role
+        env:
+          PG_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          READER_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::$READER_PASSWORD"
+          docker exec -i -e PGPASSWORD=postgres_ci_admin_pw "$PG_CONTAINER_ID"             psql -v ON_ERROR_STOP=1 -U postgres -d health_test -v reader_password="$READER_PASSWORD" <<'SQL'
+          CREATE SCHEMA dataops;
+          -- Current contract columns: judgment_id, job, domain, slot, observed_at, judgment.
+          -- Source: health reader SELECT contract and datapan-data #1778 producer JUDGMENT_INSERT_COLUMNS.
+          -- The datapan-data #1778 migration file is not present yet; when it lands, replace this DDL
+          -- with that canonical migration and record its source commit here and in the PR evidence.
+          CREATE TABLE dataops.pipeline_job_judgments (
+            judgment_id text PRIMARY KEY,
+            job text NOT NULL,
+            domain text NOT NULL,
+            slot text NOT NULL,
+            observed_at timestamptz NOT NULL,
+            judgment jsonb NOT NULL
+          );
+          CREATE ROLE health_reader LOGIN PASSWORD :'reader_password' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          GRANT CONNECT ON DATABASE health_test TO health_reader;
+          GRANT USAGE ON SCHEMA dataops TO health_reader;
+          GRANT SELECT ON dataops.pipeline_job_judgments TO health_reader;
+          SQL
+          echo "HEALTH_PG_READONLY_DSN=postgres://health_reader:${READER_PASSWORD}@127.0.0.1:5432/health_test?sslmode=disable" >> "$GITHUB_ENV"
+          echo "HEALTH_PG_ADMIN_DSN=postgres://postgres:postgres_ci_admin_pw@127.0.0.1:5432/health_test?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Read-only PostgreSQL judgment reader integration (verbose)
+        run: |
+          set -euo pipefail
+          go test -trimpath -count=1 -v ./internal/health -run '^TestPostgresIntegrationReadonlyPipelineJudgmentReader$'
 
   docker-smoke:
     needs: changes
@@ -265,7 +326,7 @@ jobs:
   # leave the `go` status check stuck in pending.
   go:
     if: always()
-    needs: [changes, review-gate, review-gate-base, review-gate-verify, governance, go-tests, docker-smoke, diagnostics]
+    needs: [changes, review-gate, review-gate-base, review-gate-verify, governance, go-tests, postgres-integration, docker-smoke, diagnostics]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate selective CI gate
@@ -280,6 +341,7 @@ jobs:
           RES_REVIEW_GATE_VERIFY: ${{ needs.review-gate-verify.result }}
           RES_GOVERNANCE: ${{ needs.governance.result }}
           RES_GO_TESTS: ${{ needs.go-tests.result }}
+          RES_POSTGRES_INTEGRATION: ${{ needs.postgres-integration.result }}
           RES_DOCKER: ${{ needs.docker-smoke.result }}
           RES_DIAGNOSTICS: ${{ needs.diagnostics.result }}
         run: |
@@ -293,6 +355,7 @@ jobs:
             echo "- review-gate-verify: \`${RES_REVIEW_GATE_VERIFY}\`"
             echo "- governance: \`${RES_GOVERNANCE}\`"
             echo "- go-tests: \`${RES_GO_TESTS}\`"
+            echo "- postgres-integration: \`${RES_POSTGRES_INTEGRATION}\`"
             echo "- docker-smoke: \`${RES_DOCKER}\`"
             echo "- diagnostics: \`${RES_DIAGNOSTICS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -323,6 +386,7 @@ jobs:
           for pair in \
             "governance:$RES_GOVERNANCE" \
             "go-tests:$RES_GO_TESTS" \
+            "postgres-integration:$RES_POSTGRES_INTEGRATION" \
             "docker-smoke:$RES_DOCKER" \
             "diagnostics:$RES_DIAGNOSTICS"; do
             name="${pair%%:*}"

@@ -387,7 +387,7 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 		}
 		return ev
 	}
-	if latest != nil && latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused {
+	if state.Mode == pipelineJobStateModePending {
 		ev.Verdict = pipelineJobVerdict{
 			Verdict:         pipelineVerdictPendingActivation,
 			State:           PipelineStatePaused,

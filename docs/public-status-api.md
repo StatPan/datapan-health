@@ -290,6 +290,14 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   provisioning remain platform-owned. The product `datapan` database does not
   yet contain `dataops.pipeline_job_judgments`; access is requested separately
   on infra #2985 (read-only Health account and private connection path only).
+- **Disposable PostgreSQL integration**: the reader contract columns are
+  `judgment_id`, `job`, `domain`, `slot`, `observed_at`, and `judgment`
+  (JSONB), with a single-column non-deferrable primary or unique key on
+  `judgment_id`. CI provisions a disposable PostgreSQL 16 instance and
+  exercises the real read-only reader with these columns. The canonical table
+  definition is owned by the `datapan-data` #1778 migration; until that
+  migration is published, CI uses these current contract columns and records
+  that the canonical migration source is not yet available.
 - **As-of state and history sweep**: all judging is derived from one as-of
   calculation. `state(T)` receives only observations at or before time `T`
   and computes interval verdicts, the previous healthy data-date baseline,
@@ -332,16 +340,19 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   form a conflict.
 - **Retransmission and metadata update removal runs before conflict detection
   and instant batching**: for each execution, a new observation whose full
-  comparison content and deduplicated recovery-link set equal an active
-  state's identity for that execution is not a new state, even when its
-  freshness validity or schedule values differ. Only validity and schedule
-  values are updated from the latest observation for that state; effective
-  time, history transitions, inter-execution ordering, and same-instant state
-  batches stay unchanged, regardless of how many copies arrive or whether a
-  later failure was already observed. The latest observation's values apply
-  only at and after its own observation time, so a query at an earlier cutoff
-  sees only the values received up to that cutoff. When multiple metadata
-  updates share one instant, the worse value is kept as below. `state_name`
+  comparison content equals an active state's content and whose deduplicated
+  recovery-link set is a subset of the links already held by that state is a
+  retransmission, even when its freshness validity or schedule values differ.
+  A link not already held by the current state is new evidence, not a
+  retransmission. Only validity and schedule values are updated from the
+  latest observation for that state; effective time, history transitions,
+  inter-execution ordering, and same-instant state batches stay unchanged,
+  regardless of how many copies arrive or whether a later failure was already
+  observed. The latest observation's values apply only at and after its own
+  observation time, so a query at an earlier cutoff sees only the values
+  received up to that cutoff. When multiple metadata updates share one
+  execution, slot, and instant, all of them are merged once into conservative
+  worst values rather than applied one by one in arrival order. `state_name`
   never affects this identity.
 - **Same-instant merge and conservative verdict metadata**: after
   retransmission removal, instantaneous batches are formed only by first
@@ -362,8 +373,10 @@ schemas of `/datapan/v1/pipelines`, `/datapan/v1/pipelines/gate`, and
   same-content success carrying only rejected recovery links does not cancel a
   previously confirmed recovery for that content; the rejected linkage stays
   as evidence, and without a prior confirmed recovery the slot is not counted
-  as recovered. These rules apply equally within one execution and across
-  multiple executions. A later ordinary success is not a
+  as recovered. Unresolved same-instant conflicts are evaluated before
+  pending-activation state handling, so a pause or activation schedule update
+  cannot hide a conflict. These rules apply equally within one execution and
+  across multiple executions. A later ordinary success is not a
   re-confirmation and does not resolve a conflict;
   the slot stays conflict-unknown with recovered count zero until a recovery
   observed strictly after the conflict has a matching original failure

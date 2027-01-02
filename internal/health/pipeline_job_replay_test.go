@@ -416,3 +416,284 @@ func TestRandomizedRetransmissionInvarianceAndNewFailure(t *testing.T) {
 	}
 	t.Logf("compared %d cutoff states; metadata changes %d", compareCount, validityChanged)
 }
+
+func TestReview18PartialLinkReplayAfterMergedRecoveryAndFailure(t *testing.T) {
+	rt := func(s string) time.Time { return reviewFixedTime(t, s) }
+	from, slot, obs, end := rt("2026-12-28T00:00:00Z"), rt("2026-12-28T06:00:00Z"), rt("2026-12-28T09:00:00Z"), rt("2026-12-28T12:00:00Z")
+	key := "20261228T0600Z"
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "review18-base", "success", "2026-12-27", 500, nil)
+	failA := researchTestRecord(t, key, slot, rt("2026-12-28T06:40:00Z"), "review18-a", "failed", "", 0, nil)
+	validB := sameInstantRecoveryRecord(t, key, slot, obs, "review18-b", "review18-a", false)
+	validB.JudgmentID = "review18-b-valid"
+	invalidB := sameInstantRecoveryRecord(t, key, slot, obs, "review18-b", "review18-missing", false)
+	invalidB.JudgmentID = "review18-b-invalid"
+	failC := researchTestRecord(t, key, slot, rt("2026-12-28T09:05:00Z"), "review18-c", "failed", "", 0, nil)
+	replayValid := validB
+	replayValid.JudgmentID = "review18-b-valid-replay"
+	replayValid.ObservedAt = obs.Add(10 * time.Minute)
+	replayValid.Execution.StateName = "Verified"
+	for _, tc := range []struct {
+		name string
+		rows []PipelineJobJudgment
+	}{
+		{"merged_valid_invalid_recovery_then_failure_then_valid_subset_replay", []PipelineJobJudgment{base, failA, validB, invalidB, failC, replayValid}},
+		{"merged_valid_invalid_recovery_then_valid_subset_replay_before_failure", []PipelineJobJudgment{base, failA, validB, invalidB, replayValid, failC}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hist, snap := sameInstantEvaluate(t, tc.rows, from, end, end, key, true)
+			t.Logf("snapshot=%+v", snap)
+			for _, ev := range hist.Events {
+				if ev.Slot == key {
+					t.Logf("transition %s %s recovered=%t", ev.ObservedAt, ev.Verdict, ev.Recovered)
+				}
+			}
+			if snap.Verdict != pipelineVerdictExecutionFailed || snap.Recovered || snap.CurrentCount != 0 || snap.HistoryCount != 0 {
+				t.Fatalf("subset replay must not resurrect recovered state after later failure: %+v", snap)
+			}
+		})
+	}
+}
+
+func withReview18Schedule(rec PipelineJobJudgment, lifecycle string) PipelineJobJudgment {
+	rec.Schedule.Lifecycle = lifecycle
+	if lifecycle == pipelineLifecycleRegisteredPaused {
+		rec.Schedule.DeploymentPaused = true
+		rec.Schedule.ScheduleActive = false
+	} else {
+		rec.Schedule.DeploymentPaused = false
+		rec.Schedule.ScheduleActive = true
+	}
+	return rec
+}
+
+func withReview18Expiry(rec PipelineJobJudgment, at time.Time) PipelineJobJudgment {
+	value := at.UTC()
+	rec.Validity.FreshnessValidUntil = &value
+	return rec
+}
+
+func TestReview18ConflictMetadataUpdatesMergeWorstAndPrecedePending(t *testing.T) {
+	rt := func(s string) time.Time { return reviewFixedTime(t, s) }
+	from, slot, end := rt("2026-12-28T00:00:00Z"), rt("2026-12-28T06:00:00Z"), rt("2026-12-28T12:00:00Z")
+	key := "20261228T0600Z"
+	base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), "review18-conf-base", "success", "2026-12-27", 500, nil)
+	s1 := researchTestRecord(t, key, slot, rt("2026-12-28T07:00:00Z"), "review18-conf-x", "success", "2026-12-28", 500, nil)
+	s1.JudgmentID = "review18-conf-s1"
+	f1 := researchTestRecord(t, key, slot, rt("2026-12-28T07:00:00Z"), "review18-conf-x", "failed", "", 0, nil)
+	f1.JudgmentID = "review18-conf-f1"
+	def := pipelineScheduledJobDefinitions["research_paper_collection"]
+
+	// Both conflict bases receive metadata updates at the same execution, slot,
+	// and instant: one carries paused schedule + early expiry, the other active
+	// schedule + late expiry. Worst metadata must combine activated schedule and
+	// early expiry in one step, independent of arrival order.
+	early := rt("2027-01-01T00:00:00Z")
+	late := rt("2027-01-04T00:00:00Z")
+	s2 := withReview18Expiry(withReview18Schedule(s1, pipelineLifecycleRegisteredPaused), early)
+	s2.JudgmentID = "review18-conf-s2"
+	s2.ObservedAt = rt("2026-12-28T07:05:00Z")
+	f2 := withReview18Expiry(withReview18Schedule(f1, pipelineLifecycleActivated), late)
+	f2.JudgmentID = "review18-conf-f2"
+	f2.ObservedAt = rt("2026-12-28T07:05:00Z")
+	variants := [][]PipelineJobJudgment{
+		{base, s1, f1, s2, f2},
+		{base, f1, s1, f2, s2},
+		{base, s2, f2, s1, f1},
+	}
+	var canonical string
+	for i, rows := range variants {
+		source := preparePipelineJobStateSource(rows, "research_paper_collection", def, from, from, end)
+		state := source.stateAt(end)
+		entry := state.SlotByKey[key]
+		if !entry.Classification.Conflict || entry.Result.Verdict != pipelineVerdictExecutionUnknown {
+			t.Fatalf("variant %d conflict metadata must stay conflict unknown: %+v", i, entry)
+		}
+		found := false
+		for j := range state.Executions {
+			exec := &state.Executions[j]
+			if exec.Key != "run:review18-conf-x" {
+				continue
+			}
+			found = true
+			if exec.Current.Schedule.Lifecycle != pipelineLifecycleActivated {
+				t.Fatalf("variant %d worst schedule must be activated: %+v", i, exec.Current.Schedule)
+			}
+			if exec.Current.Validity.FreshnessValidUntil == nil || !exec.Current.Validity.FreshnessValidUntil.Equal(early) {
+				t.Fatalf("variant %d worst validity must be earliest expiry: %v", i, exec.Current.Validity.FreshnessValidUntil)
+			}
+			ids := pipelineRecordJudgmentIDs(exec.Current)
+			for _, want := range []string{"review18-conf-s2", "review18-conf-f2"} {
+				if !containsReview18String(ids, want) {
+					t.Fatalf("variant %d missing update evidence %s in %v", i, want, ids)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("variant %d conflict execution missing", i)
+		}
+		ev := evaluateActiveJob("research_paper_collection", def, rows, from, end, end)
+		hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: end, Limit: 500}, rows, end)
+		validateHistoryDocument(t, hist)
+		sig := stringMustJSON(t, state.SlotByKey[key].Result) + "|" + ev.Verdict.Verdict + "|" + stringMustJSON(t, hist)
+		if ev.Verdict.Verdict != pipelineVerdictExecutionUnknown {
+			t.Fatalf("variant %d conflict hidden by job verdict %s", i, ev.Verdict.Verdict)
+		}
+		if i == 0 {
+			canonical = sig
+		} else if sig != canonical {
+			t.Fatalf("variant %d changed conflict output", i)
+		}
+	}
+
+	// A paused-only metadata update on the conflict state must not turn the
+	// unresolved conflict into pending_activation.
+	pausedUpdate := withReview18Schedule(s1, pipelineLifecycleRegisteredPaused)
+	pausedUpdate.JudgmentID = "review18-conf-paused-update"
+	pausedUpdate.ObservedAt = rt("2026-12-28T07:05:00Z")
+	pausedRows := []PipelineJobJudgment{base, s1, f1, pausedUpdate}
+	pausedSource := preparePipelineJobStateSource(pausedRows, "research_paper_collection", def, from, from, end)
+	pausedState := pausedSource.stateAt(end)
+	pausedEntry := pausedState.SlotByKey[key]
+	if !pausedEntry.Classification.Conflict || pausedEntry.Result.Verdict != pipelineVerdictExecutionUnknown {
+		t.Fatalf("conflict hidden before pending check: classification=%+v result=%+v", pausedEntry.Classification, pausedEntry.Result)
+	}
+	if pausedState.Mode == pipelineJobStateModePending {
+		t.Fatalf("conflict state must not enter pending_activation mode")
+	}
+	pausedEval := evaluateActiveJob("research_paper_collection", def, pausedRows, from, end, end)
+	if pausedEval.Verdict.Verdict != pipelineVerdictExecutionUnknown {
+		t.Fatalf("conflict hidden by pending job verdict: %+v", pausedEval.Verdict)
+	}
+}
+
+func TestRandomizedPartialReplayAndConflictMetadataInvariance(t *testing.T) {
+	rt := func(v string) time.Time { return reviewFixedTime(t, v) }
+	start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+	key := "20261228T0600Z"
+	def := pipelineScheduledJobDefinitions["research_paper_collection"]
+	q := func(rows []PipelineJobJudgment, at time.Time) string {
+		hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: start, To: at, Limit: 500}, rows, at)
+		ev := evaluateActiveJob("research_paper_collection", def, rows, start, at, at)
+		return stringMustJSON(t, hist) + "|" + stringMustJSON(t, ev.Verdict)
+	}
+	partialReplayChecks, conflictUpdateChecks := 0, 0
+	for seed := int64(1); seed <= 30; seed++ {
+		rng := rand.New(rand.NewSource(seed + 18000))
+		base := researchTestRecord(t, "20261227T0600Z", rt("2026-12-27T06:00:00Z"), rt("2026-12-27T06:40:00Z"), fmt.Sprintf("r18-base-%d", seed), "success", "2026-12-27", 500, nil)
+		failA := researchTestRecord(t, key, slot, rt("2026-12-28T06:40:00Z"), fmt.Sprintf("r18-a-%d", seed), "failed", "", 0, nil)
+		validB := sameInstantRecoveryRecord(t, key, slot, rt("2026-12-28T09:00:00Z"), fmt.Sprintf("r18-b-%d", seed), fmt.Sprintf("r18-a-%d", seed), false)
+		validB.JudgmentID = fmt.Sprintf("r18-b-valid-%d", seed)
+		invalidB := sameInstantRecoveryRecord(t, key, slot, rt("2026-12-28T09:00:00Z"), fmt.Sprintf("r18-b-%d", seed), "r18-missing", false)
+		invalidB.JudgmentID = fmt.Sprintf("r18-b-invalid-%d", seed)
+		rows := []PipelineJobJudgment{base, failA, validB, invalidB}
+		hasFailureC := seed%2 == 0
+		var latest time.Time
+		if hasFailureC {
+			atC := rt("2026-12-28T09:05:00Z").Add(time.Duration(rng.Intn(5)) * time.Minute)
+			failC := researchTestRecord(t, key, slot, atC, fmt.Sprintf("r18-c-%d", seed), "failed", "", 0, nil)
+			rows = append(rows, failC)
+			latest = atC
+		} else {
+			latest = rt("2026-12-28T09:00:00Z")
+		}
+		replayAt := latest.Add(time.Duration(1+rng.Intn(20)) * time.Minute)
+		replaySource := validB
+		if rng.Intn(2) == 0 {
+			replaySource = invalidB
+		}
+		replay := replaySource
+		replay.JudgmentID = fmt.Sprintf("r18-subset-replay-%d", seed)
+		replay.ObservedAt = replayAt
+		if rng.Intn(2) == 0 {
+			replay.Execution.StateName = "Verified"
+		}
+		withReplay := append(append([]PipelineJobJudgment(nil), rows...), replay)
+		rng.Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })
+		rng.Shuffle(len(withReplay), func(i, j int) { withReplay[i], withReplay[j] = withReplay[j], withReplay[i] })
+		for _, at := range []time.Time{replayAt, replayAt.Add(time.Minute), end} {
+			if q(rows, at) != q(withReplay, at) {
+				t.Fatalf("seed %d partial subset replay changed result at %s", seed, at.Format(time.RFC3339))
+			}
+			partialReplayChecks++
+		}
+		atAfterReplay := replayAt.Add(time.Minute)
+		ev := evaluateActiveJob("research_paper_collection", def, withReplay, start, atAfterReplay, atAfterReplay)
+		var slotResult *pipelineSlotResult
+		for i := range ev.Verdict.Slots {
+			if ev.Verdict.Slots[i].Slot == key {
+				slotResult = &ev.Verdict.Slots[i]
+			}
+		}
+		if slotResult == nil {
+			t.Fatalf("seed %d slot missing", seed)
+		}
+		if hasFailureC {
+			if slotResult.Verdict != pipelineVerdictExecutionFailed || slotResult.Recovered {
+				t.Fatalf("seed %d subset replay must keep later failure: %+v", seed, *slotResult)
+			}
+		} else if slotResult.Verdict != pipelineVerdictRecovered || !slotResult.Recovered {
+			t.Fatalf("seed %d subset replay must keep merged recovery: %+v", seed, *slotResult)
+		}
+
+		// Conflict state followed by differing schedule/validity metadata updates
+		// at one instant: worst schedule/validity must be order-independent and
+		// conflict must precede pending_activation.
+		xRun := fmt.Sprintf("r18-conf-x-%d", seed)
+		s1 := researchTestRecord(t, key, slot, rt("2026-12-28T07:00:00Z"), xRun, "success", "2026-12-28", 500, nil)
+		s1.JudgmentID = fmt.Sprintf("r18-conf-s1-%d", seed)
+		f1 := researchTestRecord(t, key, slot, rt("2026-12-28T07:00:00Z"), xRun, "failed", "", 0, nil)
+		f1.JudgmentID = fmt.Sprintf("r18-conf-f1-%d", seed)
+		updateAt := rt("2026-12-28T07:05:00Z").Add(time.Duration(rng.Intn(10)) * time.Minute)
+		early := rt("2027-01-01T00:00:00Z")
+		late := rt("2027-01-05T00:00:00Z")
+		s2 := withReview18Expiry(withReview18Schedule(s1, pipelineLifecycleRegisteredPaused), early)
+		s2.JudgmentID = fmt.Sprintf("r18-conf-s2-%d", seed)
+		s2.ObservedAt = updateAt
+		f2 := withReview18Expiry(withReview18Schedule(f1, pipelineLifecycleActivated), late)
+		f2.JudgmentID = fmt.Sprintf("r18-conf-f2-%d", seed)
+		f2.ObservedAt = updateAt
+		conflictRows := []PipelineJobJudgment{base, s1, f1, s2, f2}
+		shuffled := append([]PipelineJobJudgment(nil), conflictRows...)
+		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		cutoff := updateAt.Add(time.Minute)
+		sourceA := preparePipelineJobStateSource(conflictRows, "research_paper_collection", def, start, start, cutoff)
+		sourceB := preparePipelineJobStateSource(shuffled, "research_paper_collection", def, start, start, cutoff)
+		stateA, stateB := sourceA.stateAt(cutoff), sourceB.stateAt(cutoff)
+		if stringMustJSON(t, stateA.SlotByKey[key].Result) != stringMustJSON(t, stateB.SlotByKey[key].Result) ||
+			stateA.SlotByKey[key].Result.Verdict != pipelineVerdictExecutionUnknown || !stateA.SlotByKey[key].Classification.Conflict {
+			t.Fatalf("seed %d conflict metadata update output not invariant/conflict", seed)
+		}
+		for _, state := range []pipelineJobState{stateA, stateB} {
+			for i := range state.Executions {
+				if state.Executions[i].Key != "run:"+xRun {
+					continue
+				}
+				current := state.Executions[i].Current
+				if current.Schedule.Lifecycle != pipelineLifecycleActivated ||
+					current.Validity.FreshnessValidUntil == nil || !current.Validity.FreshnessValidUntil.Equal(early) {
+					t.Fatalf("seed %d worst metadata not merged: schedule=%+v validity=%v", seed, current.Schedule, current.Validity.FreshnessValidUntil)
+				}
+			}
+		}
+		evConflict := evaluateActiveJob("research_paper_collection", def, shuffled, start, cutoff, cutoff)
+		if evConflict.Verdict.Verdict != pipelineVerdictExecutionUnknown {
+			t.Fatalf("seed %d conflict hidden by job verdict %s", seed, evConflict.Verdict.Verdict)
+		}
+		conflictUpdateChecks++
+	}
+	if partialReplayChecks == 0 || conflictUpdateChecks == 0 {
+		t.Fatal("randomized review18 checks did not run")
+	}
+	t.Logf("partial replay checks=%d conflict metadata checks=%d", partialReplayChecks, conflictUpdateChecks)
+}
+
+func containsReview18String(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
