@@ -535,7 +535,14 @@ release gate and `/datapan/services/` keep their existing shapes.
   remains unknown, and a more recent baseline-missing slot still blocks the
   healthy override. Leading baseline-missing is ranked below actual faults,
   recovery warnings, and later healthy evidence; `awaiting_first_execution`
-  ranks above plain healthy and below real outcomes. An unreadable or invalid
+  ranks above plain healthy and below real outcomes. For schedules whose
+  consecutive expected slots can be more than seven days apart (monthly and
+  month-end pinned jobs), the read-only source additionally selects only the
+  single expected slot directly before the earliest expected slot in the
+  evaluation window. Those baseline-only rows seed the date comparison but are
+  excluded from current executions, slot plans, history events, counts, alerts,
+  and gate evidence; a missing, failed, unverified, or conflicting prior slot
+  leaves the next slot baseline-missing unknown. An unreadable or invalid
   source fails closed with `receipt_state: unavailable` / `invalid`, `unknown`
   domains, and a blocked gate; the release gate also blocks requested domains
   whenever `receipt_state` is not `fresh`.

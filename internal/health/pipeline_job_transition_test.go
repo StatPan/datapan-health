@@ -553,14 +553,20 @@ func TestTransitionMonthlyJobWaitingAndMissing(t *testing.T) {
 		"transition-monthly-second", "transition-monthly-second-run", nextMonth, transitionTime(t, "2027-02-10T06:10:00Z"), "success", "2027-02-10", "")
 	secondNow := transitionTime(t, "2027-02-10T09:00:00Z")
 	evSecond := evaluateActiveJob("realestate_apt_trade_collection", def, []PipelineJobJudgment{first, second}, secondNow.Add(-pipelineJobStatusLookback), secondNow, secondNow)
-	if evSecond.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evSecond.Verdict.State != PipelineStateUnknown || evSecond.Verdict.Reason != pipelineReasonDataDateBaselineOutsideCoverage {
-		t.Fatalf("monthly next slot without loaded prior-month baseline=%+v", evSecond.Verdict)
+	if evSecond.Verdict.Verdict != pipelineVerdictHealthy || evSecond.Verdict.State != PipelineStateHealthy || evSecond.Verdict.Reason != "healthy" {
+		t.Fatalf("monthly next slot with prior-month baseline=%+v", evSecond.Verdict)
+	}
+	if evSecond.Verdict.ExpectedSlots != 1 || evSecond.Verdict.HealthySlots != 1 || evSecond.Verdict.UnknownSlots != 0 {
+		t.Fatalf("prior-month baseline must not count as current slot: %+v", evSecond.Verdict)
 	}
 	monthHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "realestate", From: secondNow.Add(-pipelineJobStatusLookback), To: secondNow, Limit: 100}, []PipelineJobJudgment{first, second}, secondNow)
 	validateHistoryDocument(t, monthHistory)
 	transitionHistoryEvent(t, monthHistory, func(e PipelineJobHistoryEvent) bool {
-		return e.Slot == "20270210T0600Z" && e.Verdict == pipelineVerdictDataDateBaselineMissing
+		return e.Slot == "20270210T0600Z" && e.Verdict == pipelineVerdictHealthy && e.EventType == "slot_healthy"
 	})
+	if monthHistory.SlotSummary.Expected != 1 || monthHistory.SlotSummary.Healthy != 1 || monthHistory.SlotSummary.Unknown != 0 {
+		t.Fatalf("monthly history should count only current window slot: %+v", monthHistory.SlotSummary)
+	}
 }
 
 func TestTransitionPausedJobsRemainPaused(t *testing.T) {

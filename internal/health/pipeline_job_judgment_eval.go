@@ -755,10 +755,24 @@ func EvaluatePipelineJobFreshness(records []PipelineJobJudgment, sourceErr error
 	evals := evaluateAllJobs(records, from, now, now)
 	var latestObserved time.Time
 	observedAny := false
+	loadedLower := pipelineLoadedCoverageLower(from)
+	baselineSupport := map[string]map[string]time.Time{}
 	for i := range records {
 		rec := &records[i]
 		if rec.ObservedAt.After(now) {
 			continue
+		}
+		if rec.ObservedAt.UTC().Before(loadedLower) {
+			support, seen := baselineSupport[rec.Job]
+			if !seen {
+				if definition, ok := pipelineScheduledJobDefinitions[rec.Job]; ok {
+					support = pipelinePriorBaselineSupportSlots(rec.Job, definition, from, from, now)
+				}
+				baselineSupport[rec.Job] = support
+			}
+			if _, ok := support[rec.Slot]; ok {
+				continue
+			}
 		}
 		if rec.ObservedAt.After(latestObserved) {
 			latestObserved = rec.ObservedAt

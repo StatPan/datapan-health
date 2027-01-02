@@ -82,6 +82,47 @@ func postgresJudgmentRaw(t *testing.T, judgmentID, slot string, scheduledFor, ob
 	return raw
 }
 
+func postgresRealestateRaw(t *testing.T, judgmentID string, scheduledFor, observedAt time.Time, runID, dataAsOf string) []byte {
+	t.Helper()
+	const job = "realestate_apt_trade_collection"
+	const domain = "realestate"
+	slot := pipelineSlotKey(scheduledFor)
+	storage := map[string]any{
+		"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("f", 64),
+		"stored_at": observedAt.Add(-5 * time.Minute).UTC().Format(time.RFC3339), "rows": int64(120),
+		"location_class": "hf_bucket", "expected_outputs": int64(1), "complete_outputs": int64(1), "zero_row_outputs": int64(0),
+	}
+	execution := map[string]any{
+		"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED", "outcome": "success",
+		"scheduled_for": scheduledFor.UTC().Format(time.RFC3339), "started_at": scheduledFor.UTC().Format(time.RFC3339),
+		"ended_at": scheduledFor.Add(5 * time.Minute).UTC().Format(time.RFC3339), "auto_scheduled": true,
+	}
+	overrides := map[string]any{
+		"schema": "datapan.job-judgment/v1", "judgment_id": judgmentID, "job": job,
+		"flow_name": "datapan-job-" + job, "deployment_name": job, "domain": domain, "slot": slot,
+		"observed_at": observedAt.UTC().Format(time.RFC3339),
+		"execution":   execution, "storage": storage,
+		"data": map[string]any{"as_of": dataAsOf, "as_of_basis": "synthetic_unit", "row_count": int64(120)},
+		"schedule": map[string]any{
+			"cron": "0 6 10 * *", "timezone": "UTC", "approved_state": "active", "deployment_paused": false,
+			"schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-23T07:21:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": observedAt.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339),
+			"grace_seconds":         int64(7200),
+			"next_scheduled_at":     scheduledFor.AddDate(0, 1, 0).UTC().Format(time.RFC3339),
+		},
+	}
+	raw := makeJudgmentJSON(t, overrides)
+	if err := schemas.ValidateJobJudgmentV1(raw); err != nil {
+		t.Fatalf("postgres monthly fixture schema invalid: %v", err)
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(raw); err != nil {
+		t.Fatalf("postgres monthly fixture parse invalid: %v", err)
+	}
+	return raw
+}
+
 func postgresRewriteReplayRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time) []byte {
 	t.Helper()
 	var object map[string]any
@@ -208,6 +249,55 @@ func TestPostgresIntegrationReadonlyPipelineJudgmentReader(t *testing.T) {
 			}
 			t.Logf("normal_history cutoff=%s rows=%d recovered=%d", tc.cutoff.Format(time.RFC3339), len(rows), doc.SlotSummary.Recovered)
 		}
+	})
+
+	t.Run("monthly_prior_baseline_slot_is_loaded_for_freshness_and_history", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		janSlot := time.Date(2027, 1, 10, 6, 0, 0, 0, time.UTC)
+		febSlot := time.Date(2027, 2, 10, 6, 0, 0, 0, time.UTC)
+		janRaw := postgresRealestateRaw(t, "pg-monthly-jan", janSlot, janSlot.Add(10*time.Minute), "pg-monthly-jan-run", "2027-01-10")
+		febRaw := postgresRealestateRaw(t, "pg-monthly-feb", febSlot, febSlot.Add(10*time.Minute), "pg-monthly-feb-run", "2027-02-10")
+		postgresInsertRaw(t, ctx, admin, janRaw)
+		postgresInsertRaw(t, ctx, admin, febRaw)
+		febNow := time.Date(2027, 2, 10, 9, 0, 0, 0, time.UTC)
+		rows, err := source.LoadFreshness(ctx, febNow)
+		if err != nil {
+			t.Fatalf("load monthly freshness rows: %v", err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("monthly freshness rows=%d want 2 slots=%v", len(rows), func() []string {
+				out := make([]string, 0, len(rows))
+				for i := range rows {
+					out = append(out, rows[i].Slot)
+				}
+				return out
+			}())
+		}
+		status := EvaluatePipelineJobFreshness(rows, nil, febNow)
+		validateStatusDocument(t, status)
+		realestate := transitionDomain(t, status, "realestate")
+		if realestate.State != PipelineStateHealthy || realestate.Reason != "healthy" {
+			t.Fatalf("postgres monthly freshness realestate=%+v", realestate)
+		}
+		if gate := EvaluatePipelineReleaseGate(status, []string{"realestate"}); !gate.GatePassed {
+			t.Fatalf("postgres monthly freshness gate=%+v", gate)
+		}
+		query := PipelineJobHistoryQuery{Domain: "realestate", From: febNow.Add(-pipelineJobStatusLookback), To: febNow, Limit: 100}
+		historyRows, err := source.LoadHistory(ctx, query)
+		if err != nil {
+			t.Fatalf("load monthly history rows: %v", err)
+		}
+		if len(historyRows) != 2 {
+			t.Fatalf("monthly history rows=%d want 2", len(historyRows))
+		}
+		history := EvaluatePipelineJobHistory(query, historyRows, febNow)
+		validateHistoryDocument(t, history)
+		if history.SlotSummary.Expected != 1 || history.SlotSummary.Healthy != 1 || history.SlotSummary.Unknown != 0 {
+			t.Fatalf("postgres monthly history summary=%+v", history.SlotSummary)
+		}
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20270210T0600Z" && e.Verdict == pipelineVerdictHealthy
+		})
 	})
 
 	t.Run("conflicting_history_failed2_success2_links2_final_recovered1", func(t *testing.T) {
