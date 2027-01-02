@@ -377,12 +377,87 @@ func TestBaselineExcludesPreActivationWindowSeed(t *testing.T) {
 		"preactivation-target", "preactivation-target-run", rt("2026-12-24T16:00:00Z"), rt("2026-12-24T16:10:00Z"),
 		"success", "2026-12-24", "")
 	now := rt("2026-12-24T20:00:00Z")
-	for _, start := range []time.Time{rt("2026-12-24T04:00:00Z"), rt("2026-12-21T00:00:00Z")} {
-		ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{preActivation, target}, start, now, now)
-		targetSlot := baselineTestSlotResult(t, ev, "20261224T1600Z")
-		if targetSlot.Verdict != pipelineVerdictDataDateBaselineMissing || targetSlot.State != PipelineStateUnknown {
-			t.Fatalf("pre-activation slot became baseline for start=%s: %+v", start.Format(time.RFC3339), targetSlot)
-		}
-		t.Logf("baseline_pre_activation_excluded start=%s verdict=%s reason=%s", start.Format(time.RFC3339), targetSlot.Verdict, targetSlot.Reason)
+	start := rt("2026-12-24T04:00:00Z")
+	ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{preActivation, target}, start, now, now)
+	targetSlot := baselineTestSlotResult(t, ev, "20261224T1600Z")
+	if targetSlot.Verdict != pipelineVerdictDataDateBaselineMissing || targetSlot.State != PipelineStateUnknown {
+		t.Fatalf("pre-activation slot became baseline for start=%s: %+v", start.Format(time.RFC3339), targetSlot)
 	}
+	t.Logf("baseline_pre_activation_excluded start=%s verdict=%s reason=%s", start.Format(time.RFC3339), targetSlot.Verdict, targetSlot.Reason)
+}
+
+func TestHistoryQueryIncludingPreActivationStart(t *testing.T) {
+	rt := func(v string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatalf("parse time %s: %v", v, err)
+		}
+		return parsed
+	}
+	const job = "support_program_collection"
+	definition := pipelineScheduledJobDefinitions[job]
+	preActivation := baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul",
+		"history-preactivation-seed", "history-preactivation-seed-run", rt("2026-12-22T16:00:00Z"), rt("2026-12-22T16:10:00Z"),
+		"success", "2026-12-22", "")
+	target := baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul",
+		"history-preactivation-target", "history-preactivation-target-run", rt("2026-12-24T16:00:00Z"), rt("2026-12-24T16:10:00Z"),
+		"success", "2026-12-24", "")
+	rows := []PipelineJobJudgment{preActivation, target}
+	now := rt("2026-12-24T20:00:00Z")
+	earlyFrom := rt("2026-12-21T00:00:00Z")
+	earlyHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "support", From: earlyFrom, To: now, Limit: 100}, rows, now)
+	validateHistoryDocument(t, earlyHistory)
+	sawEarlySpecial := false
+	var earlyTarget *PipelineJobHistoryEvent
+	for i := range earlyHistory.Events {
+		event := earlyHistory.Events[i]
+		if event.Verdict == pipelineVerdictScheduleHistoryUnknown {
+			sawEarlySpecial = true
+		}
+		if event.Slot == "20261224T1600Z" {
+			copyEvent := event
+			earlyTarget = &copyEvent
+		}
+	}
+	if !sawEarlySpecial {
+		t.Fatalf("early-start history missing pre-existing schedule_history_unknown marker: %+v", earlyHistory.Events)
+	}
+	if earlyTarget == nil || earlyTarget.Verdict != pipelineVerdictDataDateBaselineMissing {
+		t.Fatalf("post-activation slot history should remain visible and baseline-missing: events=%+v", earlyHistory.Events)
+	}
+	afterFrom := rt("2026-12-24T04:00:00Z")
+	afterHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "support", From: afterFrom, To: now, Limit: 100}, rows, now)
+	validateHistoryDocument(t, afterHistory)
+	sawAfterSpecial := false
+	var afterTarget *PipelineJobHistoryEvent
+	for i := range afterHistory.Events {
+		event := afterHistory.Events[i]
+		if event.Verdict == pipelineVerdictScheduleHistoryUnknown {
+			sawAfterSpecial = true
+		}
+		if event.Slot == "20261224T1600Z" {
+			copyEvent := event
+			afterTarget = &copyEvent
+		}
+	}
+	if sawAfterSpecial {
+		t.Fatalf("known-schedule-start history unexpectedly reported schedule_history_unknown: %+v", afterHistory.Events)
+	}
+	if afterTarget == nil || afterTarget.Verdict != earlyTarget.Verdict || afterTarget.EventType != earlyTarget.EventType {
+		t.Fatalf("query start changed post-activation slot history: early=%+v after=%+v", earlyTarget, afterTarget)
+	}
+	earlyActive := evaluateActiveJob(job, definition, rows, earlyFrom, now, now)
+	if earlyActive.Verdict.Verdict != pipelineVerdictScheduleHistoryUnknown || len(earlyActive.Verdict.Slots) != 0 {
+		t.Fatalf("early active job status changed: %+v", earlyActive.Verdict)
+	}
+	afterActive := evaluateActiveJob(job, definition, rows, afterFrom, now, now)
+	afterActiveSlot := baselineTestSlotResult(t, afterActive, "20261224T1600Z")
+	if afterActiveSlot.Verdict != afterTarget.Verdict {
+		t.Fatalf("active/history post-activation disagreement: active=%+v history=%+v", afterActiveSlot, afterTarget)
+	}
+	t.Logf("history_preactivation_start early_events=%d early_summary=%+v early_target=%s/%s after_events=%d after_summary=%+v after_target=%s/%s early_active=%s/%d after_active=%s",
+		len(earlyHistory.Events), earlyHistory.SlotSummary, earlyTarget.Verdict, earlyTarget.EventType,
+		len(afterHistory.Events), afterHistory.SlotSummary, afterTarget.Verdict, afterTarget.EventType,
+		earlyActive.Verdict.Verdict, len(earlyActive.Verdict.Slots), afterActiveSlot.Verdict)
 }

@@ -425,6 +425,12 @@ func TestBaselineSlotCacheMatchesFreshAcrossTimeline(t *testing.T) {
 	features := map[string]int{}
 	comparisons := 0
 	differences := 0
+	forwardCompared := 0
+	deadlineBeforeCompared := 0
+	deadlineAfterCompared := 0
+	rewindCompared := 0
+	rewindForwardCompared := 0
+	repeatCompared := 0
 	const histories = 40
 	for seed := 0; seed < histories; seed++ {
 		rng := rand.New(rand.NewSource(20270202 + int64(seed)))
@@ -437,6 +443,13 @@ func TestBaselineSlotCacheMatchesFreshAcrossTimeline(t *testing.T) {
 		if includePreActivation {
 			slotsForDeadlines = append(slotsForDeadlines, baseSlots[0].Add(-48*time.Hour))
 		}
+		deadlineBeforeTimes := map[int64]bool{}
+		deadlineAfterTimes := map[int64]bool{}
+		for _, slotTime := range slotsForDeadlines {
+			deadline := slotTime.Add(pipelineJobMissingGrace)
+			deadlineBeforeTimes[deadline.Add(-time.Nanosecond).UnixNano()] = true
+			deadlineAfterTimes[deadline.Add(time.Nanosecond).UnixNano()] = true
+		}
 		points := baselineTimelinePoints(rows, slotsForDeadlines, maxCutoff)
 		cachedSource := preparePipelineJobStateSource(rows, job, definition, windowFrom, windowFrom, maxCutoff)
 		newFreshSource := func() pipelineJobStateSource {
@@ -447,6 +460,22 @@ func TestBaselineSlotCacheMatchesFreshAcrossTimeline(t *testing.T) {
 			freshSource := newFreshSource()
 			freshState := freshSource.stateAt(at)
 			comparisons++
+			if deadlineBeforeTimes[at.UnixNano()] {
+				deadlineBeforeCompared++
+			}
+			if deadlineAfterTimes[at.UnixNano()] {
+				deadlineAfterCompared++
+			}
+			switch phase {
+			case "forward":
+				forwardCompared++
+			case "rewind":
+				rewindCompared++
+			case "rewind_forward":
+				rewindForwardCompared++
+			case "repeat":
+				repeatCompared++
+			}
 			if differs, detail := baselineStatesDiffer(cachedState, freshState); differs {
 				differences++
 				t.Errorf("cache mismatch seed=%d phase=%s at=%s detail=%s", seed, phase, at.UTC().Format(time.RFC3339Nano), detail)
@@ -456,16 +485,14 @@ func TestBaselineSlotCacheMatchesFreshAcrossTimeline(t *testing.T) {
 		for _, at := range points {
 			_ = compareAt("forward", at)
 		}
-		features["deadline_before"] += histories * len(slotsForDeadlines)
-		features["deadline_after"] += histories * len(slotsForDeadlines)
 		rewindAt := points[len(points)/2]
 		_ = compareAt("rewind", rewindAt)
 		_ = compareAt("rewind_forward", points[len(points)-1])
 		_ = compareAt("repeat", points[len(points)-1])
-		features["rewind"] += histories
 	}
-	t.Logf("baseline_cache_summary histories=%d comparisons=%d differences=%d deadline_before=%d deadline_after=%d conflict=%d moved_execution=%d late_recovery=%d rewind=%d",
-		histories, comparisons, differences, features["deadline_before"], features["deadline_after"], features["conflict"], features["moved_execution"], features["late_recovery"], features["rewind"])
+	t.Logf("baseline_cache_summary histories=%d comparisons=%d differences=%d forward=%d deadline_before=%d deadline_after=%d rewind=%d rewind_forward=%d repeat=%d conflict_histories=%d moved_execution_histories=%d late_recovery_histories=%d",
+		histories, comparisons, differences, forwardCompared, deadlineBeforeCompared, deadlineAfterCompared, rewindCompared, rewindForwardCompared, repeatCompared,
+		features["conflict"], features["moved_execution"], features["late_recovery"])
 	if differences != 0 {
 		t.Fatalf("cache reuse differed from fresh state in %d comparisons", differences)
 	}
