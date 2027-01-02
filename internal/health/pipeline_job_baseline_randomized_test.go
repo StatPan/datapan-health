@@ -74,7 +74,7 @@ func legacyTestBaselineOutcomes(source *pipelineJobStateSource, state pipelineJo
 		if source.conflicts != nil {
 			slotConflict, hasSlotConflict = source.latestConflictAtOrBefore(slot.Key, cutoff)
 		}
-		classification := classifyPipelineSlotState(slot.Key, slot.SlotTime, slotExecutions, prevAsOf, lastGoodSlotDate, source.Definition, cutoff, source.LoadedLower, slotConflict, hasSlotConflict)
+		classification := classifyPipelineSlotState(slot.Key, slot.SlotTime, slotExecutions, prevAsOf, lastGoodSlotDate, source.Definition, cutoff, source.LoadedLower, slotConflict, hasSlotConflict, nil)
 		outcomes[slot.Key] = legacyTestBaselineOutcome{input: input, result: classification.Result}
 
 		updateBaseline := true

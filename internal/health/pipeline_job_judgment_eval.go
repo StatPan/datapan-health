@@ -61,6 +61,7 @@ type pipelineSlotResult struct {
 	RecoveryLink        string
 	OriginalSlotStorage string
 	ServiceReflection   string
+	DataAdvanced        *bool
 }
 
 type pipelineJobEvaluation struct {
@@ -73,7 +74,29 @@ type pipelineJobEvaluation struct {
 }
 
 func (j pipelineJobEvaluation) publicStatus() (string, string, string, string) {
-	return j.Verdict.State, j.Verdict.Severity, j.Verdict.Reason, j.Verdict.Verdict
+	return j.Verdict.State, j.Verdict.Severity, pipelinePublicReason(j.Verdict.Reason), j.Verdict.Verdict
+}
+
+// pipelinePublicReason maps v2 internal judgment reasons to the existing
+// public freshness reason vocabulary at the same severity. Public reason
+// wording stays unchanged until a separately approved schema change.
+func pipelinePublicReason(reason string) string {
+	switch reason {
+	case v2ReasonPublicationWaiting:
+		return "healthy"
+	case v2ReasonPublicationOverdue:
+		return "data_date_stalled_warn"
+	case v2ReasonDataDateRegressed:
+		return "data_date_stalled"
+	case v2ReasonCollectionFailed:
+		return "execution_failed"
+	case v2ReasonCollectionIncompat, v2ReasonRowCountSharpDrop:
+		return "incomplete_expected_outputs"
+	case v2ReasonRowCountDropUnknown:
+		return "storage_completeness_unknown"
+	default:
+		return reason
+	}
 }
 
 // pipelineTargetReferenceTime derives the expected reference time inside the
@@ -135,7 +158,7 @@ func pipelineJobSlotTimeKey(t time.Time) string {
 	return t.UTC().Format("20060102T1504Z")
 }
 
-func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *time.Time, previousSlotDate time.Time, definition pipelineJobDefinition, now time.Time) (verdict, state, severity, reason string) {
+func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *time.Time, previousSlotDate time.Time, definition pipelineJobDefinition, now time.Time, v2Baselines ...*pipelineV2Baseline) (verdict, state, severity, reason string) {
 	if record == nil {
 		return pipelineVerdictInvalid, PipelineStateUnknown, PipelineSeverityUnknown, "judgment_missing"
 	}
@@ -224,6 +247,13 @@ func pipelineVerdictFromExecution(record *PipelineJobJudgment, previousAsOf *tim
 		if !found {
 			return pipelineVerdictExecutionSucceededZeroRows, PipelineStateProjectionStalled, PipelineSeverityCritical, "target_reference_time_missing"
 		}
+	}
+	if record.isV2() {
+		var v2Baseline *pipelineV2Baseline
+		if len(v2Baselines) > 0 {
+			v2Baseline = v2Baselines[0]
+		}
+		return pipelineV2VerdictFromRecord(record, v2Baseline, now)
 	}
 	if record.Data.AsOf == nil {
 		return pipelineVerdictDataDateMissing, PipelineStateUnknown, PipelineSeverityUnknown, "data_as_of_missing"
@@ -663,26 +693,55 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		verdict.Reason = chosen.Reason
 	}
 	verdict.DataAdvanced = dataAdvancedForSlots(slots)
+	if verdict.DataAdvanced != nil && !*verdict.DataAdvanced && len(slots) > 0 {
+		allWaiting := true
+		for _, slot := range slots {
+			if slot.Verdict != pipelineVerdictHealthy || slot.Reason != v2ReasonPublicationWaiting {
+				allWaiting = false
+				break
+			}
+		}
+		if allWaiting {
+			verdict.Reason = v2ReasonPublicationWaiting
+		}
+	}
 	return verdict
 }
 
 func dataAdvancedForSlots(slots []pipelineSlotResult) *bool {
 	hasFault := false
-	hasHealthy := false
+	hasLegacyHealthy := false
+	v2Seen := false
+	v2Advanced := false
 	for _, slot := range slots {
 		switch slot.Verdict {
 		case pipelineVerdictHealthy:
-			hasHealthy = true
+			if slot.DataAdvanced != nil {
+				v2Seen = true
+				if *slot.DataAdvanced {
+					v2Advanced = true
+				}
+			} else {
+				hasLegacyHealthy = true
+			}
 		case pipelineVerdictRecovered, pipelineVerdictMissingExecutionFilled, pipelineVerdictDataDateStalled:
 			hasFault = true
-			hasHealthy = true
+			hasLegacyHealthy = true
 		}
 	}
 	if hasFault {
 		value := false
 		return &value
 	}
-	if hasHealthy {
+	if v2Seen {
+		if v2Advanced || hasLegacyHealthy {
+			value := true
+			return &value
+		}
+		value := false
+		return &value
+	}
+	if hasLegacyHealthy {
 		value := true
 		return &value
 	}
@@ -1019,7 +1078,7 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 	if chosenSet {
 		status.State = chosen.State
 		status.Severity = chosen.Severity
-		status.Reason = chosen.Reason
+		status.Reason = pipelinePublicReason(chosen.Reason)
 	}
 	if pausedJobs == len(jobs) {
 		status.State = PipelineStatePaused

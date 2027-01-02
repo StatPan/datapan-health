@@ -41,7 +41,7 @@ func pipelineObservationLess(a, b *PipelineJobJudgment) bool {
 // target. Same-instant observations are never ordered by judgment_id; if the
 // earliest fault instant itself holds differing fault results, the original
 // verdict is conflict-unknown rather than an arbitrary pick.
-func earlierFaultBeforeTarget(executions []pipelineJobExecution, target *PipelineJobJudgment, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time) (string, bool) {
+func earlierFaultBeforeTarget(executions []pipelineJobExecution, target *PipelineJobJudgment, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, v2Baseline *pipelineV2Baseline) (string, bool) {
 	var earliestTime time.Time
 	verdicts := map[string]bool{}
 	found := false
@@ -54,7 +54,7 @@ func earlierFaultBeforeTarget(executions []pipelineJobExecution, target *Pipelin
 			if target != nil && !other.ObservedAt.Before(target.ObservedAt) {
 				continue
 			}
-			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevSlotDate, definition, now)
+			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevSlotDate, definition, now, v2Baseline)
 			if !isHistoricalFaultVerdict(verdict) {
 				continue
 			}
@@ -114,7 +114,7 @@ type pipelineSlotClassification struct {
 // verified success for the same expected slot that can re-confirm an already
 // recovered slot without downgrading it: success outcome with complete
 // verified storage, normal healthy data judgment, and no recovery claim.
-func pipelineExecutionIsVerifiedReconfirmation(execution *pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time) bool {
+func pipelineExecutionIsVerifiedReconfirmation(execution *pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, v2Baseline *pipelineV2Baseline) bool {
 	if execution == nil {
 		return false
 	}
@@ -128,12 +128,12 @@ func pipelineExecutionIsVerifiedReconfirmation(execution *pipelineJobExecution, 
 	if !pipelineExecutionMatchesSlotKey(rec, definition, slotKey) {
 		return false
 	}
-	verdict, _, _, _ := pipelineVerdictFromExecution(rec, prevAsOf, prevSlotDate, definition, now)
+	verdict, _, _, _ := pipelineVerdictFromExecution(rec, prevAsOf, prevSlotDate, definition, now, v2Baseline)
 	return verdict == pipelineVerdictHealthy
 }
 
-func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
-	base := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, targetIndex, prevAsOf, prevSlotDate, definition, now, coverageLower)
+func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, v2Baseline *pipelineV2Baseline) pipelineSlotClassification {
+	base := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, targetIndex, prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline)
 	if base.Claim && base.Assessment.Outcome == pipelineVerdictRecovered {
 		return base
 	}
@@ -147,14 +147,14 @@ func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executio
 		target.Current.Execution.Outcome == pipelineJobOutcomeSuccess &&
 		pipelineExecutionMatchesSlotKey(target.Current, definition, slotKey)
 	if !rejectedSuccess &&
-		!pipelineExecutionIsVerifiedReconfirmation(target, slotKey, prevAsOf, prevSlotDate, definition, now) {
+		!pipelineExecutionIsVerifiedReconfirmation(target, slotKey, prevAsOf, prevSlotDate, definition, now, v2Baseline) {
 		return base
 	}
 	for i := targetIndex - 1; i >= 0; i-- {
-		if pipelineExecutionIsVerifiedReconfirmation(&executions[i], slotKey, prevAsOf, prevSlotDate, definition, now) {
+		if pipelineExecutionIsVerifiedReconfirmation(&executions[i], slotKey, prevAsOf, prevSlotDate, definition, now, v2Baseline) {
 			continue
 		}
-		candidate := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, i, prevAsOf, prevSlotDate, definition, now, coverageLower)
+		candidate := classifyPipelineSlotExecutionBase(slotKey, slotTime, executions, i, prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline)
 		if !candidate.Claim || candidate.Assessment.Outcome != pipelineVerdictRecovered {
 			break
 		}
@@ -186,7 +186,7 @@ func classifyPipelineSlotExecutions(slotKey string, slotTime time.Time, executio
 	return base
 }
 
-func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) pipelineSlotClassification {
+func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, executions []pipelineJobExecution, targetIndex int, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, v2Baseline *pipelineV2Baseline) pipelineSlotClassification {
 	classification := pipelineSlotClassification{}
 	if len(executions) == 0 || targetIndex < 0 || targetIndex >= len(executions) {
 		return classification
@@ -216,11 +216,11 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 	classification.DeadlinePassed = !deadline.After(now.UTC())
 	classification.MissingByDeadline = classification.DeadlinePassed && !hadRecordByDeadline
 
-	curVerdict, curState, curSeverity, curReason := pipelineVerdictFromExecution(latest, prevAsOf, prevSlotDate, definition, now)
-	origVerdict, _, _, _ := pipelineVerdictFromExecution(first, prevAsOf, prevSlotDate, definition, now)
-	baselineOutsideCoverage := prevAsOf == nil && pipelineBaselineOutsideCoverage(latest.Job, definition, slotTime, coverageLower)
+	curVerdict, curState, curSeverity, curReason := pipelineVerdictFromExecution(latest, prevAsOf, prevSlotDate, definition, now, v2Baseline)
+	origVerdict, _, _, _ := pipelineVerdictFromExecution(first, prevAsOf, prevSlotDate, definition, now, v2Baseline)
+	baselineOutsideCoverage := prevAsOf == nil && !latest.isV2() && pipelineBaselineOutsideCoverage(latest.Job, definition, slotTime, coverageLower)
 	effectiveTarget := targetExecution.EffectiveObservation
-	classification.EarlierFaultVerdict, classification.HadEarlierFault = earlierFaultBeforeTarget(executions, effectiveTarget, prevAsOf, prevSlotDate, definition, now)
+	classification.EarlierFaultVerdict, classification.HadEarlierFault = earlierFaultBeforeTarget(executions, effectiveTarget, prevAsOf, prevSlotDate, definition, now, v2Baseline)
 	classification.SlotMismatch = curVerdict == pipelineVerdictHealthy && latest.Recovery == nil && !pipelineExecutionMatchesSlotKey(latest, definition, slotKey)
 
 	res := pipelineSlotResult{
@@ -235,6 +235,10 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 		value := latest.Data.AsOf.Format("2006-01-02")
 		res.DataAsOf = &value
 	}
+	if latest.isV2() {
+		advanced := curVerdict == pipelineVerdictHealthy && curReason == "healthy"
+		res.DataAdvanced = &advanced
+	}
 	if latest.Storage.Rows != nil {
 		copyRows := *latest.Storage.Rows
 		res.StorageRows = &copyRows
@@ -248,11 +252,11 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 		res.CompleteOutputs = &complete
 	}
 
-	assessment := assessRecoveryExecution(targetExecution, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, curVerdict)
+	assessment := assessRecoveryExecution(targetExecution, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, curVerdict, v2Baseline)
 	classification.Claim = assessment.Claim
 	classification.Assessment = assessment
 	if assessment.Claim {
-		res.OriginalVerdict = recoverySlotOriginalVerdictExec(classification.HadEarlierFault, classification.EarlierFaultVerdict, assessment, executions, effectiveTarget, prevAsOf, prevSlotDate, definition, now)
+		res.OriginalVerdict = recoverySlotOriginalVerdictExec(classification.HadEarlierFault, classification.EarlierFaultVerdict, assessment, executions, effectiveTarget, prevAsOf, prevSlotDate, definition, now, v2Baseline)
 		res.Recovered = assessment.Outcome == pipelineVerdictRecovered
 		res.RecoveryLink = assessment.LinkState
 		res.OriginalSlotStorage = assessment.StorageState
@@ -314,7 +318,7 @@ func recoveryAssessmentRank(assessment pipelineRecoveryAssessment) int {
 	}
 }
 
-func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string) pipelineRecoveryAssessment {
+func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string, v2Baseline *pipelineV2Baseline) pipelineRecoveryAssessment {
 	none := pipelineRecoveryAssessment{LinkState: "none", StorageState: "not_applicable"}
 	if exec == nil || exec.Current == nil {
 		return none
@@ -327,7 +331,7 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 	best := none
 	hasBest := false
 	for i := range links {
-		candidate := assessSingleRecoveryClaim(exec, rec, links[i], executions, slotKey, prevAsOf, prevDate, definition, now, coverageLower, rawVerdict)
+		candidate := assessSingleRecoveryClaim(exec, rec, links[i], executions, slotKey, prevAsOf, prevDate, definition, now, coverageLower, rawVerdict, v2Baseline)
 		if !hasBest || recoveryAssessmentRank(candidate) < recoveryAssessmentRank(best) {
 			best = candidate
 			hasBest = true
@@ -336,7 +340,7 @@ func assessRecoveryExecution(exec *pipelineJobExecution, executions []pipelineJo
 	return best
 }
 
-func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgment, link pipelineMergedRecoveryLink, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string) pipelineRecoveryAssessment {
+func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgment, link pipelineMergedRecoveryLink, executions []pipelineJobExecution, slotKey string, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, rawVerdict string, v2Baseline *pipelineV2Baseline) pipelineRecoveryAssessment {
 	assessment := pipelineRecoveryAssessment{Claim: true, LinkState: "none", StorageState: "not_applicable"}
 	recovery := link.Recovery
 	if rec.Execution.Outcome != pipelineJobOutcomeSuccess ||
@@ -394,7 +398,7 @@ func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgm
 			if other == nil {
 				continue
 			}
-			currentVerdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
+			currentVerdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now, v2Baseline)
 			if !isHistoricalFaultVerdict(currentVerdict) && !selfConflicted {
 				continue
 			}
@@ -404,7 +408,7 @@ func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgm
 				if pipelineObservationIsMetadataUpdate(obs) || !recordPrecedes(obs, exec.EffectiveObservation) {
 					continue
 				}
-				obsVerdict, _, _, _ := pipelineVerdictFromExecution(obs, prevAsOf, prevDate, definition, now)
+				obsVerdict, _, _, _ := pipelineVerdictFromExecution(obs, prevAsOf, prevDate, definition, now, v2Baseline)
 				if !isHistoricalFaultVerdict(obsVerdict) {
 					continue
 				}
@@ -464,12 +468,12 @@ func assessSingleRecoveryClaim(exec *pipelineJobExecution, rec *PipelineJobJudgm
 	return assessment
 }
 
-func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict string, assessment pipelineRecoveryAssessment, executions []pipelineJobExecution, rec *PipelineJobJudgment, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time) string {
+func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict string, assessment pipelineRecoveryAssessment, executions []pipelineJobExecution, rec *PipelineJobJudgment, prevAsOf *time.Time, prevDate time.Time, definition pipelineJobDefinition, now time.Time, v2Baseline *pipelineV2Baseline) string {
 	if assessment.OriginalFailure != nil {
 		if assessment.OriginalFailureConflict {
 			return pipelineVerdictExecutionUnknown
 		}
-		verdict, _, _, _ := pipelineVerdictFromExecution(assessment.OriginalFailure, prevAsOf, prevDate, definition, now)
+		verdict, _, _, _ := pipelineVerdictFromExecution(assessment.OriginalFailure, prevAsOf, prevDate, definition, now, v2Baseline)
 		if verdict != pipelineVerdictHealthy {
 			return verdict
 		}
@@ -489,7 +493,7 @@ func recoverySlotOriginalVerdictExec(hadEarlierFault bool, earlierFaultVerdict s
 			if rec != nil && !recordPrecedes(other, rec) {
 				continue
 			}
-			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now)
+			verdict, _, _, _ := pipelineVerdictFromExecution(other, prevAsOf, prevDate, definition, now, v2Baseline)
 			if verdict == pipelineVerdictHealthy {
 				return pipelineVerdictHealthy
 			}

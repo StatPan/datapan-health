@@ -1603,20 +1603,22 @@ func sameSortedStrings(a, b []string) bool {
 
 func TestObservationComparisonContractReflectsAllSourceFields(t *testing.T) {
 	expectedComparison := []string{
-		"DeclaredVerdict", "ExecutionOutcome", "ExecutionScheduledFor",
+		"SchemaVersion", "DeclaredVerdict", "ExecutionOutcome", "ExecutionScheduledFor",
 		"StorageStatus", "StorageReceiptKind", "StorageReceiptSHA256", "StorageStoredAt",
 		"StorageRows", "StorageLocationClass", "StorageExpectedOutputs", "StorageCompleteOutputs",
 		"StorageZeroRowOutputs", "DataAsOf", "DataAsOfBasis", "DataRowCount", "DataReferenceTimes",
-		"DataReferenceTimesKnown", "FailureClassification", "FailureReason",
+		"DataReferenceTimesKnown", "DataCollectionComplete", "DataCollectionStatus",
+		"DataRowCountSharpDrop", "DataRowCountDropBasis", "DataDateGroups", "BaselineApproval",
+		"FailureClassification", "FailureReason",
 	}
 	if got := reflectionStructFieldNames(pipelineObservationComparison{}); !sameSortedStrings(got, expectedComparison) {
 		t.Fatalf("comparison fields changed: got=%v want=%v", got, expectedComparison)
 	}
 	expectedSource := map[string][]string{
 		"PipelineJobJudgment": {
-			"JudgmentID", "Job", "FlowName", "DeploymentName", "Domain", "Slot", "SlotTime",
+			"SchemaVersion", "JudgmentID", "Job", "FlowName", "DeploymentName", "Domain", "Slot", "SlotTime",
 			"ObservedAt", "DeclaredVerdict", "Execution", "Storage", "Data", "Schedule",
-			"Validity", "Failure", "Recovery", "Previous", "merged",
+			"Validity", "Failure", "Recovery", "Previous", "BaselineApproval", "merged",
 		},
 		"PipelineJobExecution": {
 			"FlowRunID", "StateName", "StateType", "Outcome", "ScheduledFor", "StartedAt",
@@ -1628,6 +1630,7 @@ func TestObservationComparisonContractReflectsAllSourceFields(t *testing.T) {
 		},
 		"PipelineJobData": {
 			"AsOf", "AsOfBasis", "RowCount", "ReferenceTimes", "ReferenceTimesKnown",
+			"CollectionComplete", "CollectionStatus", "RowCountSharpDrop", "RowCountDropBasis", "DateGroups",
 		},
 		"PipelineJobFailure": {
 			"OriginalExecutionID", "Classification", "Reason",
@@ -1706,9 +1709,19 @@ func TestObservationComparisonPerFieldConflictScenariosAndIDSwap(t *testing.T) {
 	ptrTime := func(v time.Time) *time.Time { return &v }
 	ptrInt := func(v int64) *int64 { return &v }
 	cases := map[string]func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment){
+		"SchemaVersion": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.SchemaVersion = PipelineJobJudgmentSchemaVersionV2
+			return l, r
+		},
 		"DeclaredVerdict": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
 			l, r := comparisonSuccessPair(t)
 			r.DeclaredVerdict = "applied"
+			return l, r
+		},
+		"BaselineApproval": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.BaselineApproval = &PipelineBaselineApproval{Schema: PipelineBaselineApprovalSchemaV1}
 			return l, r
 		},
 		"ExecutionOutcome": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
@@ -1790,6 +1803,33 @@ func TestObservationComparisonPerFieldConflictScenariosAndIDSwap(t *testing.T) {
 		"DataReferenceTimesKnown": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
 			l, r := comparisonSuccessPair(t)
 			r.Data.ReferenceTimesKnown = true
+			return l, r
+		},
+		"DataCollectionComplete": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			value := true
+			r.Data.CollectionComplete = &value
+			return l, r
+		},
+		"DataCollectionStatus": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.CollectionStatus = v2CollectionComplete
+			return l, r
+		},
+		"DataRowCountSharpDrop": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			value := false
+			r.Data.RowCountSharpDrop = &value
+			return l, r
+		},
+		"DataRowCountDropBasis": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.RowCountDropBasis = "compared with previous observation"
+			return l, r
+		},
+		"DataDateGroups": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {
+			l, r := comparisonSuccessPair(t)
+			r.Data.DateGroups = []PipelineJobDateGroup{{GroupKey: "g", Mode: v2ModeDate, Unit: v2UnitMonth}}
 			return l, r
 		},
 		"FailureClassification": func(t *testing.T) (PipelineJobJudgment, PipelineJobJudgment) {

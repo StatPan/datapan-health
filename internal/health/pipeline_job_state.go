@@ -49,6 +49,7 @@ type pipelineSlotClassificationCacheKey struct {
 	prevAsOfSet    bool
 	prevAsOf       int64
 	prevSlotDate   int64
+	v2Key          string
 }
 
 type pipelinePreparedEvent struct {
@@ -474,6 +475,7 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		for slotKey, conflicts := range s.conflicts {
 			var baselineAsOf *time.Time
 			var baselineSlotDate time.Time
+			var baselineV2 *pipelineV2Baseline
 			slotExecutions := grouped[slotKey]
 			if len(slotExecutions) > 0 && slotExecutions[len(slotExecutions)-1].Current != nil {
 				slotTime, ok := pipelineSlotTimeForKey(s.Definition, slotKey)
@@ -483,13 +485,14 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 				if snapshot, ok := baselineSnapshots[slotTime.UnixNano()]; ok {
 					baselineAsOf = snapshot.asOf
 					baselineSlotDate = snapshot.slotDate
+					baselineV2 = snapshot.v2
 				}
 			}
 			for _, conflict := range conflicts {
 				if conflict.At.After(cutoff) {
 					continue
 				}
-				if !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, baselineAsOf, baselineSlotDate, s.Definition, cutoff, s.LoadedLower) {
+				if !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, baselineAsOf, baselineSlotDate, s.Definition, cutoff, s.LoadedLower, baselineV2) {
 					hasUnresolvedConflict = true
 					break
 				}
@@ -659,7 +662,7 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			if s.conflicts != nil {
 				slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(plan.key, cutoff)
 			}
-			classification = classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
+			classification = classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict, snapshot.v2)
 		}
 		missingByDeadline := classification.MissingByDeadline && !deadline.After(cutoff) && !plan.slotTime.After(cutoff)
 		if missingByDeadline {
@@ -778,6 +781,7 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 				hasConflict:    hasSlotConflict,
 				prevAsOfSet:    snapshot.asOf != nil,
 				prevSlotDate:   snapshot.slotDate.UnixNano(),
+				v2Key:          snapshot.v2.fingerprint(),
 			}
 			if hasSlotConflict {
 				cacheKey.conflictAt = slotConflict.At.UTC().UnixNano()
@@ -787,7 +791,7 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 			}
 			classification, cached := s.slotCache[cacheKey]
 			if !cached {
-				classification = classifyPipelineSlotState(group.key, slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, s.LoadedLower, slotConflict, hasSlotConflict)
+				classification = classifyPipelineSlotState(group.key, slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, s.LoadedLower, slotConflict, hasSlotConflict, snapshot.v2)
 				s.slotCache[cacheKey] = classification
 			}
 			classifications[group.key] = pipelineCachedSlotClassification{slotTime: slotTime, classification: classification}
@@ -798,6 +802,7 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 				}
 				next.slotDate = slotDate
 			}
+			next.v2 = updatePipelineV2Baseline(next.v2, classification, slotExecutions, s.Definition)
 		}
 		current = next
 		i = j
@@ -812,11 +817,11 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 // at one instant are conflict-unknown (original_verdict execution_unknown)
 // and remain conflict-unknown across later ordinary successes; only a valid
 // recovery observed strictly after the conflict clears it.
-func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []pipelineJobExecution, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, conflict pipelineInstantConflict, hasConflict bool) pipelineSlotClassification {
+func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []pipelineJobExecution, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, conflict pipelineInstantConflict, hasConflict bool, v2Baseline *pipelineV2Baseline) pipelineSlotClassification {
 	if len(executions) == 0 {
-		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, -1, prevAsOf, prevSlotDate, definition, now, coverageLower)
+		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, -1, prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline)
 	}
-	if hasConflict && !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower) {
+	if hasConflict && !pipelineConflictResolvedByLaterRecovery(executions, conflict.At, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline) {
 		classification := pipelineConflictSlotClassification(slotKey, slotTime, executions, definition, now)
 		classification.ConflictAt = conflict.At
 		classification.ConflictRecordIDs = append([]string(nil), conflict.JudgmentIDs...)
@@ -835,7 +840,7 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 		}
 	}
 	if len(batch) == 1 {
-		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, batch[0], prevAsOf, prevSlotDate, definition, now, coverageLower)
+		return classifyPipelineSlotExecutions(slotKey, slotTime, executions, batch[0], prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline)
 	}
 	synthetic, ok := mergePipelineBatchExecutions(executions, batch)
 	if !ok {
@@ -852,7 +857,7 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 		}
 	}
 	reduced = append(reduced, synthetic)
-	return classifyPipelineSlotExecutions(slotKey, slotTime, reduced, len(reduced)-1, prevAsOf, prevSlotDate, definition, now, coverageLower)
+	return classifyPipelineSlotExecutions(slotKey, slotTime, reduced, len(reduced)-1, prevAsOf, prevSlotDate, definition, now, coverageLower, v2Baseline)
 }
 
 // pipelineObservationComparison holds every observation field that takes part
@@ -862,7 +867,9 @@ func classifyPipelineSlotState(slotKey string, slotTime time.Time, executions []
 // excluded. Any added judgment input must be classified here; the comparison
 // contract test fails when a source field is added without a decision.
 type pipelineObservationComparison struct {
+	SchemaVersion           string
 	DeclaredVerdict         string
+	BaselineApproval        *PipelineBaselineApproval
 	ExecutionOutcome        string
 	ExecutionScheduledFor   *time.Time
 	StorageStatus           string
@@ -879,6 +886,11 @@ type pipelineObservationComparison struct {
 	DataRowCount            *int64
 	DataReferenceTimes      []time.Time
 	DataReferenceTimesKnown bool
+	DataCollectionComplete  *bool
+	DataCollectionStatus    string
+	DataRowCountSharpDrop   *bool
+	DataRowCountDropBasis   string
+	DataDateGroups          []PipelineJobDateGroup
 	FailureClassification   string
 	FailureReason           string
 }
@@ -888,7 +900,9 @@ func pipelineObservationComparisonOf(rec *PipelineJobJudgment) pipelineObservati
 		return pipelineObservationComparison{}
 	}
 	out := pipelineObservationComparison{
+		SchemaVersion:           rec.SchemaVersion,
 		DeclaredVerdict:         rec.DeclaredVerdict,
+		BaselineApproval:        rec.BaselineApproval,
 		ExecutionOutcome:        rec.Execution.Outcome,
 		ExecutionScheduledFor:   rec.Execution.ScheduledFor,
 		StorageStatus:           rec.Storage.Status,
@@ -904,9 +918,16 @@ func pipelineObservationComparisonOf(rec *PipelineJobJudgment) pipelineObservati
 		DataAsOfBasis:           rec.Data.AsOfBasis,
 		DataRowCount:            rec.Data.RowCount,
 		DataReferenceTimesKnown: rec.Data.ReferenceTimesKnown,
+		DataCollectionComplete:  rec.Data.CollectionComplete,
+		DataCollectionStatus:    rec.Data.CollectionStatus,
+		DataRowCountSharpDrop:   rec.Data.RowCountSharpDrop,
+		DataRowCountDropBasis:   rec.Data.RowCountDropBasis,
 	}
 	if len(rec.Data.ReferenceTimes) > 0 {
 		out.DataReferenceTimes = append([]time.Time(nil), rec.Data.ReferenceTimes...)
+	}
+	if len(rec.Data.DateGroups) > 0 {
+		out.DataDateGroups = append([]PipelineJobDateGroup(nil), rec.Data.DateGroups...)
 	}
 	if rec.Failure != nil {
 		out.FailureClassification = rec.Failure.Classification
@@ -1025,7 +1046,11 @@ func (s *pipelineJobStateSource) latestConflictAtOrBefore(slotKey string, cutoff
 // observed strictly after the conflict instant carries a confirmed original
 // failure link and confirmed original-slot storage. A same-instant recovery or
 // a later ordinary success never resolves a conflict.
-func pipelineConflictResolvedByLaterRecovery(executions []pipelineJobExecution, conflictAt time.Time, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time) bool {
+func pipelineConflictResolvedByLaterRecovery(executions []pipelineJobExecution, conflictAt time.Time, slotKey string, prevAsOf *time.Time, prevSlotDate time.Time, definition pipelineJobDefinition, now time.Time, coverageLower time.Time, v2Baselines ...*pipelineV2Baseline) bool {
+	var v2Baseline *pipelineV2Baseline
+	if len(v2Baselines) > 0 {
+		v2Baseline = v2Baselines[0]
+	}
 	for i := range executions {
 		exec := &executions[i]
 		if exec.Current == nil || exec.Current.Recovery == nil || exec.EffectiveObservation == nil {
@@ -1034,8 +1059,8 @@ func pipelineConflictResolvedByLaterRecovery(executions []pipelineJobExecution, 
 		if !exec.EffectiveObservation.ObservedAt.After(conflictAt) {
 			continue
 		}
-		rawVerdict, _, _, _ := pipelineVerdictFromExecution(exec.Current, prevAsOf, prevSlotDate, definition, now)
-		assessment := assessRecoveryExecution(exec, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, rawVerdict)
+		rawVerdict, _, _, _ := pipelineVerdictFromExecution(exec.Current, prevAsOf, prevSlotDate, definition, now, v2Baseline)
+		assessment := assessRecoveryExecution(exec, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, rawVerdict, v2Baseline)
 		if assessment.Outcome == pipelineVerdictRecovered && assessment.LinkState == "confirmed" && assessment.StorageState == "confirmed" {
 			return true
 		}
