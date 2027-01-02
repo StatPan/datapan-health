@@ -150,6 +150,28 @@ func pipelineBaselineUpdateForSlot(classification pipelineSlotClassification, ex
 	return latestRecord.Data.AsOf.UTC(), latestRecord.evaluationSlotTime(definition).UTC(), true
 }
 
+// pipelineSlotTimeForKey resolves the expected slot time for a stored slot
+// label key, so a late or mismatched execution whose scheduled time drifted
+// from its slot label is still judged at the expected slot time. Unknown or
+// unparseable keys fall back to the execution's own evaluation slot time.
+func pipelineSlotTimeForKey(definition pipelineJobDefinition, slotKey string) (time.Time, bool) {
+	parsed, err := time.Parse("20060102T1504Z", slotKey)
+	if err != nil {
+		return time.Time{}, false
+	}
+	candidate := parsed.UTC()
+	if definition.referenceCycleStep > 0 {
+		candidate = candidate.Add(definition.referenceCycleLag).UTC()
+	}
+	if _, ok := definition.scheduleAt(candidate); !ok {
+		return time.Time{}, false
+	}
+	if pipelineExpectedSlotKey(definition, candidate) != slotKey {
+		return time.Time{}, false
+	}
+	return candidate, true
+}
+
 // pipelineBaselineOutsideCoverage reports whether an absent baseline cannot be
 // distinguished from a prior healthy row that was not read because it fell
 // before the loaded query coverage. Coverage is complete only when every

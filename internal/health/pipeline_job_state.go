@@ -310,7 +310,10 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			var baselineSlotDate time.Time
 			slotExecutions := grouped[slotKey]
 			if len(slotExecutions) > 0 && slotExecutions[len(slotExecutions)-1].Current != nil {
-				slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+				slotTime, ok := pipelineSlotTimeForKey(s.Definition, slotKey)
+				if !ok {
+					slotTime = slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+				}
 				if snapshot, ok := baselineSnapshots[slotTime.UnixNano()]; ok {
 					baselineAsOf = snapshot.asOf
 					baselineSlotDate = snapshot.slotDate
@@ -518,7 +521,10 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 		if len(slotExecutions) == 0 || slotExecutions[len(slotExecutions)-1].Current == nil {
 			continue
 		}
-		slotTime := slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+		slotTime, knownKey := pipelineSlotTimeForKey(s.Definition, key)
+		if !knownKey {
+			slotTime = slotExecutions[len(slotExecutions)-1].Current.evaluationSlotTime(s.Definition).UTC()
+		}
 		if _, known := s.Definition.scheduleAt(slotTime); !known {
 			continue
 		}
