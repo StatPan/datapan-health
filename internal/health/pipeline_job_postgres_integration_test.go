@@ -566,6 +566,61 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		t.Logf("two_row_linkless_only verdict=%s recovered=0 safe_nonrecovery=true", slot.Verdict)
 	})
 
+	t.Run("baseline_self_reference_regression", func(t *testing.T) {
+		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
+		raw, err := os.ReadFile(artifactPath)
+		if err != nil {
+			t.Fatalf("read #1778 artifact fixture: %v", err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2" {
+			t.Fatalf("artifact sha256=%s want 7770e0d9ea852833c09e77a97b6acf5c0c44c0e4517711843800e361f1c60ec2", got)
+		}
+		var export postgresArtifact1778
+		if err := json.Unmarshal(raw, &export); err != nil {
+			t.Fatalf("decode #1778 artifact fixture: %v", err)
+		}
+		scenario, ok := export.Scenarios["b_commit_response_lost"]
+		if !ok || len(scenario.Rows) != 3 {
+			t.Fatalf("b_commit_response_lost scenario missing or wrong row count: ok=%v rows=%d", ok, len(scenario.Rows))
+		}
+		postgresTruncate(t, ctx, admin)
+		for i, row := range scenario.Rows {
+			if err := schemas.ValidateJobJudgmentV1(row.Judgment); err != nil {
+				t.Fatalf("b_commit_response_lost row %d schema invalid: %v", i, err)
+			}
+			postgresInsertRaw(t, ctx, admin, row.Judgment)
+		}
+		now := time.Date(2027, 1, 2, 1, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name string
+			from time.Time
+		}{
+			{"before_slot", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)},
+			{"review_counterexample_start", time.Date(2026, 12, 31, 0, 1, 0, 0, time.UTC)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "macro", From: tc.from, To: now, Limit: 200})
+				if err != nil {
+					t.Fatalf("load b_commit_response_lost history: %v", err)
+				}
+				if len(rows) != len(scenario.Rows) {
+					t.Fatalf("loaded rows=%d want %d without synthetic baseline", len(rows), len(scenario.Rows))
+				}
+				_, slot, hist, ev := postgresEvaluateRowsForSlot(t, "kosis_industry_collection", rows, tc.from, now, "20261231T0000Z")
+				if slot.Recovered || slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy ||
+					ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 || hist.SlotSummary.Healthy != 0 {
+					t.Fatalf("no-baseline recovery self-referenced as healthy/recovered: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
+				}
+				if slot.State != PipelineStateUnknown || slot.Verdict != pipelineVerdictRecoveryStorageUnverified ||
+					slot.OriginalVerdict != pipelineVerdictExecutionFailed {
+					t.Fatalf("no-baseline recovery must stay unknown with original failure: slot=%+v", slot)
+				}
+				t.Logf("baseline_self_reference range=%s slot_verdict=%s original=%s recovered=0 reason=%s",
+					tc.name, slot.Verdict, slot.OriginalVerdict, slot.Reason)
+			})
+		}
+	})
+
 	t.Run("artifact_1778_six_production_rows", func(t *testing.T) {
 		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
 		raw, err := os.ReadFile(artifactPath)
