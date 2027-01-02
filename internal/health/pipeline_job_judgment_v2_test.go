@@ -817,3 +817,146 @@ func TestPipelineJobV1RecordCannotProvideV2DateBaseline(t *testing.T) {
 		t.Fatalf("v1 record must not provide a v2 date baseline, got state=%s severity=%s verdict=%s reason=%s", latest.State, latest.Severity, latest.Verdict, latest.Reason)
 	}
 }
+
+func TestPipelineJobV2InvalidRecordsAreUnknown(t *testing.T) {
+	job := "kosis_industry_collection"
+	now := v2Time("2026-12-31T01:00:00Z")
+	cases := []struct {
+		name   string
+		groups []map[string]any
+	}{
+		{name: "empty_groups", groups: []map[string]any{}},
+		{name: "duplicate_group_key", groups: []map[string]any{
+			v2DateGroup("dup", "month", "2026-10"),
+			v2DateGroup("dup", "month", "2026-10"),
+		}},
+		{name: "invalid_mode", groups: []map[string]any{func() map[string]any {
+			g := v2DateGroup("g", "month", "2026-10")
+			g["mode"] = "unknown_mode"
+			return g
+		}()}},
+		{name: "empty_last_changed_basis", groups: []map[string]any{func() map[string]any {
+			g := v2DateGroup("g", "month", "2026-10")
+			g["last_changed_at_basis"] = ""
+			return g
+		}()}},
+		{name: "null_max_data_date", groups: []map[string]any{func() map[string]any {
+			g := v2DateGroup("g", "month", "2026-10")
+			g["max_data_date"] = nil
+			return g
+		}()}},
+		{name: "invalid_content_hash", groups: []map[string]any{func() map[string]any {
+			g := v2ContentGroup("g", "not-a-hash", 100)
+			g["content_basis"] = "basis"
+			return g
+		}()}},
+		{name: "empty_content_basis", groups: []map[string]any{func() map[string]any {
+			g := v2ContentGroup("g", strings.Repeat("1", 64), 100)
+			g["content_basis"] = ""
+			return g
+		}()}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := v2Record(t, job, "20261230T0000Z", "2026-12-30T00:10:00Z", "2026-12-30", tc.groups, nil, nil)
+			ev := v2EvaluateJob(t, job, []PipelineJobJudgment{rec}, v2Time("2026-12-30T00:00:00Z"), now, now)
+			latest := v2LatestSlot(t, ev)
+			if latest.State != PipelineStateUnknown || latest.Severity != PipelineSeverityUnknown {
+				t.Fatalf("%s must be unknown, got state=%s severity=%s reason=%s", tc.name, latest.State, latest.Severity, latest.Reason)
+			}
+		})
+	}
+	_ = now
+}
+
+func TestPipelineJobV2ContentNullModifiedTimeDoesNotInferRegression(t *testing.T) {
+	job := "camping_gocamping_raw_collection"
+	slotA, slotB := "20261230T1920Z", "20261231T1920Z"
+	hash1 := strings.Repeat("1", 64)
+	base := func(modified any) map[string]any {
+		g := v2ContentGroup("camping_raw_snapshot", hash1, 100)
+		g["internal_modified_at"] = modified
+		g["last_changed_at"] = "2026-12-30T19:30:00Z"
+		g["last_changed_at_basis"] = "observed"
+		g["no_change_allowance_seconds"] = int64(259200)
+		g["no_change_allowance_basis"] = "확정: policy"
+		return g
+	}
+	firstGroup := base(nil)
+	approval := v2Approval(t, job, slotA, "2026-12-30", []map[string]any{
+		v2ApprovalGroupForContent(firstGroup, hash1, 100, "2026-12-30T00:00:00Z"),
+	})
+	first := v2Record(t, job, slotA, "2026-12-30T19:30:00Z", "2026-12-30", []map[string]any{firstGroup}, approval, nil)
+	second := v2Record(t, job, slotB, "2026-12-31T19:30:00Z", "2026-12-31", []map[string]any{base("2026-12-29T00:00:00Z")}, nil, nil)
+	now := v2Time("2026-12-31T19:40:00Z")
+	ev := v2EvaluateJob(t, job, []PipelineJobJudgment{first, second}, v2Time("2026-12-30T19:20:00Z"), now, now)
+	latest := v2LatestSlot(t, ev)
+	if latest.State == PipelineStateDataDateStalled || latest.Reason == v2ReasonDataDateRegressed {
+		t.Fatalf("null previous internal modified time must not infer regression: %+v", latest)
+	}
+	if latest.State != PipelineStateHealthy || latest.Severity != PipelineSeverityOK {
+		t.Fatalf("changed content with null side must be normal advancement, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
+	}
+}
+
+func TestPipelineJobV2ZeroAllowanceConfirmedIsValid(t *testing.T) {
+	job := "kosis_industry_collection"
+	slotA, slotB := "20261230T0000Z", "20261231T0000Z"
+	group := func() map[string]any {
+		g := v2DateGroup("kosis_monthly", "month", "2026-10")
+		g["last_changed_at"] = "2026-12-28T00:00:00Z"
+		g["last_changed_at_basis"] = "observed unchanged"
+		g["no_change_allowance_seconds"] = int64(0)
+		g["no_change_allowance_basis"] = "확정: zero allowance policy"
+		return g
+	}
+	gA := group()
+	approval := v2Approval(t, job, slotA, "2026-12-30", []map[string]any{
+		v2ApprovalGroupForDate(gA, "2026-10"),
+	})
+	first := v2Record(t, job, slotA, "2026-12-30T00:10:00Z", "2026-12-30", []map[string]any{gA}, approval, nil)
+	second := v2Record(t, job, slotB, "2026-12-31T00:10:00Z", "2026-12-31", []map[string]any{group()}, nil, nil)
+	now := v2Time("2026-12-31T01:00:00Z")
+	ev := v2EvaluateJob(t, job, []PipelineJobJudgment{first, second}, v2Time("2026-12-30T00:00:00Z"), now, now)
+	latest := v2LatestSlot(t, ev)
+	if latest.State != PipelineStateDataDateStalled || latest.Severity != PipelineSeverityWarn || latest.Reason != v2ReasonPublicationOverdue {
+		t.Fatalf("confirmed zero allowance must be valid and overdue after time passes, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
+	}
+}
+
+func TestPipelineJobV2UnknownEnvelopeNotLighterThanWarning(t *testing.T) {
+	job := "ecos_macro_collection"
+	slotA, slotB := "20261230T1000Z", "20261231T1000Z"
+	mkDay := func(value string, withDue bool) map[string]any {
+		g := v2DateGroup("ecos_daily", "day", value)
+		g["expected_max_date"] = "2027-01-01"
+		g["expected_basis"] = "daily schedule"
+		if withDue {
+			g["expected_due_at"] = "2026-12-31T10:00:00Z"
+			g["expected_due_grace_seconds"] = int64(60)
+			g["expected_due_basis"] = "publication cutoff"
+		}
+		return g
+	}
+	mkMonth := func(value string) map[string]any {
+		g := v2DateGroup("ecos_monthly", "month", value)
+		g["expected_max_date"] = "2026-12"
+		g["expected_basis"] = "monthly schedule"
+		return g
+	}
+	gA := []map[string]any{mkDay("2026-12-30", false), mkMonth("2026-11")}
+	// First slot approval is valid and establishes both group baselines.
+	approval := v2Approval(t, job, slotA, "2026-12-30", []map[string]any{
+		v2ApprovalGroupForDate(mkDay("2026-12-30", false), "2026-12-30"),
+		v2ApprovalGroupForDate(mkMonth("2026-11"), "2026-11"),
+	})
+	first := v2Record(t, job, slotA, "2026-12-30T10:10:00Z", "2026-12-30", gA, approval, nil)
+	gB := []map[string]any{mkDay("2026-12-30", true), mkMonth("2026-11")}
+	second := v2Record(t, job, slotB, "2026-12-31T10:10:00Z", "2026-12-31", gB, nil, nil)
+	now := v2Time("2026-12-31T13:00:00Z")
+	ev := v2EvaluateJob(t, job, []PipelineJobJudgment{first, second}, v2Time("2026-12-30T10:00:00Z"), now, now)
+	latest := v2LatestSlot(t, ev)
+	if latest.State != PipelineStateUnknown || latest.Severity != PipelineSeverityUnknown {
+		t.Fatalf("unknown group result must not be outranked by warning, got state=%s severity=%s reason=%s", latest.State, latest.Severity, latest.Reason)
+	}
+}
