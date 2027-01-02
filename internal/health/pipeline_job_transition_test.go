@@ -553,7 +553,7 @@ func TestTransitionMonthlyJobWaitingAndMissing(t *testing.T) {
 		"transition-monthly-second", "transition-monthly-second-run", nextMonth, transitionTime(t, "2027-02-10T06:10:00Z"), "success", "2027-02-10", "")
 	secondNow := transitionTime(t, "2027-02-10T09:00:00Z")
 	evSecond := evaluateActiveJob("realestate_apt_trade_collection", def, []PipelineJobJudgment{first, second}, secondNow.Add(-pipelineJobStatusLookback), secondNow, secondNow)
-	if evSecond.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evSecond.Verdict.State != PipelineStateUnknown || evSecond.Verdict.Reason != "data_date_baseline_missing" {
+	if evSecond.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evSecond.Verdict.State != PipelineStateUnknown || evSecond.Verdict.Reason != pipelineReasonDataDateBaselineOutsideCoverage {
 		t.Fatalf("monthly next slot without loaded prior-month baseline=%+v", evSecond.Verdict)
 	}
 	monthHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "realestate", From: secondNow.Add(-pipelineJobStatusLookback), To: secondNow, Limit: 100}, []PipelineJobJudgment{first, second}, secondNow)
