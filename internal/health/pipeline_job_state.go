@@ -907,7 +907,7 @@ func pipelineConflictResolvedByLaterRecovery(executions []pipelineJobExecution, 
 			continue
 		}
 		rawVerdict, _, _, _ := pipelineVerdictFromExecution(exec.Current, prevAsOf, prevSlotDate, definition, now, v2Baseline)
-		assessment := assessRecoveryExecution(exec, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, rawVerdict)
+		assessment := assessRecoveryExecution(exec, executions, slotKey, prevAsOf, prevSlotDate, definition, now, coverageLower, rawVerdict, v2Baseline)
 		if assessment.Outcome == pipelineVerdictRecovered && assessment.LinkState == "confirmed" && assessment.StorageState == "confirmed" {
 			return true
 		}

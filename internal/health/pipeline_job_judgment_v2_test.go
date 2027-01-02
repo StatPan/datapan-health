@@ -689,10 +689,10 @@ func TestPipelineJobV2BaselineApprovalBinding(t *testing.T) {
 func TestPipelineJobV2MultiGroupWorstAndUnits(t *testing.T) {
 	job := "ecos_macro_collection"
 	slotA, slotB := "20261230T1000Z", "20261231T1000Z"
-	now := v2Time("2026-12-31T13:00:00Z")
+	now := v2Time("2026-12-31T13:00:01Z")
 	mkGroups := func(dayValue, monthValue string, dueAt any) []map[string]any {
 		day := v2DateGroup("ecos_daily", "day", dayValue)
-		day["expected_max_date"] = "2027-01-01"
+		day["expected_max_date"] = "2026-12-31"
 		day["expected_basis"] = "daily series schedule"
 		day["expected_due_at"] = dueAt
 		day["expected_due_grace_seconds"] = int64(3600)
