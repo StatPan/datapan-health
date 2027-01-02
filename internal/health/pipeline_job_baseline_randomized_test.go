@@ -235,11 +235,13 @@ func TestBaselineRandomizedLegacyComparison(t *testing.T) {
 		}
 		historyStart = historyStart.Add(-24 * time.Hour)
 		earlySource := preparePipelineJobStateSource(rows, job, definition, historyStart, historyStart, cutoff)
+		_ = earlySource.stateAt(historyStart)
 		earlyState := earlySource.stateAt(cutoff)
 		earlyOutcomes := legacyTestBaselineOutcomes(&earlySource, earlyState, cutoff)
 
 		for windowIndex, windowFrom := range windows {
 			source := preparePipelineJobStateSource(rows, job, definition, windowFrom, windowFrom, cutoff)
+			_ = source.stateAt(windowFrom)
 			state := source.stateAt(cutoff)
 			legacyOutcomes := legacyTestBaselineOutcomes(&source, state, cutoff)
 			grouped := groupPipelineJobExecutionsBySlot(state.Executions)

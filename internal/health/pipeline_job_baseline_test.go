@@ -356,3 +356,33 @@ func TestBaselineExcludesIneligibleEarlierSlots(t *testing.T) {
 		t.Logf("baseline_excluded claim_unknown next=%s next_reason=%s", nextSlot.Verdict, nextSlot.Reason)
 	})
 }
+
+func TestBaselineExcludesPreActivationWindowSeed(t *testing.T) {
+	rt := func(v string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			t.Fatalf("parse time %s: %v", v, err)
+		}
+		return parsed
+	}
+	const job = "support_program_collection"
+	definition := pipelineScheduledJobDefinitions[job]
+	// The fixture schedule activates at 2026-12-23T07:21:00Z. A complete slot
+	// observed before activation must not seed the window-start baseline.
+	preActivation := baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul",
+		"preactivation-seed", "preactivation-seed-run", rt("2026-12-22T16:00:00Z"), rt("2026-12-22T16:10:00Z"),
+		"success", "2026-12-22", "")
+	target := baselineFixtureRecord(t, job, "support", "0 1 * * *", "Asia/Seoul",
+		"preactivation-target", "preactivation-target-run", rt("2026-12-24T16:00:00Z"), rt("2026-12-24T16:10:00Z"),
+		"success", "2026-12-24", "")
+	now := rt("2026-12-24T20:00:00Z")
+	for _, start := range []time.Time{rt("2026-12-24T04:00:00Z"), rt("2026-12-21T00:00:00Z")} {
+		ev := evaluateActiveJob(job, definition, []PipelineJobJudgment{preActivation, target}, start, now, now)
+		targetSlot := baselineTestSlotResult(t, ev, "20261224T1600Z")
+		if targetSlot.Verdict != pipelineVerdictDataDateBaselineMissing || targetSlot.State != PipelineStateUnknown {
+			t.Fatalf("pre-activation slot became baseline for start=%s: %+v", start.Format(time.RFC3339), targetSlot)
+		}
+		t.Logf("baseline_pre_activation_excluded start=%s verdict=%s reason=%s", start.Format(time.RFC3339), targetSlot.Verdict, targetSlot.Reason)
+	}
+}

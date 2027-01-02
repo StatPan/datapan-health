@@ -90,7 +90,12 @@ func TestPipelineJobBaselineHistory31Day5000RowRuntime(t *testing.T) {
 	freshnessElapsed := time.Since(freshnessStart)
 	validateStatusDocument(t, status)
 	t.Logf("baseline_perf rows=5000 days=31 slots=31 history_elapsed=%s freshness_elapsed=%s events=%d summary=%+v", historyElapsed, freshnessElapsed, len(history.Events), history.SlotSummary)
-	if historyElapsed > 60*time.Second || freshnessElapsed > 10*time.Second {
-		t.Fatalf("31-day 5000-row history runtime exceeded: history=%s freshness=%s", historyElapsed, freshnessElapsed)
+	// The public server bounds the whole request with a 30s WriteTimeout
+	// (cmd/health-public/main.go) that must also cover the 5s PostgreSQL load
+	// timeout, JSON validation, and response write. Keep the evaluation budget
+	// at 5s so regressions are caught well before the request ceiling.
+	const maxBaselinePerfElapsed = 5 * time.Second
+	if historyElapsed > maxBaselinePerfElapsed || freshnessElapsed > maxBaselinePerfElapsed {
+		t.Fatalf("31-day 5000-row history runtime exceeded %s: history=%s freshness=%s", maxBaselinePerfElapsed, historyElapsed, freshnessElapsed)
 	}
 }

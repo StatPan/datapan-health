@@ -26,6 +26,23 @@ type pipelineJobStateSource struct {
 	counts       []int
 	active       []pipelineJobExecution
 	activeByKey  map[string]pipelineJobExecution
+	slotVersions map[string]uint64
+	slotCache    map[pipelineSlotClassificationCacheKey]pipelineSlotClassification
+}
+
+// pipelineSlotClassificationCacheKey covers every input that can change a slot
+// classification without its active execution group changing. now only matters
+// through the missing-record deadline; stored-at recovery confirmation uses the
+// observation time once the observation is active.
+type pipelineSlotClassificationCacheKey struct {
+	slotKey        string
+	slotVersion    uint64
+	deadlinePassed bool
+	hasConflict    bool
+	conflictAt     int64
+	prevAsOfSet    bool
+	prevAsOf       int64
+	prevSlotDate   int64
 }
 
 type pipelinePreparedEvent struct {
@@ -206,6 +223,8 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 		s.counts = make([]int, len(s.Executions))
 		s.active = make([]pipelineJobExecution, 0)
 		s.activeByKey = make(map[string]pipelineJobExecution)
+		s.slotVersions = make(map[string]uint64)
+		s.slotCache = make(map[pipelineSlotClassificationCacheKey]pipelineSlotClassification)
 	} else if cutoff.Equal(s.lastCutoff) {
 		return
 	}
@@ -232,6 +251,17 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 			Transitions:          snapshot.Transitions,
 		}
 		if old, exists := s.activeByKey[next.Key]; exists {
+			oldSlotKey := ""
+			if old.Current != nil {
+				oldSlotKey = old.Current.slotLabelKey()
+			}
+			newSlotKey := ""
+			if next.Current != nil {
+				newSlotKey = next.Current.slotLabelKey()
+			}
+			if oldSlotKey != "" && oldSlotKey != newSlotKey {
+				s.slotVersions[oldSlotKey]++
+			}
 			position := sort.Search(len(s.active), func(i int) bool {
 				return !pipelineExecutionOrderLess(s.active[i], old)
 			})
@@ -255,6 +285,11 @@ func (s *pipelineJobStateSource) advanceTo(cutoff time.Time) {
 		copy(s.active[position+1:], s.active[position:])
 		s.active[position] = next
 		s.activeByKey[next.Key] = next
+		if next.Current != nil {
+			if slotKey := next.Current.slotLabelKey(); slotKey != "" {
+				s.slotVersions[slotKey]++
+			}
+		}
 	}
 	s.lastCutoff = cutoff
 }
@@ -559,7 +594,26 @@ func (s *pipelineJobStateSource) computeSlotBaselines(grouped map[string][]pipel
 			if s.conflicts != nil {
 				slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(group.key, cutoff)
 			}
-			classification := classifyPipelineSlotState(group.key, slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, s.LoadedLower, slotConflict, hasSlotConflict)
+			deadlinePassed := !slotTime.Add(pipelineJobMissingGrace).After(cutoff.UTC())
+			cacheKey := pipelineSlotClassificationCacheKey{
+				slotKey:        group.key,
+				slotVersion:    s.slotVersions[group.key],
+				deadlinePassed: deadlinePassed,
+				hasConflict:    hasSlotConflict,
+				prevAsOfSet:    snapshot.asOf != nil,
+				prevSlotDate:   snapshot.slotDate.UnixNano(),
+			}
+			if hasSlotConflict {
+				cacheKey.conflictAt = slotConflict.At.UTC().UnixNano()
+			}
+			if snapshot.asOf != nil {
+				cacheKey.prevAsOf = snapshot.asOf.UTC().UnixNano()
+			}
+			classification, cached := s.slotCache[cacheKey]
+			if !cached {
+				classification = classifyPipelineSlotState(group.key, slotTime, slotExecutions, snapshot.asOf, snapshot.slotDate, s.Definition, cutoff, s.LoadedLower, slotConflict, hasSlotConflict)
+				s.slotCache[cacheKey] = classification
+			}
 			classifications[group.key] = pipelineCachedSlotClassification{slotTime: slotTime, classification: classification}
 			if asOf, slotDate, ok := pipelineBaselineUpdateForSlot(classification, slotExecutions, s.Definition); ok {
 				if next.asOf == nil || asOf.After(*next.asOf) {
