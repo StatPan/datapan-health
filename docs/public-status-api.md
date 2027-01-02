@@ -528,11 +528,14 @@ release gate and `/datapan/services/` keep their existing shapes.
   `recovery_link_missing` unknown. An expired freshness validity or old latest
   observation is reported as stale/unknown; a stale judgment receipt (latest
   observation older than seven days) makes all domains unknown with
-  `judgment_history_stale` and blocks the gate. First-slot
-  `data_date_baseline_missing` remains unknown, but it is ranked below actual
-  faults and recovery warnings so it cannot hide later failures, missing slots,
-  or recoveries; `awaiting_first_execution` ranks above plain healthy and below
-  those real outcomes. An unreadable or invalid
+  `judgment_history_stale` and blocks the gate. A leading first-slot
+  `data_date_baseline_missing` stays in history and in slot results, but once a
+  later slot is healthy with date advancement confirmed the current status is
+  healthy (with the short-observation note); if no later healthy slot exists it
+  remains unknown, and a more recent baseline-missing slot still blocks the
+  healthy override. Leading baseline-missing is ranked below actual faults,
+  recovery warnings, and later healthy evidence; `awaiting_first_execution`
+  ranks above plain healthy and below real outcomes. An unreadable or invalid
   source fails closed with `receipt_state: unavailable` / `invalid`, `unknown`
   domains, and a blocked gate; the release gate also blocks requested domains
   whenever `receipt_state` is not `fresh`.

@@ -70,6 +70,50 @@ func transitionHistoryEvent(t *testing.T, history PipelineJobHistoryDocument, pr
 	return PipelineJobHistoryEvent{}
 }
 
+func transitionWeatherRecord(t *testing.T, scheduled time.Time, asOf, id string) PipelineJobJudgment {
+	t.Helper()
+	scheduled = scheduled.UTC()
+	cycle := scheduled.Add(-(8*time.Hour + 30*time.Minute)).UTC().Truncate(6 * time.Hour)
+	observed := scheduled.Add(20 * time.Minute)
+	runID := "transition-weather-run-" + id
+	var asOfValue any
+	if asOf != "" {
+		asOfValue = asOf
+	}
+	return parseSynthetic(t, map[string]any{
+		"judgment_id":     "transition-weather-" + id,
+		"job":             "weather_ecmwf_forecast_collection",
+		"flow_name":       "datapan-job-weather_ecmwf_forecast_collection",
+		"deployment_name": "weather_ecmwf_forecast_collection",
+		"domain":          "weather",
+		"slot":            cycle.Format("20060102T1504Z"),
+		"observed_at":     observed.Format(time.RFC3339),
+		"execution": map[string]any{
+			"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED", "outcome": "success",
+			"scheduled_for": scheduled.Format(time.RFC3339), "started_at": scheduled.Format(time.RFC3339),
+			"ended_at": scheduled.Add(5 * time.Minute).Format(time.RFC3339), "auto_scheduled": true,
+		},
+		"storage": map[string]any{
+			"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("c", 64),
+			"stored_at": observed.Add(-time.Minute).Format(time.RFC3339), "rows": int64(900),
+			"location_class": "hf_bucket", "expected_outputs": int64(3), "complete_outputs": int64(3), "zero_row_outputs": int64(0),
+		},
+		"data": map[string]any{
+			"as_of": asOfValue, "as_of_basis": "synthetic_unit", "row_count": int64(900),
+			"reference_times": []string{cycle.Format(time.RFC3339)},
+		},
+		"schedule": map[string]any{
+			"cron": "30 2,8,14,20 * * *", "timezone": "UTC", "approved_state": "active",
+			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated",
+			"activated_at": "2026-12-23T07:21:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": observed.Add(36 * time.Hour).Format(time.RFC3339),
+			"grace_seconds":         int64(7200), "next_scheduled_at": scheduled.Add(6 * time.Hour).Format(time.RFC3339),
+		},
+	})
+}
+
 func TestTransitionStartSeparatesPreStartUnknownFromPostStartJudgment(t *testing.T) {
 	start := transitionTime(t, "2026-12-23T07:21:00Z")
 
@@ -491,6 +535,32 @@ func TestTransitionMonthlyJobWaitingAndMissing(t *testing.T) {
 	if evNoSlot.Verdict.Verdict != pipelineVerdictExecutionUnknown || evNoSlot.Verdict.Reason != "no_expected_slot_in_window" {
 		t.Fatalf("monthly no expected slot in window=%+v", evNoSlot.Verdict)
 	}
+	firstSlot := transitionTime(t, "2027-01-10T06:00:00Z")
+	first := baselineFixtureRecord(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC",
+		"transition-monthly-first", "transition-monthly-first-run", firstSlot, transitionTime(t, "2027-01-10T06:10:00Z"), "success", "2027-01-10", "")
+	firstNow := transitionTime(t, "2027-01-10T09:00:00Z")
+	evFirst := evaluateActiveJob("realestate_apt_trade_collection", def, []PipelineJobJudgment{first}, firstNow.Add(-pipelineJobStatusLookback), firstNow, firstNow)
+	if evFirst.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evFirst.Verdict.State != PipelineStateUnknown || evFirst.Verdict.Reason != "data_date_baseline_missing" {
+		t.Fatalf("monthly first successful slot with no baseline=%+v", evFirst.Verdict)
+	}
+	weekLater := transitionTime(t, "2027-01-15T12:00:00Z")
+	evWeek := evaluateActiveJob("realestate_apt_trade_collection", def, []PipelineJobJudgment{first}, weekLater.Add(-pipelineJobStatusLookback), weekLater, weekLater)
+	if evWeek.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evWeek.Verdict.State != PipelineStateUnknown {
+		t.Fatalf("monthly first slot inside window stays baseline-missing unknown: %+v", evWeek.Verdict)
+	}
+	nextMonth := transitionTime(t, "2027-02-10T06:00:00Z")
+	second := baselineFixtureRecord(t, "realestate_apt_trade_collection", "realestate", "0 6 10 * *", "UTC",
+		"transition-monthly-second", "transition-monthly-second-run", nextMonth, transitionTime(t, "2027-02-10T06:10:00Z"), "success", "2027-02-10", "")
+	secondNow := transitionTime(t, "2027-02-10T09:00:00Z")
+	evSecond := evaluateActiveJob("realestate_apt_trade_collection", def, []PipelineJobJudgment{first, second}, secondNow.Add(-pipelineJobStatusLookback), secondNow, secondNow)
+	if evSecond.Verdict.Verdict != pipelineVerdictDataDateBaselineMissing || evSecond.Verdict.State != PipelineStateUnknown || evSecond.Verdict.Reason != "data_date_baseline_missing" {
+		t.Fatalf("monthly next slot without loaded prior-month baseline=%+v", evSecond.Verdict)
+	}
+	monthHistory := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "realestate", From: secondNow.Add(-pipelineJobStatusLookback), To: secondNow, Limit: 100}, []PipelineJobJudgment{first, second}, secondNow)
+	validateHistoryDocument(t, monthHistory)
+	transitionHistoryEvent(t, monthHistory, func(e PipelineJobHistoryEvent) bool {
+		return e.Slot == "20270210T0600Z" && e.Verdict == pipelineVerdictDataDateBaselineMissing
+	})
 }
 
 func TestTransitionPausedJobsRemainPaused(t *testing.T) {
@@ -564,6 +634,203 @@ func TestTransitionUnknownScheduleStartStaysUnknown(t *testing.T) {
 	gate := EvaluatePipelineReleaseGate(doc, []string{"assembly"})
 	if gate.GatePassed || gate.DataAxis.Reasons["assembly"] != "unknown:schedule_history_unknown" {
 		t.Fatalf("unknown start gate=%+v", gate)
+	}
+}
+
+func TestTransitionLaterHealthyClearsLeadingBaselineMissingStatus(t *testing.T) {
+	start := transitionTime(t, "2026-12-23T07:21:00Z")
+	run := func(v string) time.Time { return transitionTime(t, v) }
+
+	t.Run("same_day_second_run_healthy", func(t *testing.T) {
+		records := []PipelineJobJudgment{
+			transitionWeatherRecord(t, run("2026-12-23T08:30:00Z"), "2026-12-23", "day1-0830"),
+			transitionWeatherRecord(t, run("2026-12-23T14:30:00Z"), "2026-12-23", "day1-1430"),
+		}
+		now := run("2026-12-23T15:00:00Z")
+		doc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, doc)
+		weather := transitionDomain(t, doc, "weather")
+		if weather.State != PipelineStateHealthy || weather.Severity != PipelineSeverityOK || weather.Reason != "healthy" {
+			t.Fatalf("same-day second healthy run should clear leading baseline missing: %+v", weather)
+		}
+		if weather.ObservationStartedAt == nil || *weather.ObservationStartedAt != start.Format(time.RFC3339) || !weather.PreStartHistoryUnknown || !weather.ObservationPeriodShort {
+			t.Fatalf("weather notes start=%v pre_start=%t short=%t", weather.ObservationStartedAt, weather.PreStartHistoryUnknown, weather.ObservationPeriodShort)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"weather"})
+		if !gate.GatePassed {
+			t.Fatalf("healthy post-start weather should pass gate: %+v", gate)
+		}
+		history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: now.Add(-pipelineJobStatusLookback), To: now, Limit: 100}, records, now)
+		validateHistoryDocument(t, history)
+		firstSlot := transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261223T0000Z" && e.Verdict == pipelineVerdictDataDateBaselineMissing
+		})
+		if firstSlot.EventType != "slot_unknown" || firstSlot.OriginalVerdict != pipelineVerdictDataDateBaselineMissing {
+			t.Fatalf("first slot baseline missing history changed: %+v", firstSlot)
+		}
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261223T0600Z" && e.Verdict == pipelineVerdictHealthy && e.EventType == "slot_healthy"
+		})
+		if history.SlotSummary.Expected != 2 || history.SlotSummary.Healthy != 1 || history.SlotSummary.Unknown != 1 {
+			t.Fatalf("history summary should keep first unknown and second healthy: %+v", history.SlotSummary)
+		}
+		if line := transitionAlertLine(mustBuildPipelineWebhook(t, doc), "weather"); line != "" {
+			t.Fatalf("healthy weather should not alert: %q", line)
+		}
+		if summary := transitionGatus(t, doc, "weather"); !summary.Success || summary.ErrorClass != "" {
+			t.Fatalf("healthy weather gatus=%+v", summary)
+		}
+	})
+
+	t.Run("day2_date_advance_healthy_history_keeps_first_unknown", func(t *testing.T) {
+		records := []PipelineJobJudgment{
+			transitionWeatherRecord(t, run("2026-12-23T08:30:00Z"), "2026-12-23", "day1-0830"),
+			transitionWeatherRecord(t, run("2026-12-23T14:30:00Z"), "2026-12-23", "day1-1430"),
+			transitionWeatherRecord(t, run("2026-12-23T20:30:00Z"), "2026-12-23", "day1-2030"),
+			transitionWeatherRecord(t, run("2026-12-24T02:30:00Z"), "2026-12-24", "day2-0230"),
+			transitionWeatherRecord(t, run("2026-12-24T08:30:00Z"), "2026-12-24", "day2-0830"),
+		}
+		now := run("2026-12-24T09:00:00Z")
+		doc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, doc)
+		weather := transitionDomain(t, doc, "weather")
+		if weather.State != PipelineStateHealthy || weather.Severity != PipelineSeverityOK || weather.Reason != "healthy" {
+			t.Fatalf("day2 healthy weather should be healthy: %+v", weather)
+		}
+		if !weather.PreStartHistoryUnknown || !weather.ObservationPeriodShort {
+			t.Fatalf("weather notes pre_start=%t short=%t want true/true", weather.PreStartHistoryUnknown, weather.ObservationPeriodShort)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"weather"})
+		if !gate.GatePassed {
+			t.Fatalf("healthy day2 weather gate=%+v", gate)
+		}
+		for _, blocked := range doc.BlockedDomains {
+			if blocked == "weather" {
+				t.Fatalf("healthy weather should not be blocked: %+v", doc.BlockedDomains)
+			}
+		}
+		history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: now.Add(-pipelineJobStatusLookback), To: now, Limit: 100}, records, now)
+		validateHistoryDocument(t, history)
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261223T0000Z" && e.Verdict == pipelineVerdictDataDateBaselineMissing
+		})
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261223T1800Z" && e.Verdict == pipelineVerdictHealthy && e.EventType == "slot_healthy"
+		})
+		if history.SlotSummary.Expected != 5 || history.SlotSummary.Healthy != 4 || history.SlotSummary.Unknown != 1 {
+			t.Fatalf("day2 history summary=%+v want expected=5 healthy=4 unknown=1", history.SlotSummary)
+		}
+	})
+
+	t.Run("day2_date_stalled_blocks", func(t *testing.T) {
+		records := []PipelineJobJudgment{
+			transitionWeatherRecord(t, run("2026-12-23T08:30:00Z"), "2026-12-23", "day1-0830"),
+			transitionWeatherRecord(t, run("2026-12-23T14:30:00Z"), "2026-12-23", "day1-1430"),
+			transitionWeatherRecord(t, run("2026-12-23T20:30:00Z"), "2026-12-23", "day1-2030"),
+			transitionWeatherRecord(t, run("2026-12-24T02:30:00Z"), "2026-12-23", "day2-stalled"),
+		}
+		now := run("2026-12-24T03:00:00Z")
+		doc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, doc)
+		weather := transitionDomain(t, doc, "weather")
+		if weather.State != PipelineStateDataDateStalled || weather.Severity != PipelineSeverityCritical || weather.Reason != "data_date_stalled" {
+			t.Fatalf("day2 data stall should be critical: %+v", weather)
+		}
+		if !weather.PreStartHistoryUnknown || !weather.ObservationPeriodShort {
+			t.Fatalf("stall notes pre_start=%t short=%t", weather.PreStartHistoryUnknown, weather.ObservationPeriodShort)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"weather"})
+		if gate.GatePassed || gate.DataAxis.Reasons["weather"] != "data_date_stalled:data_date_stalled" {
+			t.Fatalf("stalled weather gate=%+v", gate)
+		}
+		if line := transitionAlertLine(mustBuildPipelineWebhook(t, doc), "weather"); !strings.HasPrefix(line, "[CRITICAL] weather: data_date_stalled (data_date_stalled") || !strings.Contains(line, "notes=pre_start_history_unknown,observation_period_short") {
+			t.Fatalf("stalled weather webhook line=%q", line)
+		}
+		if summary := transitionGatus(t, doc, "weather"); summary.Success || summary.ErrorClass != "data_date_stalled:data_date_stalled; notes=pre_start_history_unknown,observation_period_short" {
+			t.Fatalf("stalled weather gatus=%+v", summary)
+		}
+		history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: now.Add(-pipelineJobStatusLookback), To: now, Limit: 100}, records, now)
+		validateHistoryDocument(t, history)
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261223T1800Z" && e.Verdict == pipelineVerdictDataDateStalled && e.EventType == "slot_data_date_stalled"
+		})
+	})
+
+	t.Run("day2_healthy_then_day3_missing_date_blocks", func(t *testing.T) {
+		records := []PipelineJobJudgment{
+			transitionWeatherRecord(t, run("2026-12-23T08:30:00Z"), "2026-12-23", "day1-0830"),
+			transitionWeatherRecord(t, run("2026-12-23T14:30:00Z"), "2026-12-23", "day1-1430"),
+			transitionWeatherRecord(t, run("2026-12-23T20:30:00Z"), "2026-12-23", "day1-2030"),
+			transitionWeatherRecord(t, run("2026-12-24T02:30:00Z"), "2026-12-24", "day2-0230"),
+			transitionWeatherRecord(t, run("2026-12-24T08:30:00Z"), "2026-12-24", "day2-0830"),
+			transitionWeatherRecord(t, run("2026-12-24T14:30:00Z"), "2026-12-24", "day2-1430"),
+			transitionWeatherRecord(t, run("2026-12-24T20:30:00Z"), "2026-12-24", "day2-2030"),
+			transitionWeatherRecord(t, run("2026-12-25T02:30:00Z"), "", "day3-no-date"),
+		}
+		now := run("2026-12-25T03:00:00Z")
+		doc := EvaluatePipelineJobFreshness(records, nil, now)
+		validateStatusDocument(t, doc)
+		weather := transitionDomain(t, doc, "weather")
+		if weather.State != PipelineStateUnknown || weather.Severity != PipelineSeverityUnknown || weather.Reason != "data_as_of_missing" {
+			t.Fatalf("day3 missing date must not be covered by healthy: %+v", weather)
+		}
+		if !weather.PreStartHistoryUnknown || !weather.ObservationPeriodShort {
+			t.Fatalf("day3 notes pre_start=%t short=%t", weather.PreStartHistoryUnknown, weather.ObservationPeriodShort)
+		}
+		gate := EvaluatePipelineReleaseGate(doc, []string{"weather"})
+		if gate.GatePassed || gate.DataAxis.Reasons["weather"] != "unknown:data_as_of_missing" {
+			t.Fatalf("day3 missing date gate=%+v", gate)
+		}
+		history := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "weather", From: now.Add(-pipelineJobStatusLookback), To: now, Limit: 100}, records, now)
+		validateHistoryDocument(t, history)
+		transitionHistoryEvent(t, history, func(e PipelineJobHistoryEvent) bool {
+			return e.Slot == "20261224T1800Z" && e.Verdict == pipelineVerdictDataDateMissing
+		})
+	})
+}
+
+func mustBuildPipelineWebhook(t *testing.T, doc PipelineFreshnessStatusDocument) PipelineWebhookAlertPayload {
+	t.Helper()
+	payload, ok := BuildPipelineWebhookAlert(doc)
+	if !ok {
+		t.Fatal("expected webhook alert payload")
+	}
+	return payload
+}
+
+func TestTransitionAggregateMoreRecentBaselineMissingBlocksHealthy(t *testing.T) {
+	def := pipelineScheduledJobDefinitions["peti_disclosure"]
+	now := transitionTime(t, "2027-01-04T12:00:00Z")
+	healthy := pipelineSlotResult{
+		Slot: "20261227T1600Z", SlotTime: transitionTime(t, "2026-12-27T16:00:00Z"),
+		Verdict: pipelineVerdictHealthy, State: PipelineStateHealthy, Severity: PipelineSeverityOK, Reason: "healthy",
+	}
+	baselineMissing := pipelineSlotResult{
+		Slot: "20261220T1600Z", SlotTime: transitionTime(t, "2026-12-20T16:00:00Z"),
+		Verdict: pipelineVerdictDataDateBaselineMissing, State: PipelineStateUnknown, Severity: PipelineSeverityUnknown, Reason: "data_date_baseline_missing",
+	}
+	moreRecentMissing := baselineMissing
+	moreRecentMissing.Slot = "20270103T1600Z"
+	moreRecentMissing.SlotTime = transitionTime(t, "2027-01-03T16:00:00Z")
+	for _, tc := range []struct {
+		name        string
+		slots       []pipelineSlotResult
+		counts      map[string]int
+		wantVerdict string
+		wantState   string
+		wantReason  string
+	}{
+		{"leading_missing_then_healthy", []pipelineSlotResult{baselineMissing, healthy}, map[string]int{"unknown": 1, "healthy": 1}, pipelineVerdictHealthy, PipelineStateHealthy, "healthy"},
+		{"only_leading_missing", []pipelineSlotResult{baselineMissing}, map[string]int{"unknown": 1}, pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, "data_date_baseline_missing"},
+		{"healthy_then_more_recent_missing", []pipelineSlotResult{healthy, moreRecentMissing}, map[string]int{"healthy": 1, "unknown": 1}, pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, "data_date_baseline_missing"},
+		{"leading_missing_healthy_then_more_recent_missing", []pipelineSlotResult{baselineMissing, healthy, moreRecentMissing}, map[string]int{"healthy": 1, "unknown": 2}, pipelineVerdictDataDateBaselineMissing, PipelineStateUnknown, "data_date_baseline_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := aggregateJobVerdict("peti_disclosure", def, nil, tc.slots, now, tc.counts)
+			if v.Verdict != tc.wantVerdict || v.State != tc.wantState || v.Reason != tc.wantReason {
+				t.Fatalf("aggregate=%+v want verdict=%s state=%s reason=%s", v, tc.wantVerdict, tc.wantState, tc.wantReason)
+			}
+		})
 	}
 }
 

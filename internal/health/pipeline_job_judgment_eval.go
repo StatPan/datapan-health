@@ -575,7 +575,15 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 	// while awaiting first execution stays above plain healthy.
 	chosen := pipelineSlotResult{Verdict: pipelineVerdictHealthy, State: PipelineStateHealthy, Severity: PipelineSeverityOK, Reason: "healthy"}
 	chosenPriority := pipelineVerdictAggregatePriority(chosen.Verdict, chosen.Severity, chosen.Reason)
-	for _, slot := range slots {
+	lastHealthyIndex := -1
+	lastBaselineMissingIndex := -1
+	for i, slot := range slots {
+		if slot.Verdict == pipelineVerdictHealthy {
+			lastHealthyIndex = i
+		}
+		if slot.Verdict == pipelineVerdictDataDateBaselineMissing {
+			lastBaselineMissingIndex = i
+		}
 		if slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictMissingExecutionFilled || slot.Verdict == pipelineVerdictHealthy {
 			continue
 		}
@@ -584,6 +592,14 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 			chosen = slot
 			chosenPriority = priority
 		}
+	}
+	if chosen.Verdict == pipelineVerdictDataDateBaselineMissing && lastHealthyIndex >= 0 && lastBaselineMissingIndex < lastHealthyIndex {
+		// The first slot after a schedule start has no earlier date baseline,
+		// so its baseline-missing unknown stays in history but does not keep
+		// the current status unknown once a later slot confirms date advance.
+		// A more recent baseline-missing slot still blocks this override.
+		chosen = pipelineSlotResult{Verdict: pipelineVerdictHealthy, State: PipelineStateHealthy, Severity: PipelineSeverityOK, Reason: "healthy"}
+		chosenPriority = pipelineVerdictAggregatePriority(chosen.Verdict, chosen.Severity, chosen.Reason)
 	}
 	if chosen.Verdict != pipelineVerdictHealthy && chosenPriority >= 30 {
 		// Stale applies to the current judgment's validity, not historical
