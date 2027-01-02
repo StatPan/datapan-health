@@ -104,16 +104,21 @@ func sortPipelineJobExecutions(executions []pipelineJobExecution) {
 }
 
 // latestCompleteBaselineExecution selects the latest complete stored slot
-// before the window boundary. Ordering by slot time (not by the latest
-// observation time) keeps a repeated observation of an older execution from
-// replacing a newer slot's data-date baseline.
-func latestCompleteBaselineExecution(executions []pipelineJobExecution, definition pipelineJobDefinition, before time.Time) *PipelineJobJudgment {
+// strictly before the judged slot. The judged slot and every execution of it
+// (including recovery and retransmission) are excluded even when their
+// observation was received after the query window started. Ordering by slot
+// time (not by the latest observation time) keeps a repeated observation of an
+// older execution from replacing a newer slot's data-date baseline.
+func latestCompleteBaselineExecution(executions []pipelineJobExecution, definition pipelineJobDefinition, targetSlotKey string, before time.Time) *PipelineJobJudgment {
 	var baseline *PipelineJobJudgment
 	var baselineSlot, baselineEffective time.Time
 	var baselineKey string
 	for i := range executions {
 		execution := &executions[i]
 		rec := execution.Current
+		if targetSlotKey != "" && rec.slotLabelKey() == targetSlotKey {
+			continue
+		}
 		slotTime := rec.evaluationSlotTime(definition).UTC()
 		if !slotTime.Before(before) || !recordHasCompleteVerifiedStorage(rec, definition) || rec.Data.AsOf == nil {
 			continue
@@ -130,4 +135,57 @@ func latestCompleteBaselineExecution(executions []pipelineJobExecution, definiti
 		}
 	}
 	return baseline
+}
+
+func pipelineBaselineBeforeSlot(executions []pipelineJobExecution, definition pipelineJobDefinition, slotKey string, slotTime time.Time) (*time.Time, time.Time) {
+	baseline := latestCompleteBaselineExecution(executions, definition, slotKey, slotTime)
+	if baseline == nil || baseline.Data.AsOf == nil {
+		return nil, time.Time{}
+	}
+	asOf := baseline.Data.AsOf.UTC()
+	return &asOf, baseline.evaluationSlotTime(definition).UTC()
+}
+
+// pipelineBaselineOutsideCoverage reports whether an absent baseline cannot be
+// distinguished from a prior healthy row that was not read because it fell
+// before the loaded query coverage. Coverage is complete only when every
+// earlier expected slot in the known schedule history is at or after the
+// loaded lower bound.
+func pipelineBaselineOutsideCoverage(job string, definition pipelineJobDefinition, slotTime, coverageLower time.Time) bool {
+	if coverageLower.IsZero() {
+		return true
+	}
+	historyStart := definition.historyKnownFrom()
+	if historyStart.IsZero() || !slotTime.After(historyStart) {
+		return false
+	}
+	end := coverageLower
+	if slotTime.Before(end) {
+		end = slotTime
+	}
+	if !end.After(historyStart) {
+		return false
+	}
+	priorSlots, unknown, err := pipelineExpectedSlots(job, historyStart, end.Add(-time.Nanosecond))
+	if err != nil || unknown {
+		return true
+	}
+	return len(priorSlots) > 0
+}
+
+func pipelineSlotTimeForConflictSlot(executions []pipelineJobExecution, definition pipelineJobDefinition, slotKey string) (time.Time, bool) {
+	for i := range executions {
+		rec := executions[i].Current
+		if rec != nil && rec.slotLabelKey() == slotKey {
+			return rec.evaluationSlotTime(definition).UTC(), true
+		}
+	}
+	parsed, err := time.Parse("20060102T1504Z", slotKey)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if definition.referenceCycleStep > 0 {
+		return parsed.Add(definition.referenceCycleLag).UTC(), true
+	}
+	return parsed.UTC(), true
 }

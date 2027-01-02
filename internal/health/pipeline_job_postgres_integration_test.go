@@ -621,6 +621,205 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		}
 	})
 
+	t.Run("baseline_missing_vs_outside_coverage_reason", func(t *testing.T) {
+		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
+		raw, err := os.ReadFile(artifactPath)
+		if err != nil {
+			t.Fatalf("read #1778 artifact fixture: %v", err)
+		}
+		var export postgresArtifact1778
+		if err := json.Unmarshal(raw, &export); err != nil {
+			t.Fatalf("decode #1778 artifact fixture: %v", err)
+		}
+		scenario, ok := export.Scenarios["b_commit_response_lost"]
+		if !ok {
+			t.Fatal("b_commit_response_lost scenario missing")
+		}
+		var linklessSuccess json.RawMessage
+		for i, row := range scenario.Rows {
+			record, err := ParsePipelineJobJudgmentJSON(row.Judgment)
+			if err != nil {
+				t.Fatalf("b_commit_response_lost row %d parse: %v", i, err)
+			}
+			if record.Execution.Outcome == pipelineJobOutcomeSuccess && record.Recovery == nil {
+				linklessSuccess = row.Judgment
+				break
+			}
+		}
+		if len(linklessSuccess) == 0 {
+			t.Fatal("b_commit_response_lost linkless success row missing")
+		}
+		now := time.Date(2027, 1, 2, 1, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name       string
+			from       time.Time
+			wantReason string
+		}{
+			{"no_prior_baseline", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), pipelineVerdictDataDateBaselineMissing},
+			{"outside_coverage", time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), pipelineReasonDataDateBaselineOutsideCoverage},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				postgresTruncate(t, ctx, admin)
+				postgresInsertRaw(t, ctx, admin, linklessSuccess)
+				rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "macro", From: tc.from, To: now, Limit: 200})
+				if err != nil {
+					t.Fatalf("load linkless history: %v", err)
+				}
+				if len(rows) != 1 {
+					t.Fatalf("loaded rows=%d want 1", len(rows))
+				}
+				_, slot, hist, ev := postgresEvaluateRowsForSlot(t, "kosis_industry_collection", rows, tc.from, now, "20261231T0000Z")
+				if slot.Recovered || slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy ||
+					ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 || hist.SlotSummary.Healthy != 0 {
+					t.Fatalf("linkless success without baseline became healthy/recovered: slot=%+v summary=%+v", slot, hist.SlotSummary)
+				}
+				if slot.State != PipelineStateUnknown || slot.Verdict != pipelineVerdictDataDateBaselineMissing || slot.Reason != tc.wantReason {
+					t.Fatalf("baseline missing reason=%q want %q slot=%+v", slot.Reason, tc.wantReason, slot)
+				}
+				t.Logf("baseline_reason case=%s verdict=%s reason=%s", tc.name, slot.Verdict, slot.Reason)
+			})
+		}
+	})
+
+	t.Run("artifact_1778_baseline_query_start_matrix", func(t *testing.T) {
+		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
+		raw, err := os.ReadFile(artifactPath)
+		if err != nil {
+			t.Fatalf("read #1778 artifact fixture: %v", err)
+		}
+		var export postgresArtifact1778
+		if err := json.Unmarshal(raw, &export); err != nil {
+			t.Fatalf("decode #1778 artifact fixture: %v", err)
+		}
+		now := time.Date(2027, 1, 2, 1, 0, 0, 0, time.UTC)
+		nearBaselineRaw := postgresKosisNearBaselineRaw(t)
+		starts := []struct {
+			name string
+			from time.Time
+		}{
+			{"prior_history", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)},
+			{"before_slot", time.Date(2026, 12, 30, 23, 59, 59, 0, time.UTC)},
+			{"slot_equal", time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)},
+			{"after_slot_1s", time.Date(2026, 12, 31, 0, 0, 1, 0, time.UTC)},
+			{"after_recovery", time.Date(2027, 1, 2, 0, 53, 0, 0, time.UTC)},
+		}
+		scenarioNames := []string{
+			"a_saved_b_first_insert_error",
+			"b_commit_response_lost",
+			"between_rows_error_rolls_back_both",
+			"both_attempts_fail",
+			"concurrent_recovery",
+			"same_number_retry",
+		}
+		for _, scenarioName := range scenarioNames {
+			t.Run(scenarioName, func(t *testing.T) {
+				scenario, ok := export.Scenarios[scenarioName]
+				if !ok {
+					t.Fatalf("artifact scenario %s missing", scenarioName)
+				}
+				for _, withBaseline := range []bool{false, true} {
+					baselineName := "no_baseline"
+					if withBaseline {
+						baselineName = "with_baseline"
+					}
+					t.Run(baselineName, func(t *testing.T) {
+						postgresTruncate(t, ctx, admin)
+						if withBaseline {
+							postgresInsertRaw(t, ctx, admin, nearBaselineRaw)
+						}
+						for i, row := range scenario.Rows {
+							if err := schemas.ValidateJobJudgmentV1(row.Judgment); err != nil {
+								t.Fatalf("scenario %s row %d schema invalid: %v", scenarioName, i, err)
+							}
+							postgresInsertRaw(t, ctx, admin, row.Judgment)
+						}
+						for _, start := range starts {
+							t.Run(start.name, func(t *testing.T) {
+								query := PipelineJobHistoryQuery{Domain: "macro", From: start.from, To: now, Limit: 200}
+								rows, err := source.LoadHistory(ctx, query)
+								if err != nil {
+									t.Fatalf("load scenario history: %v", err)
+								}
+								wantRows := len(scenario.Rows)
+								if withBaseline && start.name != "after_recovery" {
+									wantRows++
+								}
+								if len(rows) != wantRows {
+									t.Fatalf("loaded rows=%d want %d baseline=%v start=%s", len(rows), wantRows, withBaseline, start.name)
+								}
+								if start.name == "after_recovery" {
+									definition := pipelineScheduledJobDefinitions["kosis_industry_collection"]
+									ev := evaluateActiveJob("kosis_industry_collection", definition, rows, start.from, now, now)
+									for i := range ev.Verdict.Slots {
+										if ev.Verdict.Slots[i].Slot == "20261231T0000Z" {
+											t.Fatalf("target slot must stay outside the post-recovery window: %+v", ev.Verdict.Slots[i])
+										}
+									}
+									hist := EvaluatePipelineJobHistory(query, rows, now)
+									validateHistoryDocument(t, hist)
+									for _, event := range postgresSlotHistoryEvents(hist, "20261231T0000Z") {
+										if event.Recovered || event.Verdict == pipelineVerdictRecovered || event.Verdict == pipelineVerdictHealthy {
+											t.Fatalf("post-recovery start fabricated healthy/recovered event: %+v", event)
+										}
+									}
+									if ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 || hist.SlotSummary.Healthy != 0 {
+										t.Fatalf("post-recovery start counted recovered/healthy: eval=%+v summary=%+v", ev.Verdict, hist.SlotSummary)
+									}
+									t.Logf("matrix scenario=%s baseline=%v start=%s slot=outside_window recovered=0 healthy=0",
+										scenarioName, withBaseline, start.name)
+									return
+								}
+								_, slot, hist, ev := postgresEvaluateRowsForSlot(t, "kosis_industry_collection", rows, start.from, now, "20261231T0000Z")
+								events := postgresSlotHistoryEvents(hist, "20261231T0000Z")
+								if len(events) == 0 {
+									t.Fatalf("target slot history events missing: scenario=%s baseline=%v start=%s", scenarioName, withBaseline, start.name)
+								}
+								finalEvent := events[len(events)-1]
+								if withBaseline {
+									if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered ||
+										slot.OriginalVerdict != pipelineVerdictExecutionFailed ||
+										ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
+										t.Fatalf("baseline-present recovery failed: scenario=%s start=%s slot=%+v eval=%+v summary=%+v",
+											scenarioName, start.name, slot, ev.Verdict, hist.SlotSummary)
+									}
+								} else {
+									if slot.Recovered || slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy ||
+										slot.State != PipelineStateUnknown || slot.OriginalVerdict != pipelineVerdictExecutionFailed ||
+										ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 || hist.SlotSummary.Healthy != 0 {
+										t.Fatalf("baseline-absent recovery was not safe unknown: scenario=%s start=%s slot=%+v eval=%+v summary=%+v",
+											scenarioName, start.name, slot, ev.Verdict, hist.SlotSummary)
+									}
+									if slot.Verdict != pipelineVerdictRecoveryStorageUnverified && slot.Verdict != pipelineVerdictDataDateBaselineMissing {
+										t.Fatalf("baseline-absent recovery verdict=%s want recovery_storage_unverified or data_date_baseline_missing: slot=%+v", slot.Verdict, slot)
+									}
+									wantReason := slot.Verdict
+									if start.name != "prior_history" {
+										if slot.Verdict == pipelineVerdictRecoveryStorageUnverified {
+											wantReason = pipelineReasonRecoveryStorageUnverifiedOutside
+										} else {
+											wantReason = pipelineReasonDataDateBaselineOutsideCoverage
+										}
+									}
+									if slot.Reason != wantReason {
+										t.Fatalf("baseline-absent reason=%q want %q: scenario=%s start=%s slot=%+v", slot.Reason, wantReason, scenarioName, start.name, slot)
+									}
+								}
+								if finalEvent.Verdict != slot.Verdict || finalEvent.OriginalVerdict != slot.OriginalVerdict ||
+									finalEvent.Recovered != slot.Recovered || finalEvent.RecoveryLink != slot.RecoveryLink ||
+									finalEvent.OriginalSlotStorage != slot.OriginalSlotStorage {
+									t.Fatalf("current/history final state mismatch: scenario=%s baseline=%v start=%s slot=%+v event=%+v",
+										scenarioName, withBaseline, start.name, slot, finalEvent)
+								}
+								t.Logf("matrix scenario=%s baseline=%v start=%s verdict=%s reason=%s recovered=%d",
+									scenarioName, withBaseline, start.name, slot.Verdict, slot.Reason, map[bool]int{true: 1, false: 0}[slot.Recovered])
+							})
+						}
+					})
+				}
+			})
+		}
+	})
+
 	t.Run("artifact_1778_six_production_rows", func(t *testing.T) {
 		artifactPath := filepath.Join(jobJudgmentFixtureDir, "kosis-1778-ci-judgments-53225436419.raw-export.json")
 		raw, err := os.ReadFile(artifactPath)
@@ -779,30 +978,31 @@ type postgresArtifact1778 struct {
 	ScenariosSHA256 string                                  `json:"scenarios_sha256"`
 }
 
-func postgresKosisArtifactBaselineRaw(t *testing.T) []byte {
+func postgresKosisBaselineFixtureRaw(t *testing.T, judgmentID, runID, slot string, scheduledFor, observedAt time.Time, dataAsOf, freshnessValidUntil, nextScheduledAt string) []byte {
 	t.Helper()
 	raw := makeJudgmentJSON(t, map[string]any{
-		"judgment_id": "kosis-artifact-baseline", "job": "kosis_industry_collection",
+		"judgment_id": judgmentID, "job": "kosis_industry_collection",
 		"flow_name": "datapan-job-kosis_industry_collection", "deployment_name": "kosis_industry_collection",
-		"domain": "macro", "slot": "20261224T0000Z", "observed_at": "2026-12-24T00:10:00Z",
+		"domain": "macro", "slot": slot, "observed_at": observedAt.UTC().Format(time.RFC3339),
 		"execution": map[string]any{
-			"flow_run_id": "kosis-artifact-baseline-run", "state_name": "Completed", "state_type": "COMPLETED",
-			"outcome": "success", "scheduled_for": "2026-12-24T00:00:00Z", "started_at": "2026-12-24T00:00:00Z",
-			"ended_at": "2026-12-24T00:05:00Z", "auto_scheduled": true,
+			"flow_run_id": runID, "state_name": "Completed", "state_type": "COMPLETED",
+			"outcome": "success", "scheduled_for": scheduledFor.UTC().Format(time.RFC3339),
+			"started_at": scheduledFor.UTC().Format(time.RFC3339),
+			"ended_at":   scheduledFor.Add(5 * time.Minute).UTC().Format(time.RFC3339), "auto_scheduled": true,
 		},
 		"storage": map[string]any{
 			"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("1", 64),
-			"stored_at": "2026-12-24T00:09:00Z", "rows": int64(312), "location_class": "hf_bucket",
+			"stored_at": observedAt.Add(-time.Minute).UTC().Format(time.RFC3339), "rows": int64(312), "location_class": "hf_bucket",
 			"expected_outputs": int64(1), "complete_outputs": int64(1), "zero_row_outputs": int64(0),
 		},
-		"data": map[string]any{"as_of": "2026-12-24", "as_of_basis": "manifest.asof", "row_count": int64(312)},
+		"data": map[string]any{"as_of": dataAsOf, "as_of_basis": "manifest.asof", "row_count": int64(312)},
 		"schedule": map[string]any{
 			"cron": "0 9 28-31 * *", "timezone": "Asia/Seoul", "approved_state": "active",
 			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-23T07:21:00Z",
 		},
 		"validity": map[string]any{
-			"freshness_valid_until": "2026-12-31T00:10:00Z", "grace_seconds": int64(7200),
-			"next_scheduled_at": "2026-12-28T00:00:00Z",
+			"freshness_valid_until": freshnessValidUntil, "grace_seconds": int64(7200),
+			"next_scheduled_at": nextScheduledAt,
 		},
 	})
 	if err := schemas.ValidateJobJudgmentV1(raw); err != nil {
@@ -812,6 +1012,20 @@ func postgresKosisArtifactBaselineRaw(t *testing.T) []byte {
 		t.Fatalf("kosis baseline fixture parse invalid: %v", err)
 	}
 	return raw
+}
+
+func postgresKosisArtifactBaselineRaw(t *testing.T) []byte {
+	t.Helper()
+	return postgresKosisBaselineFixtureRaw(t, "kosis-artifact-baseline", "kosis-artifact-baseline-run",
+		"20261224T0000Z", time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 24, 0, 10, 0, 0, time.UTC), "2026-12-24", "2026-12-31T00:10:00Z", "2026-12-28T00:00:00Z")
+}
+
+func postgresKosisNearBaselineRaw(t *testing.T) []byte {
+	t.Helper()
+	return postgresKosisBaselineFixtureRaw(t, "kosis-near-baseline", "kosis-near-baseline-run",
+		"20261230T0000Z", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 30, 0, 10, 0, 0, time.UTC), "2026-12-30", "2027-01-09T00:10:00Z", "2026-12-31T00:00:00Z")
 }
 
 func postgresMutateRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time, dropRecovery bool) []byte {

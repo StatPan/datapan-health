@@ -293,18 +293,15 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		state.Latest = &latest
 	}
 
-	baseline := latestCompleteBaselineExecution(executions, s.Definition, s.WindowFrom)
-	var baselineAsOf *time.Time
-	var baselineSlotDate time.Time
-	if baseline != nil {
-		asOf := baseline.Data.AsOf.UTC()
-		baselineAsOf = &asOf
-		baselineSlotDate = baseline.evaluationSlotTime(s.Definition).UTC()
-	}
 	pendingCandidate := state.Latest != nil && state.Latest.Schedule.Lifecycle == pipelineLifecycleRegisteredPaused
 	hasUnresolvedConflict := false
 	if pendingCandidate {
 		for slotKey, conflicts := range s.conflicts {
+			var baselineAsOf *time.Time
+			var baselineSlotDate time.Time
+			if slotTime, ok := pipelineSlotTimeForConflictSlot(executions, s.Definition, slotKey); ok {
+				baselineAsOf, baselineSlotDate = pipelineBaselineBeforeSlot(executions, s.Definition, slotKey, slotTime)
+			}
 			for _, conflict := range conflicts {
 				if conflict.At.After(cutoff) {
 					continue
@@ -412,8 +409,6 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 		return order[i].key < order[j].key
 	})
 
-	lastGoodAsOf := baselineAsOf
-	lastGoodSlotDate := baselineSlotDate
 	coverageLower := s.LoadedLower
 
 	for _, plan := range order {
@@ -444,23 +439,18 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			state.FreshnessCounts["missing"]++
 			continue
 		}
-		var prevAsOf *time.Time
-		if lastGoodAsOf != nil {
-			copyValue := *lastGoodAsOf
-			prevAsOf = &copyValue
-		}
+		prevAsOf, prevSlotDate := pipelineBaselineBeforeSlot(executions, s.Definition, plan.key, plan.slotTime)
 		var slotConflict pipelineInstantConflict
 		hasSlotConflict := false
 		if s.conflicts != nil {
 			slotConflict, hasSlotConflict = s.latestConflictAtOrBefore(plan.key, cutoff)
 		}
-		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, lastGoodSlotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
+		classification := classifyPipelineSlotState(plan.key, plan.slotTime, slotExecutions, prevAsOf, prevSlotDate, s.Definition, cutoff, coverageLower, slotConflict, hasSlotConflict)
 		missingByDeadline := classification.MissingByDeadline && !deadline.After(cutoff) && !plan.slotTime.After(cutoff)
 		if missingByDeadline {
 			state.Summary.MissingRecord++
 		}
 		state.Summary.Expected++
-		updateBaseline := true
 		if classification.Claim {
 			switch classification.Assessment.Outcome {
 			case pipelineVerdictRecovered:
@@ -475,7 +465,6 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 				state.Summary.MissingExecutionFilled++
 			default:
 				state.Summary.Unknown++
-				updateBaseline = false
 			}
 		} else if classification.Result.Verdict == pipelineVerdictHealthy {
 			state.Summary.Healthy++
@@ -483,23 +472,6 @@ func (s *pipelineJobStateSource) stateAt(cutoff time.Time) pipelineJobState {
 			countSlotSummaryCurrent(&state.Summary, classification.Result.Verdict)
 		}
 		recordFreshnessSlotCount(state.FreshnessCounts, classification)
-
-		latestRecord := slotExecutions[len(slotExecutions)-1].Current
-		updateBaseline = updateBaseline && recordHasCompleteVerifiedStorage(latestRecord, s.Definition) && latestRecord.Data.AsOf != nil
-		if classification.Result.Verdict == pipelineVerdictRecoveryLinkMissing || classification.Conflict {
-			updateBaseline = false
-		}
-		if classification.Claim {
-			updateBaseline = updateBaseline && (classification.Assessment.Outcome == pipelineVerdictRecovered || classification.Assessment.Outcome == pipelineVerdictMissingExecutionFilled)
-		}
-		if updateBaseline {
-			asOf := latestRecord.Data.AsOf.UTC()
-			if lastGoodAsOf == nil || asOf.After(*lastGoodAsOf) {
-				copyAsOf := asOf
-				lastGoodAsOf = &copyAsOf
-			}
-			lastGoodSlotDate = latestRecord.evaluationSlotTime(s.Definition).UTC()
-		}
 		entry := pipelineJobSlotState{
 			Key:               plan.key,
 			SlotTime:          plan.slotTime,

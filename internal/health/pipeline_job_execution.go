@@ -218,6 +218,7 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 
 	curVerdict, curState, curSeverity, curReason := pipelineVerdictFromExecution(latest, prevAsOf, prevSlotDate, definition, now)
 	origVerdict, _, _, _ := pipelineVerdictFromExecution(first, prevAsOf, prevSlotDate, definition, now)
+	baselineOutsideCoverage := prevAsOf == nil && pipelineBaselineOutsideCoverage(latest.Job, definition, slotTime, coverageLower)
 	effectiveTarget := targetExecution.EffectiveObservation
 	classification.EarlierFaultVerdict, classification.HadEarlierFault = earlierFaultBeforeTarget(executions, effectiveTarget, prevAsOf, prevSlotDate, definition, now)
 	classification.SlotMismatch = curVerdict == pipelineVerdictHealthy && latest.Recovery == nil && !pipelineExecutionMatchesSlotKey(latest, definition, slotKey)
@@ -285,6 +286,16 @@ func classifyPipelineSlotExecutionBase(slotKey string, slotTime time.Time, execu
 				res.OriginalVerdict = classification.EarlierFaultVerdict
 			} else {
 				res.OriginalVerdict = pipelineVerdictRecordMissing
+			}
+		}
+	}
+	if baselineOutsideCoverage {
+		switch res.Verdict {
+		case pipelineVerdictDataDateBaselineMissing:
+			res.Reason = pipelineReasonDataDateBaselineOutsideCoverage
+		case pipelineVerdictRecoveryStorageUnverified:
+			if curVerdict == pipelineVerdictDataDateBaselineMissing {
+				res.Reason = pipelineReasonRecoveryStorageUnverifiedOutside
 			}
 		}
 	}

@@ -59,6 +59,8 @@ const (
 	pipelineVerdictDataDateStalled                     = "data_date_stalled"
 	pipelineVerdictDataDateMissing                     = "data_date_missing"
 	pipelineVerdictDataDateBaselineMissing             = "data_date_baseline_missing"
+	pipelineReasonDataDateBaselineOutsideCoverage      = "data_date_baseline_outside_coverage"
+	pipelineReasonRecoveryStorageUnverifiedOutside     = "recovery_storage_unverified_outside_coverage"
 	pipelineVerdictStale                               = "stale"
 	pipelineVerdictInvalid                             = "invalid"
 	pipelineVerdictRecordMissing                       = "record_missing"
