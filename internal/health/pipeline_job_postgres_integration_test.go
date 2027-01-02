@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -604,7 +605,8 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 			t.Fatalf("artifact scenarios=%d want %d", len(export.Scenarios), len(scenarioRowCounts))
 		}
 		now := time.Date(2027, 1, 2, 0, 40, 0, 0, time.UTC)
-		from := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		from := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+		baselineRaw := postgresKosisArtifactBaselineRaw(t)
 		for _, name := range []string{
 			"a_saved_b_first_insert_error",
 			"b_commit_response_lost",
@@ -625,7 +627,10 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 					t.Fatalf("scenario %s rows=%d want %d", name, len(scenario.Rows), scenarioRowCounts[name])
 				}
 				postgresTruncate(t, ctx, admin)
-				expectedIDsByRun := map[string][]string{}
+				postgresInsertRaw(t, ctx, admin, baselineRaw)
+				expectedIDsByRun := map[string][]string{
+					"kosis-artifact-baseline-run": {"kosis-artifact-baseline"},
+				}
 				for i, row := range scenario.Rows {
 					if err := schemas.ValidateJobJudgmentV1(row.Judgment); err != nil {
 						t.Fatalf("scenario %s row %d schema invalid: %v", name, i, err)
@@ -653,8 +658,8 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 				if err != nil {
 					t.Fatalf("scenario %s load history: %v", name, err)
 				}
-				if len(rows) != len(scenario.Rows) {
-					t.Fatalf("scenario %s loaded rows=%d want %d", name, len(rows), len(scenario.Rows))
+				if len(rows) != len(scenario.Rows)+1 {
+					t.Fatalf("scenario %s loaded rows=%d want %d including data-date baseline", name, len(rows), len(scenario.Rows)+1)
 				}
 				state, slot, hist, ev := postgresEvaluateRowsForSlot(t, "kosis_industry_collection", rows, from, now, "20261231T0000Z")
 				if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
@@ -717,6 +722,41 @@ type postgresArtifact1778 struct {
 	RelationColumns []string                                `json:"relation_columns"`
 	Scenarios       map[string]postgresArtifact1778Scenario `json:"scenarios"`
 	ScenariosSHA256 string                                  `json:"scenarios_sha256"`
+}
+
+func postgresKosisArtifactBaselineRaw(t *testing.T) []byte {
+	t.Helper()
+	raw := makeJudgmentJSON(t, map[string]any{
+		"judgment_id": "kosis-artifact-baseline", "job": "kosis_industry_collection",
+		"flow_name": "datapan-job-kosis_industry_collection", "deployment_name": "kosis_industry_collection",
+		"domain": "macro", "slot": "20261224T0000Z", "observed_at": "2026-12-24T00:10:00Z",
+		"execution": map[string]any{
+			"flow_run_id": "kosis-artifact-baseline-run", "state_name": "Completed", "state_type": "COMPLETED",
+			"outcome": "success", "scheduled_for": "2026-12-24T00:00:00Z", "started_at": "2026-12-24T00:00:00Z",
+			"ended_at": "2026-12-24T00:05:00Z", "auto_scheduled": true,
+		},
+		"storage": map[string]any{
+			"status": "verified", "receipt_kind": "publish", "receipt_sha256": strings.Repeat("1", 64),
+			"stored_at": "2026-12-24T00:09:00Z", "rows": int64(312), "location_class": "hf_bucket",
+			"expected_outputs": int64(1), "complete_outputs": int64(1), "zero_row_outputs": int64(0),
+		},
+		"data": map[string]any{"as_of": "2026-12-24", "as_of_basis": "manifest.asof", "row_count": int64(312)},
+		"schedule": map[string]any{
+			"cron": "0 9 28-31 * *", "timezone": "Asia/Seoul", "approved_state": "active",
+			"deployment_paused": false, "schedule_active": true, "lifecycle": "activated", "activated_at": "2026-12-23T07:21:00Z",
+		},
+		"validity": map[string]any{
+			"freshness_valid_until": "2026-12-31T00:10:00Z", "grace_seconds": int64(7200),
+			"next_scheduled_at": "2026-12-28T00:00:00Z",
+		},
+	})
+	if err := schemas.ValidateJobJudgmentV1(raw); err != nil {
+		t.Fatalf("kosis baseline fixture schema invalid: %v", err)
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(raw); err != nil {
+		t.Fatalf("kosis baseline fixture parse invalid: %v", err)
+	}
+	return raw
 }
 
 func postgresMutateRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time, dropRecovery bool) []byte {
