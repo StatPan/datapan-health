@@ -331,7 +331,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -list '^Test' ./internal/health | grep '^Test' | sort -u > out/race-verify/expected-tests.txt
-          mapfile -t executed < <(find out/race-verify -name 'executed.txt' | sort)
+          mapfile -t executed < <(find out/race-verify -name '*.executed.txt' | sort)
           python3 scripts/ci-race-shard.py verify \
             --expected out/race-verify/expected-tests.txt \
             --executed "${executed[@]}"
