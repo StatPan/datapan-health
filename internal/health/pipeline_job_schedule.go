@@ -223,3 +223,75 @@ func pipelineExpectedSlots(job string, from, to time.Time) ([]time.Time, bool, e
 func pipelineSlotKey(t time.Time) string {
 	return t.UTC().Format("20060102T1504Z")
 }
+
+// pipelineScheduleStartKnown reports whether every pinned schedule period has
+// an explicit known start. A job with no schedule or a zero effective start
+// has an unknown schedule-history start and must stay fail-closed unknown.
+func pipelineScheduleStartKnown(definition pipelineJobDefinition) bool {
+	if len(definition.schedules) == 0 {
+		return false
+	}
+	for _, period := range definition.schedules {
+		if period.effectiveFrom.IsZero() {
+			return false
+		}
+	}
+	return true
+}
+
+// pipelineNextExpectedSlot finds the first expected slot at or after from for
+// the job's pinned effective schedule periods. It scans minute boundaries like
+// pipelineExpectedSlots but stops at the first match, so checking whether the
+// first post-start execution has become due does not materialize long ranges.
+func pipelineNextExpectedSlot(job string, from time.Time) (time.Time, bool, error) {
+	definition, ok := pipelineScheduledJobDefinitions[job]
+	if !ok {
+		return time.Time{}, false, pipelineJudgmentInvalid("unknown_job")
+	}
+	if !pipelineScheduleStartKnown(definition) || from.IsZero() {
+		return time.Time{}, false, nil
+	}
+	start := from.UTC()
+	if start.Second() != 0 || start.Nanosecond() != 0 {
+		start = start.Truncate(time.Minute).Add(time.Minute)
+	}
+	periods := append([]pipelineJobSchedulePeriod(nil), definition.schedules...)
+	sort.Slice(periods, func(i, j int) bool {
+		return periods[i].effectiveFrom.Before(periods[j].effectiveFrom)
+	})
+	for _, period := range periods {
+		spec, err := parsePipelineCron(period.cron)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		location, err := time.LoadLocation(period.timezone)
+		if err != nil {
+			return time.Time{}, false, fmt.Errorf("load timezone: %w", err)
+		}
+		periodStart := period.effectiveFrom.UTC()
+		if periodStart.Second() != 0 || periodStart.Nanosecond() != 0 {
+			periodStart = periodStart.Truncate(time.Minute).Add(time.Minute)
+		}
+		cursor := start
+		if periodStart.After(cursor) {
+			cursor = periodStart
+		}
+		var periodEnd time.Time
+		if period.effectiveTo != nil {
+			periodEnd = period.effectiveTo.UTC()
+		}
+		if !periodEnd.IsZero() && !cursor.Before(periodEnd) {
+			continue
+		}
+		limit := cursor.Add(400 * 24 * time.Hour)
+		if !periodEnd.IsZero() && periodEnd.Before(limit) {
+			limit = periodEnd
+		}
+		for ; cursor.Before(limit); cursor = cursor.Add(time.Minute) {
+			if spec.matches(cursor.In(location)) {
+				return cursor, true, nil
+			}
+		}
+	}
+	return time.Time{}, false, nil
+}

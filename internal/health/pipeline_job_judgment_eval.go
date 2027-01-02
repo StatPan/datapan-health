@@ -33,6 +33,9 @@ type pipelineJobVerdict struct {
 	RecoveredSlots              int
 	MissingExecutionFilledSlots int
 	DataAdvanced                *bool
+	PreStartHistoryUnknown      bool
+	ObservationPeriodShort      bool
+	ObservationStartedAt        time.Time
 }
 
 type pipelineSlotResult struct {
@@ -365,6 +368,15 @@ type pipelineRecoveryAssessment struct {
 	OriginalFailureConflict bool
 }
 
+func pipelineObservationPeriodShort(definition pipelineJobDefinition, now time.Time) bool {
+	if !pipelineScheduleStartKnown(definition) {
+		return false
+	}
+	start := definition.historyKnownFrom().UTC()
+	now = now.UTC()
+	return !now.Before(start) && now.Before(start.Add(pipelineJobStatusLookback))
+}
+
 func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords []PipelineJobJudgment, from, to, now time.Time) pipelineJobEvaluation {
 	ev := pipelineJobEvaluation{Job: job, Domain: definition.domain, Paused: definition.paused}
 	cutoff := to.UTC()
@@ -378,12 +390,15 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	latest := state.Latest
 	if latest != nil && latest.ObservedAt.Before(now.UTC().Add(-pipelineJobStatusLookback)) {
 		ev.Verdict = pipelineJobVerdict{
-			Verdict:         pipelineVerdictStale,
-			State:           PipelineStateUnknown,
-			Severity:        PipelineSeverityUnknown,
-			Reason:          "judgment_history_stale",
-			OriginalVerdict: pipelineVerdictStale,
-			LatestRecord:    latest,
+			Verdict:                pipelineVerdictStale,
+			State:                  PipelineStateUnknown,
+			Severity:               PipelineSeverityUnknown,
+			Reason:                 "judgment_history_stale",
+			OriginalVerdict:        pipelineVerdictStale,
+			LatestRecord:           latest,
+			PreStartHistoryUnknown: state.PreStartHistoryUnknown,
+			ObservationPeriodShort: pipelineObservationPeriodShort(definition, now),
+			ObservationStartedAt:   state.ObservationStart,
 		}
 		return ev
 	}
@@ -409,12 +424,29 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 	}
 	if state.ScheduleUnknown {
 		ev.Verdict = pipelineJobVerdict{
-			Verdict:         pipelineVerdictScheduleHistoryUnknown,
-			State:           PipelineStateUnknown,
-			Severity:        PipelineSeverityUnknown,
-			Reason:          "schedule_history_unknown",
-			OriginalVerdict: pipelineVerdictScheduleHistoryUnknown,
-			LatestRecord:    latest,
+			Verdict:                pipelineVerdictScheduleHistoryUnknown,
+			State:                  PipelineStateUnknown,
+			Severity:               PipelineSeverityUnknown,
+			Reason:                 "schedule_history_unknown",
+			OriginalVerdict:        pipelineVerdictScheduleHistoryUnknown,
+			LatestRecord:           latest,
+			PreStartHistoryUnknown: state.PreStartHistoryUnknown,
+			ObservationPeriodShort: pipelineObservationPeriodShort(definition, now),
+			ObservationStartedAt:   state.ObservationStart,
+		}
+		return ev
+	}
+	if state.AwaitingFirstExecution {
+		ev.Verdict = pipelineJobVerdict{
+			Verdict:                pipelineVerdictAwaitingFirstExecution,
+			State:                  PipelineStateAwaitingFirstExecution,
+			Severity:               PipelineSeverityUnknown,
+			Reason:                 "awaiting_first_execution",
+			OriginalVerdict:        pipelineVerdictAwaitingFirstExecution,
+			LatestRecord:           latest,
+			PreStartHistoryUnknown: state.PreStartHistoryUnknown,
+			ObservationPeriodShort: pipelineObservationPeriodShort(definition, now),
+			ObservationStartedAt:   state.ObservationStart,
 		}
 		return ev
 	}
@@ -429,6 +461,9 @@ func evaluateActiveJob(job string, definition pipelineJobDefinition, allRecords 
 		counts[key] = value
 	}
 	ev.Verdict = aggregateJobVerdict(job, definition, latest, slots, now, counts)
+	ev.Verdict.PreStartHistoryUnknown = state.PreStartHistoryUnknown
+	ev.Verdict.ObservationPeriodShort = pipelineObservationPeriodShort(definition, now)
+	ev.Verdict.ObservationStartedAt = state.ObservationStart
 	return ev
 }
 
@@ -484,6 +519,31 @@ func expectedOutputsValue(definition pipelineJobDefinition) *int64 {
 	return &value
 }
 
+func pipelineVerdictAggregatePriority(verdict, severity, reason string) int {
+	switch verdict {
+	case pipelineVerdictAwaitingFirstExecution:
+		return 10
+	case pipelineVerdictDataDateBaselineMissing:
+		return 20
+	}
+	switch reason {
+	case "awaiting_first_execution":
+		return 10
+	case "data_date_baseline_missing", pipelineReasonDataDateBaselineOutsideCoverage:
+		return 20
+	}
+	switch severity {
+	case PipelineSeverityCritical:
+		return 50
+	case PipelineSeverityUnknown:
+		return 40
+	case PipelineSeverityWarn:
+		return 30
+	default:
+		return 0
+	}
+}
+
 func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *PipelineJobJudgment, slots []pipelineSlotResult, now time.Time, counts map[string]int) pipelineJobVerdict {
 	verdict := pipelineJobVerdict{
 		Verdict:                     pipelineVerdictHealthy,
@@ -510,22 +570,27 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		return verdict
 	}
 	// Unresolved faults always take precedence so a later good or stale
-	// judgment can never hide an earlier missed expected interval.
-	rank := map[string]int{PipelineSeverityOK: 1, PipelineSeverityWarn: 2, PipelineSeverityUnknown: 3, PipelineSeverityCritical: 4}
+	// judgment can never hide an earlier missed expected interval. A first-slot
+	// baseline-missing unknown is below actual faults and recovery warnings,
+	// while awaiting first execution stays above plain healthy.
 	chosen := pipelineSlotResult{Verdict: pipelineVerdictHealthy, State: PipelineStateHealthy, Severity: PipelineSeverityOK, Reason: "healthy"}
+	chosenPriority := pipelineVerdictAggregatePriority(chosen.Verdict, chosen.Severity, chosen.Reason)
 	for _, slot := range slots {
 		if slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictMissingExecutionFilled || slot.Verdict == pipelineVerdictHealthy {
 			continue
 		}
-		if rank[slot.Severity] > rank[chosen.Severity] ||
-			(rank[slot.Severity] == rank[chosen.Severity] && chosen.Verdict == pipelineVerdictHealthy) {
+		priority := pipelineVerdictAggregatePriority(slot.Verdict, slot.Severity, slot.Reason)
+		if priority > chosenPriority {
 			chosen = slot
+			chosenPriority = priority
 		}
 	}
-	if chosen.Verdict != pipelineVerdictHealthy {
+	if chosen.Verdict != pipelineVerdictHealthy && chosenPriority >= 30 {
 		// Stale applies to the current judgment's validity, not historical
-		// slot evaluations. If no unresolved critical/unknown/ warn slot
-		// exists, the latest record validity decides.
+		// slot evaluations. If no unresolved critical/actual-unknown/warn slot
+		// exists, the latest record validity decides; first-slot
+		// baseline-missing stays below recovery warnings and is returned only
+		// when no other slot state takes precedence.
 		verdict.Verdict = chosen.Verdict
 		verdict.State = chosen.State
 		verdict.Severity = chosen.Severity
@@ -566,6 +631,12 @@ func aggregateJobVerdict(job string, definition pipelineJobDefinition, latest *P
 		verdict.Reason = "missing_execution_filled"
 		verdict.DataAdvanced = dataAdvancedForSlots(slots)
 		return verdict
+	}
+	if chosen.Verdict != pipelineVerdictHealthy {
+		verdict.Verdict = chosen.Verdict
+		verdict.State = chosen.State
+		verdict.Severity = chosen.Severity
+		verdict.Reason = chosen.Reason
 	}
 	verdict.DataAdvanced = dataAdvancedForSlots(slots)
 	return verdict
@@ -733,9 +804,9 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 		ProjectionLagHours:    nil,
 		DataAgeDays:           nil,
 	}
-	rank := map[string]int{PipelineSeverityUnknown: 3, PipelineSeverityOK: 1, PipelineSeverityWarn: 2, PipelineSeverityCritical: 4}
 	var chosen pipelineJobVerdict
 	chosenSet := false
+	chosenPriority := 0
 	currentJobCount := 0
 	var lastCollect time.Time
 	var lastProject time.Time
@@ -748,6 +819,9 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 	advancedTrue := false
 	unknownProjection := false
 	zeroProjection := false
+	preStartUnknown := false
+	observationShort := false
+	var observationStart time.Time
 
 	for _, job := range jobs {
 		ev := evals[job]
@@ -758,9 +832,20 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 		activeJobs++
 		currentJobCount++
 		verdict := ev.Verdict
-		if !chosenSet || rank[verdict.Severity] > rank[chosen.Severity] {
+		if verdict.PreStartHistoryUnknown {
+			preStartUnknown = true
+		}
+		if verdict.ObservationPeriodShort {
+			observationShort = true
+		}
+		if !verdict.ObservationStartedAt.IsZero() && (observationStart.IsZero() || verdict.ObservationStartedAt.Before(observationStart)) {
+			observationStart = verdict.ObservationStartedAt.UTC()
+		}
+		priority := pipelineVerdictAggregatePriority(verdict.Verdict, verdict.Severity, verdict.Reason)
+		if !chosenSet || priority > chosenPriority {
 			chosen = verdict
 			chosenSet = true
+			chosenPriority = priority
 		}
 		if verdict.Verdict == pipelineVerdictPendingActivation || verdict.Verdict == pipelineVerdictPausedExpected {
 			unknownProjection = true
@@ -874,6 +959,12 @@ func buildPipelineDomainStatus(domain string, evals map[string]pipelineJobEvalua
 		status.Severity = PipelineSeverityUnknown
 		status.Reason = "no_active_job"
 	}
+	if !observationStart.IsZero() {
+		value := observationStart.UTC().Format(time.RFC3339)
+		status.ObservationStartedAt = &value
+	}
+	status.PreStartHistoryUnknown = preStartUnknown
+	status.ObservationPeriodShort = observationShort
 	return status
 }
 
