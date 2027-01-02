@@ -138,6 +138,7 @@ def run_aggregate(script: str, overrides: dict[str, str]) -> subprocess.Complete
         "RES_REVIEW_GATE_VERIFY": "success",
         "RES_GOVERNANCE": "skipped",
         "RES_GO_TESTS": "success",
+        "RES_POSTGRES_INTEGRATION": "success",
         "RES_DOCKER": "success",
         "RES_DIAGNOSTICS": "success",
     }
@@ -362,6 +363,7 @@ def main() -> int:
             "review-gate-verify",
             "governance",
             "go-tests",
+            "postgres-integration",
             "docker-smoke",
             "diagnostics",
         }.issubset(needs),
@@ -376,6 +378,12 @@ def main() -> int:
         and "RES_REVIEW_GATE_VERIFY: ${{ needs.review-gate-verify.result }}"
         in go_job,
         "aggregate gate receives review-gate base and verify results",
+    )
+    check(
+        "RES_POSTGRES_INTEGRATION: ${{ needs.postgres-integration.result }}"
+        in go_job
+        and '"postgres-integration:$RES_POSTGRES_INTEGRATION"' in aggregate_script,
+        "aggregate gate receives and evaluates the PostgreSQL integration result",
     )
     check(
         "continue-on-error" not in go_job,
@@ -433,6 +441,32 @@ def main() -> int:
                 {"RES_GO_TESTS": "failure"},
                 1,
                 "job go-tests did not succeed: failure",
+            ),
+            (
+                "postgres_integration_failure_fails",
+                {"RES_POSTGRES_INTEGRATION": "failure"},
+                1,
+                "job postgres-integration did not succeed: failure",
+            ),
+            (
+                "postgres_integration_cancelled_fails",
+                {"RES_POSTGRES_INTEGRATION": "cancelled"},
+                1,
+                "job postgres-integration did not succeed: cancelled",
+            ),
+            (
+                "docs_only_skipped_lanes_pass",
+                {
+                    "REASON": "docs_only",
+                    "DOCS_ONLY": "true",
+                    "RES_GOVERNANCE": "skipped",
+                    "RES_GO_TESTS": "skipped",
+                    "RES_POSTGRES_INTEGRATION": "skipped",
+                    "RES_DOCKER": "skipped",
+                    "RES_DIAGNOSTICS": "skipped",
+                },
+                0,
+                "",
             ),
         ]
         for name, overrides, expected_rc, expected_stderr in cases:

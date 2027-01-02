@@ -357,4 +357,315 @@ FROM generate_series($2::int, $3::int) AS g`, string(capRaw), from, to)
 		}
 		t.Logf("range_cap_31d=invalid_overflow exact_31d=ok rows_5000=ok rows_5001=too_broad")
 	})
+
+	t.Run("two_row_recovery_merges_single_execution_and_transition", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		failureRun, recoveryRun := "pg-two-fail-run", "pg-two-rec-run"
+		base := postgresJudgmentRaw(t, "pg-two-base", "20261227T0600Z",
+			time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+			"pg-two-base-run", "success", "2026-12-27", 500, "")
+		failA := postgresJudgmentRaw(t, "pg-two-a", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), failureRun, "failed", "", 0, "")
+		linked, linkless := postgresRecoveryTwoRows(t, "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), failureRun, recoveryRun,
+			"pg-two-linked", "pg-two-exec")
+		for _, raw := range [][]byte{base, failA, linkless, linked} {
+			postgresInsertRaw(t, ctx, admin, raw)
+		}
+		from := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+		to := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200})
+		if err != nil {
+			t.Fatalf("load two-row recovery history: %v", err)
+		}
+		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
+			t.Fatalf("two-row recovery did not yield one recovered slot: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
+		}
+		exec := postgresFindExecution(t, state, "run:"+recoveryRun)
+		if len(exec.Observations) != 1 {
+			t.Fatalf("two rows for one recovery execution normalized to %d observations, want 1", len(exec.Observations))
+		}
+		ids := pipelineRecordJudgmentIDs(exec.Current)
+		for _, want := range []string{"pg-two-exec", "pg-two-linked"} {
+			if !containsReview18String(ids, want) {
+				t.Fatalf("merged recovery execution missing evidence %s in %v", want, ids)
+			}
+		}
+		events := postgresSlotHistoryEvents(hist, "20261228T0600Z")
+		postgresRequireUniqueHistoryTransitions(t, events)
+		if got := postgresRecoveredTransitionCount(events); got != 1 {
+			t.Fatalf("two-row recovery produced %d recovered history transitions, want 1: %+v", got, events)
+		}
+		t.Logf("two_row_recovery execution_count=1 observations=1 evidence_ids=%d recovered=%d recovered_transitions=%d events=%d",
+			len(ids), hist.SlotSummary.Recovered, postgresRecoveredTransitionCount(events), len(events))
+	})
+
+	t.Run("two_row_recovery_then_linkless_execution_keeps_recovery_and_evidence", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		failureRun, recoveryRun := "pg-keep-fail-run", "pg-keep-rec-run"
+		base := postgresJudgmentRaw(t, "pg-keep-base", "20261227T0600Z",
+			time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+			"pg-keep-base-run", "success", "2026-12-27", 500, "")
+		failA := postgresJudgmentRaw(t, "pg-keep-a", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), failureRun, "failed", "", 0, "")
+		linked, linkless := postgresRecoveryTwoRows(t, "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), failureRun, recoveryRun,
+			"pg-keep-linked", "pg-keep-exec")
+		bRun := "pg-keep-b-run"
+		bRow := postgresJudgmentRaw(t, "pg-keep-b-evidence", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC), bRun, "success", "2026-12-28", 500, "")
+		for _, raw := range [][]byte{base, failA, linkless, linked, bRow} {
+			postgresInsertRaw(t, ctx, admin, raw)
+		}
+		from := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+		to := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200})
+		if err != nil {
+			t.Fatalf("load recovery plus linkless execution history: %v", err)
+		}
+		state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
+			t.Fatalf("later linkless execution changed recovery count: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
+		}
+		bExec := postgresFindExecution(t, state, "run:"+bRun)
+		if len(bExec.Observations) != 1 {
+			t.Fatalf("later linkless execution normalized to %d observations, want 1", len(bExec.Observations))
+		}
+		bIDs := pipelineRecordJudgmentIDs(bExec.Current)
+		if !containsReview18String(bIDs, "pg-keep-b-evidence") {
+			t.Fatalf("later linkless execution evidence missing: %v", bIDs)
+		}
+		if slot.Current == nil || !containsReview18String(pipelineRecordJudgmentIDs(slot.Current), "pg-keep-b-evidence") {
+			t.Fatalf("later linkless execution evidence missing from slot current: %+v", slot.Current)
+		}
+		events := postgresSlotHistoryEvents(hist, "20261228T0600Z")
+		postgresRequireUniqueHistoryTransitions(t, events)
+		if got := postgresRecoveredTransitionCount(events); got != 1 {
+			t.Fatalf("later linkless execution produced %d recovered history transitions, want 1: %+v", got, events)
+		}
+		t.Logf("recovery_then_linkless recovered=1 b_evidence_present=true b_observations=1 recovered_transitions=%d events=%d",
+			postgresRecoveredTransitionCount(events), len(events))
+	})
+
+	t.Run("two_row_recovery_order_and_ids_invariant", func(t *testing.T) {
+		failureRun, recoveryRun := "pg-order-fail-run", "pg-order-rec-run"
+		from := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+		to := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		variants := []struct {
+			name              string
+			linkedID          string
+			linklessID        string
+			insertLinkedFirst bool
+		}{
+			{"v1_linkless_first_id", "pg-order-v1-b", "pg-order-v1-a", true},
+			{"v2_linked_first_id", "pg-order-v2-a", "pg-order-v2-b", false},
+		}
+		var canonicalHistory, canonicalSlot string
+		for i, tc := range variants {
+			postgresTruncate(t, ctx, admin)
+			base := postgresJudgmentRaw(t, "pg-order-base", "20261227T0600Z",
+				time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+				"pg-order-base-run", "success", "2026-12-27", 500, "")
+			failA := postgresJudgmentRaw(t, "pg-order-a", "20261228T0600Z", slotTime,
+				time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), failureRun, "failed", "", 0, "")
+			linked, linkless := postgresRecoveryTwoRows(t, "20261228T0600Z", slotTime,
+				time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), failureRun, recoveryRun,
+				tc.linkedID, tc.linklessID)
+			postgresInsertRaw(t, ctx, admin, base)
+			postgresInsertRaw(t, ctx, admin, failA)
+			if tc.insertLinkedFirst {
+				postgresInsertRaw(t, ctx, admin, linked)
+				postgresInsertRaw(t, ctx, admin, linkless)
+			} else {
+				postgresInsertRaw(t, ctx, admin, linkless)
+				postgresInsertRaw(t, ctx, admin, linked)
+			}
+			rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200})
+			if err != nil {
+				t.Fatalf("%s load history: %v", tc.name, err)
+			}
+			loadedRecoveryOrder := make([]string, 0, 2)
+			for j := range rows {
+				if rows[j].Execution.FlowRunID == recoveryRun {
+					loadedRecoveryOrder = append(loadedRecoveryOrder, rows[j].JudgmentID)
+				}
+			}
+			if len(loadedRecoveryOrder) != 2 {
+				t.Fatalf("%s loaded recovery rows=%v want 2", tc.name, loadedRecoveryOrder)
+			}
+			if tc.linklessID < tc.linkedID {
+				if loadedRecoveryOrder[0] != tc.linklessID || loadedRecoveryOrder[1] != tc.linkedID {
+					t.Fatalf("%s expected linkless first loaded order, got %v", tc.name, loadedRecoveryOrder)
+				}
+			} else if loadedRecoveryOrder[0] != tc.linkedID || loadedRecoveryOrder[1] != tc.linklessID {
+				t.Fatalf("%s expected linked first loaded order, got %v", tc.name, loadedRecoveryOrder)
+			}
+			state, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+			if slot.Verdict != pipelineVerdictRecovered || !slot.Recovered || ev.Verdict.RecoveredSlots != 1 || hist.SlotSummary.Recovered != 1 {
+				t.Fatalf("%s did not yield recovered 1: slot=%+v eval=%+v summary=%+v", tc.name, slot, ev.Verdict, hist.SlotSummary)
+			}
+			exec := postgresFindExecution(t, state, "run:"+recoveryRun)
+			if len(exec.Observations) != 1 {
+				t.Fatalf("%s normalized recovery observations=%d want 1", tc.name, len(exec.Observations))
+			}
+			ids := pipelineRecordJudgmentIDs(exec.Current)
+			for _, want := range []string{tc.linkedID, tc.linklessID} {
+				if !containsReview18String(ids, want) {
+					t.Fatalf("%s merged evidence missing %s in %v", tc.name, want, ids)
+				}
+			}
+			events := postgresSlotHistoryEvents(hist, "20261228T0600Z")
+			postgresRequireUniqueHistoryTransitions(t, events)
+			if got := postgresRecoveredTransitionCount(events); got != 1 {
+				t.Fatalf("%s recovered transitions=%d want 1: %+v", tc.name, got, events)
+			}
+			histJSON := stringMustJSON(t, hist)
+			slotJSON := pipelineSlotResultSignature(slot)
+			if i == 0 {
+				canonicalHistory, canonicalSlot = histJSON, slotJSON
+			} else if histJSON != canonicalHistory || slotJSON != canonicalSlot {
+				t.Fatalf("%s changed history or slot result across order/id variant", tc.name)
+			}
+			t.Logf("two_row_order invariant=%s loaded_order=%v recovered=1 observations=1", tc.name, loadedRecoveryOrder)
+		}
+	})
+
+	t.Run("two_row_linkless_execution_only_is_not_recovered", func(t *testing.T) {
+		postgresTruncate(t, ctx, admin)
+		failureRun, recoveryRun := "pg-nolink-fail-run", "pg-nolink-rec-run"
+		base := postgresJudgmentRaw(t, "pg-nolink-base", "20261227T0600Z",
+			time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), time.Date(2026, 12, 27, 6, 40, 0, 0, time.UTC),
+			"pg-nolink-base-run", "success", "2026-12-27", 500, "")
+		failA := postgresJudgmentRaw(t, "pg-nolink-a", "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 6, 40, 0, 0, time.UTC), failureRun, "failed", "", 0, "")
+		_, linkless := postgresRecoveryTwoRows(t, "20261228T0600Z", slotTime,
+			time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), failureRun, recoveryRun,
+			"pg-nolink-unused-linked", "pg-nolink-exec-only")
+		for _, raw := range [][]byte{base, failA, linkless} {
+			postgresInsertRaw(t, ctx, admin, raw)
+		}
+		from := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+		to := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		rows, err := source.LoadHistory(ctx, PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 200})
+		if err != nil {
+			t.Fatalf("load linkless-execution-only history: %v", err)
+		}
+		_, slot, hist, ev := postgresEvaluateRowsForSlot(t, rows, from, to, "20261228T0600Z")
+		if slot.Recovered || slot.Verdict == pipelineVerdictRecovered || slot.Verdict == pipelineVerdictHealthy ||
+			ev.Verdict.RecoveredSlots != 0 || hist.SlotSummary.Recovered != 0 {
+			t.Fatalf("linkless execution row must not count as recovery or healthy: slot=%+v eval=%+v summary=%+v", slot, ev.Verdict, hist.SlotSummary)
+		}
+		if slot.Verdict != pipelineVerdictRecoveryLinkMissing {
+			t.Fatalf("linkless execution row verdict=%s want %s", slot.Verdict, pipelineVerdictRecoveryLinkMissing)
+		}
+		t.Logf("two_row_linkless_only verdict=%s recovered=0 safe_nonrecovery=true", slot.Verdict)
+	})
+}
+
+func postgresMutateRaw(t *testing.T, raw []byte, judgmentID string, observedAt time.Time, dropRecovery bool) []byte {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("decode judgment fixture: %v", err)
+	}
+	object["judgment_id"] = judgmentID
+	object["observed_at"] = observedAt.UTC().Format(time.RFC3339)
+	if dropRecovery {
+		delete(object, "recovery")
+	}
+	out, err := json.Marshal(object)
+	if err != nil {
+		t.Fatalf("encode judgment fixture: %v", err)
+	}
+	if err := schemas.ValidateJobJudgmentV1(out); err != nil {
+		t.Fatalf("mutated fixture schema invalid: %v", err)
+	}
+	if _, err := ParsePipelineJobJudgmentJSON(out); err != nil {
+		t.Fatalf("mutated fixture parse invalid: %v", err)
+	}
+	return out
+}
+
+// postgresRecoveryTwoRows builds the two rows written for one recovery
+// execution: a linked terminal row and a same-content, same-instant linkless
+// execution row.
+func postgresRecoveryTwoRows(t *testing.T, slot string, scheduledFor, observedAt time.Time, failureRun, recoveryRun, linkedID, linklessID string) (linked, linkless []byte) {
+	t.Helper()
+	linked = postgresJudgmentRaw(t, linkedID, slot, scheduledFor, observedAt, recoveryRun, "success", "2026-12-28", 500, failureRun)
+	linkless = postgresMutateRaw(t, linked, linklessID, observedAt, true)
+	return linked, linkless
+}
+
+func postgresFindExecution(t *testing.T, state pipelineJobState, key string) pipelineJobExecution {
+	t.Helper()
+	found := make([]pipelineJobExecution, 0, 1)
+	for i := range state.Executions {
+		if state.Executions[i].Key == key {
+			found = append(found, state.Executions[i])
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("execution %s count=%d want 1", key, len(found))
+	}
+	return found[0]
+}
+
+func postgresEvaluateRowsForSlot(t *testing.T, rows []PipelineJobJudgment, from, to time.Time, key string) (pipelineJobState, pipelineSlotResult, PipelineJobHistoryDocument, pipelineJobEvaluation) {
+	t.Helper()
+	definition := pipelineScheduledJobDefinitions["research_paper_collection"]
+	ev := evaluateActiveJob("research_paper_collection", definition, rows, from, to, to)
+	var slot *pipelineSlotResult
+	for i := range ev.Verdict.Slots {
+		if ev.Verdict.Slots[i].Slot == key {
+			candidate := ev.Verdict.Slots[i]
+			slot = &candidate
+			break
+		}
+	}
+	if slot == nil {
+		t.Fatalf("slot %s missing from evaluation: %+v", key, ev.Verdict)
+	}
+	source := preparePipelineJobStateSource(rows, "research_paper_collection", definition, from, from, to)
+	state := source.stateAt(to)
+	hist := EvaluatePipelineJobHistory(PipelineJobHistoryQuery{Domain: "research", From: from, To: to, Limit: 500}, rows, to)
+	validateHistoryDocument(t, hist)
+	return state, *slot, hist, ev
+}
+
+func postgresSlotHistoryEvents(hist PipelineJobHistoryDocument, key string) []PipelineJobHistoryEvent {
+	out := make([]PipelineJobHistoryEvent, 0)
+	for _, event := range hist.Events {
+		if event.Slot == key {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func postgresRecoveredTransitionCount(events []PipelineJobHistoryEvent) int {
+	count := 0
+	for _, event := range events {
+		if event.Recovered {
+			count++
+		}
+	}
+	return count
+}
+
+func postgresRequireUniqueHistoryTransitions(t *testing.T, events []PipelineJobHistoryEvent) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, event := range events {
+		sig := event.ObservedAt + "|" + event.EventType + "|" + event.Verdict + "|" + event.OriginalVerdict
+		if event.Recovered {
+			sig += "|recovered"
+		} else {
+			sig += "|not_recovered"
+		}
+		if seen[sig] {
+			t.Fatalf("duplicate history transition %s in %+v", sig, events)
+		}
+		seen[sig] = true
+	}
 }
